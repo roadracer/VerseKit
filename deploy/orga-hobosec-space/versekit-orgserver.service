@@ -1,0 +1,22 @@
+[Unit]
+Description=VerseKit org server (versekit-org v1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=versekit-org
+Group=versekit-org
+ExecStart=/opt/versekit-orgserver/versekit-orgserver --config /etc/versekit-org/config.json --state /var/lib/versekit-org/state.json --listen 127.0.0.1:8080
+WorkingDirectory=/var/lib/versekit-org
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/versekit-org
+ExecStartPost=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do /opt/versekit-orgserver/versekit-orgserver --healthcheck >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+
+[Install]
+WantedBy=multi-user.target
