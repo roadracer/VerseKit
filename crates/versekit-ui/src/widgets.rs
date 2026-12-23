@@ -4390,7 +4390,7 @@ mod tests {
                 if !name.ends_with(".rs") || name == "widgets.rs" || name == "tests.rs" {
                     continue;
                 }
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let text = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
                 // The code before the module of the tests (single items for tests stay in).
                 let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
                 if code.contains("Role::Tab") {

@@ -36,7 +36,7 @@ fn sources() -> Vec<(String, String)> {
         .map(|p| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // Only the program, not its test module (single test helpers stay in).
-            let text = fs::read_to_string(&p).expect("Quelltext");
+            let text = fs::read_to_string(&p).expect("Quelltext").replace("\r\n", "\n");
             let program = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_string();
             (name, program)
         })
