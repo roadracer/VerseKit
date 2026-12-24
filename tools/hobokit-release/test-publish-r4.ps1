@@ -10,6 +10,8 @@ $previousId = 496184039
 $api = "https://api.github.com/$repoPath/releases"
 $web = "https://github.com/$repo/releases"
 $reviewedNotes = "# HoboKit 5.13.3 r4`n`nОписание выпуска.`n`n"
+$maintainedNotesPath = Join-Path $PSScriptRoot '../../hobokit/releases/5.13.3-r4.md'
+$maintainedNotes = [IO.File]::ReadAllText($maintainedNotesPath).Replace("`r`n", "`n")
 $legacy = 'VerseKit-x86_64.AppImage'
 $legacySha = '0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6'
 $binaryNames = @('HoboKit-5.13.3-r4-windows-x64.zip', 'HoboKit-5.13.3-r4-Setup.exe',
@@ -49,7 +51,7 @@ function New-TestRelease {
     }
     return @{
         id = $id; node_id = 'RE_candidate'; url = "$api/$id"; tag_name = $tag
-        name = 'HoboKit 5.13.3 r4'; body = $reviewedNotes; draft = $state.Draft
+        name = 'HoboKit 5.13.3 r4'; body = $state.Notes; draft = $state.Draft
         prerelease = $false; immutable = !$state.Draft; assets = @($assets)
     }
 }
@@ -57,7 +59,7 @@ function New-TestRelease {
 function git {
     $global:LASTEXITCODE = 0
     switch ($args -join ' ') {
-        'rev-parse HEAD' { if ($state.Maintained) { $notesCommit } else { $commit } }
+        'rev-parse HEAD' { $state.CheckoutCommit }
         'status --porcelain' {}
         default { throw "Unexpected git call $args" }
     }
@@ -169,9 +171,8 @@ function Get-FileHash([string]$LiteralPath, [string]$Algorithm) {
 
 function Invoke-TestPython {
     $global:LASTEXITCODE = 0
-    $expectedNotesCommit = if ($state.Maintained) { $notesCommit } else { $commit }
-    if (($args -join ' ') -ceq "-B tools/hobokit-release/draft.py notes $tag $expectedNotesCommit") {
-        ConvertTo-Json -InputObject $reviewedNotes
+    if (($args -join ' ') -ceq "-B tools/hobokit-release/draft.py notes $tag $($state.CheckoutCommit)") {
+        ConvertTo-Json -InputObject $state.Notes
         return
     }
     Assert-Equal ($args[0..5] -join ' ') "-B tools/hobokit-release/draft.py verify-final $tag $commit $($args[5])"
@@ -200,6 +201,8 @@ function Reset-State([string]$Fault = '', [bool]$Draft = $true, [switch]$Maintai
     $state.Fault = $Fault
     $state.Draft = $Draft
     $state.Maintained = $Maintained.IsPresent
+    $state.CheckoutCommit = if ($Maintained) { $notesCommit } else { $commit }
+    $state.Notes = if ($Maintained) { $maintainedNotes } else { $reviewedNotes }
     $state.Events = [Collections.Generic.List[string]]::new()
     foreach ($name in 'Patches','IdsRead','TagReads','Downloads','Attestations','DraftChecks','ManifestChecks') {
         $state[$name] = 0
@@ -209,7 +212,7 @@ function Reset-State([string]$Fault = '', [bool]$Draft = $true, [switch]$Maintai
 function Invoke-Scenario([string]$Name, [string]$ExpectedError, [switch]$VerifyOnly, [switch]$WithReviewedNotes) {
     $observed = ''
     $options = @{}
-    if ($WithReviewedNotes) { $options.ReviewedNotesCommit = $notesCommit }
+    if ($WithReviewedNotes) { $options.ReviewedNotesCommit = $state.CheckoutCommit }
     try {
         $result = & $publisher -Commit $commit -ReleaseId $id -Directory (Join-Path $testDirectory $Name) `
             -Python Invoke-TestPython -VerifyOnly:$VerifyOnly @options
@@ -301,6 +304,18 @@ try {
     Assert-Equal $state.Downloads 14
     Assert-Equal $state.Attestations 3
     Assert-Equal $state.ManifestChecks 1
+
+    Reset-State -Draft $false -Maintained
+    # Simulate a clean checkout whose changed notes match all public release responses.
+    $state.CheckoutCommit = 'c' * 40
+    $state.Notes += "`nИзменённое описание.`n"
+    Invoke-Scenario 'maintained-matching-altered-notes' 'Reviewed release notes digest differs' -VerifyOnly -WithReviewedNotes
+    Assert-Equal $state.TagReads 0
+    Assert-Equal $state.Downloads 0
+
+    Reset-State -Fault 'changed-public-body' -Draft $false -Maintained
+    Invoke-Scenario 'maintained-changed-public-body' 'description or attachment count' -VerifyOnly -WithReviewedNotes
+    Assert-Equal $state.Downloads 0
 
     Reset-State -Draft $false -Maintained
     Invoke-Scenario 'maintained-mode-cannot-publish' 'only for verifying' -WithReviewedNotes

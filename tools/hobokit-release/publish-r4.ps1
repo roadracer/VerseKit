@@ -27,6 +27,7 @@ if ($ReviewedNotesCommit) {
         throw 'Reviewed notes are only for verifying the published HoboKit r4 at its original tag'
     }
     $checkoutCommit = $ReviewedNotesCommit
+    $expectedNotesDigest = '89f01ccf22643f6e18d1e0597492ccfe5db72e3905f6bbc44ed7a751774a8470'
     $expectedDigests = @{
         'HoboKit-5.13.3-r4-windows-x64.zip' = 'sha256:3133a6aa9ef18d5f981a4f9576b6d51689cf74c4e14caf5acea6d8c52f0ad4d5'
         'HoboKit-5.13.3-r4-Setup.exe' = 'sha256:0bb9d5e1b3bdde0b7e4f8835363d6128c473570446d38433e9f3bae15970deac'
@@ -141,6 +142,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Reviewed release notes could not be read' }
     $notes = $notesJson | ConvertFrom-Json
     if ($notes -isnot [string] -or !$notes.Trim()) { throw 'Reviewed release notes could not be read' }
+    if ($ReviewedNotesCommit) {
+        # draft.py returns the notes with CRLF already normalized to LF.
+        $notesBytes = [Text.Encoding]::UTF8.GetBytes($notes)
+        $notesDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($notesBytes)).ToLowerInvariant()
+        if ($notesDigest -cne $expectedNotesDigest) { throw 'Reviewed release notes digest differs from the maintained release' }
+    }
     Assert-RemoteTag
     $before = Get-PublicationTarget
     $fingerprint = Get-VerifiedFingerprint $before $before.draft
