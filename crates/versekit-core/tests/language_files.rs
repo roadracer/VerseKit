@@ -463,6 +463,41 @@ fn placeholders_match_between_languages() {
 }
 
 #[test]
+fn russian_texts_keep_in_game_names() {
+    let (_, en) = both();
+    let ru = load("ru.json");
+    let english = &en.sections["texte"];
+    let russian = &ru.sections["texte"];
+    // Both the full name and the dial's shorter English label identify the same location.
+    for (english_name, game_name) in [
+        ("executive hangar", "Executive Hangar"),
+        ("exec hangar", "Executive Hangar"),
+        ("contested zones", "Contested Zones"),
+        ("armistice zone", "Armistice Zone"),
+        ("a call to arms", "A Call to Arms"),
+        ("quantanium", "Quantanium"),
+    ] {
+        let matches: Vec<_> =
+            english.iter().filter(|(_, text)| text.to_ascii_lowercase().contains(english_name)).collect();
+        assert!(!matches.is_empty(), "missing English entries for {english_name}");
+        for (key, _) in matches {
+            assert!(russian[key].contains(game_name), "ru.json: {key} must keep {game_name}");
+        }
+    }
+    for (key, name) in [
+        ("s_af_fraktion_ninetails", "Nine Tails"),
+        ("s_af_fraktion_xenothreat", "XenoThreat"),
+        ("s_af_fraktion_frontier", "Frontier Fighters"),
+        ("s_af_fraktion_shattered", "Shattered Blade"),
+        ("tb_v_g_headhunters", "Headhunters"),
+        ("s_mu_n_arclight", "Arclight Pistol"),
+        ("s_mu_n_morozov", "Morozov-SH Helmet"),
+    ] {
+        assert_eq!(russian[key], name, "ru.json: {key}");
+    }
+}
+
+#[test]
 fn calendar_labels_have_one_entry_per_day_and_month() {
     for name in FILES {
         let file = load(name);
