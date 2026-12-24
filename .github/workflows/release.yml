@@ -91,6 +91,7 @@ jobs:
           python -B tools/release_workflow_pruefen.py
           python -B tools/release_workflow_pruefen.py --selbsttest
           python -B -m unittest discover -s tools/hobokit-issue-relay
+          python -B -m unittest discover -s tools/hobokit-release -p test_draft.py
           cargo clippy --release --workspace --locked -- -D warnings
           cargo test --locked --no-fail-fast -p versekit-core -p versekit-app -p versekit-orgserver -p versekit-streamdeck -p versekit-touchportal
           cargo test --locked -p versekit-gamedata --test no_key

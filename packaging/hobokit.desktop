@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=HoboKit
+Comment=Набор инструментов для Star Citizen
+Comment[en]=Your Star Citizen toolkit
+Exec=versekit
+Icon=versekit
+Categories=Game;Utility;
+Terminal=false
+StartupWMClass=Versekit
+Keywords=Star Citizen;Чертежи;Контракты;Производство;Добыча;
+Keywords[en]=Star Citizen;Blueprints;Contracts;Crafting;Mining;

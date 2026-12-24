@@ -10,7 +10,7 @@
 #   --tools   install the build tools and Rust (fixed version) into the container
 #   --build   build the program (cargo build --release --locked)
 #   --pack    pack target/release/versekit into dist/VerseKit-x86_64.AppImage
-#   --pack-hobokit    use the HoboKit desktop name with the same installed paths
+#   --pack-hobokit    use the HoboKit desktop entry with the same installed paths
 #   --all     the three in this order
 #
 # AppImageTool and its runtime are fetched in fixed versions and checked against the checksums below before
@@ -90,7 +90,7 @@ fetch_checked() {
 }
 
 pack() {
-    local binary='target/release/versekit' desktop_name="${1:-VerseKit}" work appdir
+    local binary='target/release/versekit' desktop_file="${1:-packaging/versekit.desktop}" work appdir
     [ -x "$binary" ] || { echo "missing: $binary" >&2; return 1; }
     check_libraries "$binary"
     work="$(mktemp -d)"
@@ -103,7 +103,7 @@ pack() {
     ls -l "$binary" "$appdir/usr/bin/versekit"
     bundle_libraries "$appdir/usr/lib"
     install -m 644 assets/icon.png "$appdir/versekit.png"
-    sed "s/^Name=VerseKit\$/Name=$desktop_name/" packaging/versekit.desktop > "$appdir/versekit.desktop"
+    install -m 644 "$desktop_file" "$appdir/versekit.desktop"
     install -m 755 packaging/AppRun "$appdir/AppRun"
     (
         cd "$work"
@@ -124,7 +124,7 @@ case "${1:-}" in
     --tools) tools ;;
     --build) build ;;
     --pack) pack ;;
-    --pack-hobokit) pack HoboKit ;;
+    --pack-hobokit) pack packaging/hobokit.desktop ;;
     --all) tools && build && pack ;;
     *) sed -n '2,16p' "$0"; exit 2 ;;
 esac
