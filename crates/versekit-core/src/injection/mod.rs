@@ -241,8 +241,21 @@ pub fn game_file_lock() -> GameFileGuard {
 ///
 /// When the temporary file cannot be written or renamed.
 pub fn write_game_file(target: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_game_file_with(target, bytes, jsonio::replace_file)
+}
+
+#[cfg(windows)]
+pub(crate) fn create_game_file(target: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_game_file_with(target, bytes, jsonio::rename_to_new_file)
+}
+
+fn write_game_file_with(
+    target: &str,
+    bytes: &[u8],
+    finish: impl FnOnce(&str, &str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let temp = jsonio::temp_name(target);
-    let result = jsonio::write_new(&temp, bytes).and_then(|()| jsonio::replace_file(&temp, target));
+    let result = jsonio::write_new(&temp, bytes).and_then(|()| finish(&temp, target));
     if result.is_err() {
         let _ = jsonio::remove_file(&temp);
     }

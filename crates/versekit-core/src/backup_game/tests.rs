@@ -757,6 +757,129 @@ fn legacy_controls_with_distinct_names_cannot_overwrite_one_physical_profile_twi
     assert!(game_files::backups(&shared).is_empty());
 }
 
+#[cfg(windows)]
+fn windows_profile_restore(w: &World, named_channel: bool, profiles: &[(&str, &str)]) -> Result<usize, BindingsError> {
+    let prefix = if named_channel { "Steuerung/Kanaele/LIVE/mappings/" } else { "Steuerung/mappings/" };
+    let members: Vec<_> = profiles.iter().map(|(name, data)| (format!("{prefix}{name}"), data.as_bytes())).collect();
+    let members: Vec<_> = members.iter().map(|(name, data)| (name.as_str(), *data)).collect();
+    let archive = format!("{}/windows.zip", w.home);
+    mixed_archive(&archive, &members);
+    if named_channel {
+        let paths = settings_paths(w);
+        let live = w.live.replace('/', "\\");
+        assert!(paths.set_setting("spiel_ordner", crate::jsonio::Value::str(&live)));
+        assert_eq!(paths.game_folder().as_deref(), Some(live.as_str()));
+        restore(&paths, &archive, false).map(|result| result.count)
+    } else {
+        backup::restore_bindings(&w.paths, &archive, false, None).map(|result| result.count)
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_unicode_aliases_are_refused_before_any_profile_is_written() {
+    for named_channel in [false, true] {
+        let w = world("unicode-alias", 7200);
+        put(&active(&w.live), ACTIONMAPS.as_bytes());
+        let upper = "aΣ_z.xml";
+        let lower = "aσ_z.xml";
+        let upper_path = profile(&w.live, upper);
+        let lower_path = profile(&w.live, lower);
+        // Establish what this filesystem actually does, then start with both destinations absent.
+        put(&upper_path, PROFILE.as_bytes());
+        assert_eq!(read(&lower_path), PROFILE);
+        fs::remove_file(&upper_path).unwrap();
+        let profiles = [("independent.xml", PROFILE), (upper, PROFILE), (lower, ACTIONMAPS_NEW)];
+        let result = windows_profile_restore(&w, named_channel, &profiles);
+        assert!(
+            matches!(&result, Err(BindingsError::Failed(reason))
+            if reason.contains("cannot distinguish restore destinations")),
+            "{result:?}"
+        );
+        assert!(!Path::new(&profile(&w.live, "independent.xml")).exists());
+        assert!(!Path::new(&upper_path).exists());
+        assert!(!Path::new(&lower_path).exists());
+
+        // When the entry exists, Windows can identify it by its actual spelling. Disagreement still stops restore.
+        put(&upper_path, ACTIONMAPS.as_bytes());
+        let result = windows_profile_restore(&w, named_channel, &profiles);
+        assert!(
+            matches!(&result, Err(BindingsError::Failed(reason))
+            if reason.contains("different game files")),
+            "{result:?}"
+        );
+        assert_eq!(read(&upper_path), ACTIONMAPS);
+        assert!(!Path::new(&profile(&w.live, "independent.xml")).exists());
+        assert_eq!(windows_profile_restore(&w, named_channel, &[(upper, PROFILE), (lower, PROFILE)]).unwrap(), 1);
+        assert_eq!(read(&lower_path), PROFILE);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_distinct_unicode_names_restore_to_two_profiles() {
+    for named_channel in [false, true] {
+        let w = world("unicode-distinct", 7200);
+        put(&active(&w.live), ACTIONMAPS.as_bytes());
+        let kelvin = "profile_K.xml";
+        let latin = "profile_k.xml";
+        let kelvin_path = profile(&w.live, kelvin);
+        let latin_path = profile(&w.live, latin);
+        put(&kelvin_path, ACTIONMAPS.as_bytes());
+        assert!(!Path::new(&latin_path).exists());
+        fs::remove_file(&kelvin_path).unwrap();
+        assert_eq!(windows_profile_restore(&w, named_channel, &[(kelvin, PROFILE), (latin, PROFILE)]).unwrap(), 2);
+        assert_eq!(read(&kelvin_path), PROFILE);
+        assert_eq!(read(&latin_path), PROFILE);
+        assert_ne!(paths::file_identity(&kelvin_path), paths::file_identity(&latin_path));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_restore_writes_both_hard_link_directory_entries() {
+    for named_channel in [false, true] {
+        let w = world("hard-links", 7200);
+        put(&active(&w.live), ACTIONMAPS.as_bytes());
+        let a = profile(&w.live, "left.xml");
+        let b = profile(&w.live, "right.xml");
+        put(&a, ACTIONMAPS_NEW.as_bytes());
+        fs::hard_link(&a, &b).unwrap();
+        assert_eq!(paths::file_identity(&a), paths::file_identity(&b));
+
+        assert_eq!(
+            windows_profile_restore(&w, named_channel, &[("left.xml", PROFILE), ("right.xml", PROFILE)]).unwrap(),
+            2
+        );
+        assert_eq!(read(&a), PROFILE);
+        assert_eq!(read(&b), PROFILE);
+        assert_ne!(paths::file_identity(&a), paths::file_identity(&b));
+        for path in [&a, &b] {
+            let copies = game_files::backups(path);
+            assert_eq!(copies.len(), 1);
+            assert_eq!(read(&copies[0]), ACTIONMAPS_NEW);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_restore_destination_cannot_replace_an_entry_created_after_planning() {
+    let w = world("restore-appeared", 7200);
+    let planned = profile(&w.live, "aΣ_z.xml");
+    let alias = profile(&w.live, "aσ_z.xml");
+    let destination = destination(&planned).unwrap();
+    assert!(destination.missing);
+    put(&alias, ACTIONMAPS.as_bytes());
+    let result = game_files::write_restore(&w.paths, &planned, PROFILE.as_bytes(), destination.missing);
+    assert!(
+        matches!(&result, Err(WriteError::Failed(error)) if error.kind() == io::ErrorKind::AlreadyExists),
+        "{result:?}"
+    );
+    assert_eq!(read(&alias), ACTIONMAPS);
+    assert!(game_files::backups(&alias).is_empty());
+}
+
 /// The look before a restore says, file by file, what would be new, replaced or stay the same, for the data and for
 /// the game, and it changes nothing.
 #[test]

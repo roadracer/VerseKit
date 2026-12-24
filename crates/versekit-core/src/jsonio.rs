@@ -768,19 +768,33 @@ pub(crate) fn wide_path(p: &str) -> Vec<u16> {
 
 /// `os.replace`: rename and replace an existing target.
 pub fn os_replace(source: &str, target: &str) -> io::Result<()> {
-    writeguard::check("replace", target)?;
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
-        let (s, t) = (wide_path(source), wide_path(target));
-        // SAFETY: both pointers point to null-terminated UTF-16 buffers.
-        if unsafe { MoveFileExW(s.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
+        move_file(source, target, MOVEFILE_REPLACE_EXISTING)
     }
     #[cfg(not(windows))]
-    fs::rename(source, target)
+    {
+        writeguard::check("replace", target)?;
+        fs::rename(source, target)
+    }
+}
+
+#[cfg(windows)]
+fn move_file(source: &str, target: &str, flags: u32) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    writeguard::check("replace", target)?;
+    let (source, target) = (wide_path(source), wide_path(target));
+    // SAFETY: both pointers point to null-terminated UTF-16 buffers.
+    if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), flags) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn rename_to_new_file(source: &str, target: &str) -> io::Result<()> {
+    retry_rename(Duration::from_secs(4), || move_file(source, target, 0))
 }
 
 /// `os.remove`, blocked like any write access.
@@ -883,10 +897,14 @@ pub fn replace_file_with(source: &str, target: &str, attempts: u32, pause: Durat
 /// Like [`replace_file`], but waits up to `total` with a pause that doubles from 25 ms up to 500 ms. The first
 /// attempt is immediate, so a free target costs nothing; the temporary file is left as it is on failure.
 pub fn replace_file_for(source: &str, target: &str, total: Duration) -> io::Result<()> {
+    retry_rename(total, || os_replace(source, target))
+}
+
+fn retry_rename(total: Duration, rename: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let started = std::time::Instant::now();
     let mut pause = Duration::from_millis(25);
     loop {
-        match os_replace(source, target) {
+        match rename() {
             Ok(()) => return Ok(()),
             Err(e) if is_permission(&e) && started.elapsed() < total => {
                 thread::sleep(pause.min(total.saturating_sub(started.elapsed())));

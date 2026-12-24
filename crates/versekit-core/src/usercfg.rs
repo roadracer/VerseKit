@@ -226,7 +226,7 @@ pub fn set_values(paths: &Paths, folder: &str, changes: &[(String, Option<String
     let path = Path::new(folder).join(FILE).to_string_lossy().into_owned();
     let old = read_text(&path).map_err(|error| SetError::Write(WriteError::Failed(error)))?;
     let text = set_text(old.as_deref().unwrap_or_default(), changes).map_err(SetError::Bad)?;
-    write_text(paths, folder, &path, old.as_deref(), &text)
+    write_text(paths, folder, &path, old.as_deref(), &text, false)
 }
 
 /// The command that turns the game telemetry service on (docs of the official SDK, telemetry service).
@@ -291,15 +291,25 @@ pub fn telemetry_off(paths: &Paths, folder: &str) -> Result<bool, SetError> {
 /// [`SetError`]: invalid lines, or the file cannot be read, or the game is not quiet, or the copy or the writing
 /// failed.
 pub fn write_own(paths: &Paths, folder: &str, lines: &[String]) -> Result<bool, SetError> {
+    restore_own(paths, folder, lines, false)
+}
+
+pub(crate) fn restore_own(paths: &Paths, folder: &str, lines: &[String], was_missing: bool) -> Result<bool, SetError> {
     let _one_writer = crate::injection::game_file_lock();
     let path = Path::new(folder).join(FILE).to_string_lossy().into_owned();
     let old = read_text(&path).map_err(|error| SetError::Write(WriteError::Failed(error)))?;
+    if cfg!(windows) && was_missing && old.is_some() {
+        return Err(SetError::Write(WriteError::Failed(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("restore target already exists: {path}"),
+        ))));
+    }
     let text = own_text(old.as_deref().unwrap_or_default(), lines).map_err(SetError::Bad)?;
     // Nothing to write and no file: no file is made for an empty box.
     if old.is_none() && text.trim().is_empty() {
         return Ok(false);
     }
-    write_text(paths, folder, &path, old.as_deref(), &text)
+    write_text(paths, folder, &path, old.as_deref(), &text, was_missing)
 }
 
 /// Takes the lines out for which `gone` holds (a line with its end); every other byte stays, a copy is made as for
@@ -325,7 +335,14 @@ pub fn remove_lines(paths: &Paths, folder: &str, gone: &dyn Fn(&[u8]) -> bool) -
 }
 
 /// The shared end of [`set_values`] and [`write_own`]: the finished `text` against the `old` content.
-fn write_text(paths: &Paths, folder: &str, path: &str, old: Option<&str>, text: &str) -> Result<bool, SetError> {
+fn write_text(
+    paths: &Paths,
+    folder: &str,
+    path: &str,
+    old: Option<&str>,
+    text: &str,
+    was_missing: bool,
+) -> Result<bool, SetError> {
     let text = jsonio::translate(text, jsonio::Newline::Native);
     if old.is_some() && std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes()) {
         return Ok(false);
@@ -340,7 +357,7 @@ fn write_text(paths: &Paths, folder: &str, path: &str, old: Option<&str>, text: 
         return Err(SetError::Write(WriteError::Failed(error)));
     }
     // The caller holds the lock of the game files.
-    game_files::write_locked(paths, path, text.as_bytes()).map(|_| true).map_err(SetError::Write)
+    game_files::write_restore_locked(paths, path, text.as_bytes(), was_missing).map(|_| true).map_err(SetError::Write)
 }
 
 /// The once-only copy: made beside the target and renamed, so that a copy that breaks off never stands there as

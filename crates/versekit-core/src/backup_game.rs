@@ -32,7 +32,7 @@
 //!
 //! ⚠ Everything is read and checked first, then written: a damaged entry must not leave half of the files replaced.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use crate::backup::{self, Binding, BindingsError, Change, PreviewItem};
@@ -488,39 +488,159 @@ struct Planned {
     lines: Vec<String>,
 }
 
-#[derive(PartialEq, Eq)]
 pub(crate) struct Destination {
     ancestor: (u64, u64),
-    suffix: String,
+    suffix: PathBuf,
+    pub(crate) missing: bool,
+    #[cfg(windows)]
+    case_sensitive: Option<bool>,
 }
 
-/// Resolve the nearest existing object, following junctions. Keep the missing part relative to that object so a
-/// missing file has the same destination through every alias of its parent. A broken link is an error.
+impl Destination {
+    pub(crate) fn previous<'a, T>(
+        &self,
+        target: &str,
+        entries: impl Iterator<Item = (&'a Self, T)>,
+    ) -> Result<Option<T>, BindingsError> {
+        #[cfg(not(windows))]
+        let _ = target;
+        for (previous, item) in entries {
+            if self.ancestor != previous.ancestor || self.missing != previous.missing {
+                continue;
+            }
+            if self.suffix == previous.suffix {
+                return Ok(Some(item));
+            }
+            #[cfg(windows)]
+            if self.missing {
+                let a = self.suffix.as_os_str().as_encoded_bytes();
+                let b = previous.suffix.as_os_str().as_encoded_bytes();
+                let ascii = a.is_ascii() && b.is_ascii();
+                let possible_alias = if ascii {
+                    a.eq_ignore_ascii_case(b)
+                } else {
+                    windows_destination::maybe_same_name(&self.suffix, &previous.suffix)
+                };
+                if !possible_alias {
+                    continue;
+                }
+                match (self.case_sensitive, previous.case_sensitive) {
+                    (Some(true), Some(true)) => continue,
+                    (Some(false), Some(false)) if ascii => return Ok(Some(item)),
+                    _ => {
+                        return Err(BindingsError::Failed(format!(
+                            "cannot distinguish restore destinations for {target}"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A Windows rename replaces a directory entry. Resolve its parent through junctions and keep the actual entry
+/// name, even if another entry is a hard link to the same file. For a missing parent keep the relative path from
+/// the nearest existing directory. A broken link is an error.
 pub(crate) fn destination(target: &str) -> io::Result<Destination> {
     let target = std::path::absolute(target)?;
-    for ancestor in target.ancestors() {
-        let failure = |error| joysticks::game_path_error(ancestor, error);
-        match fs::metadata(ancestor) {
-            Ok(metadata) => {
-                if (ancestor == target && !metadata.is_file()) || (ancestor != target && !metadata.is_dir()) {
-                    return Err(failure(io::Error::other("unexpected restore target type")));
-                }
-                let id = paths::file_identity(&ancestor.to_string_lossy());
-                let suffix = target.strip_prefix(ancestor).expect("ancestor of the target");
-                if id == (0, 0) || suffix.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-                    return Err(failure(io::Error::other("cannot identify restore target")));
-                }
-                return Ok(Destination { ancestor: id, suffix: Flavor::native().normcase(&suffix.to_string_lossy()) });
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(ancestor) {
-                Err(missing) if missing.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(failure(error)),
-                Ok(_) => return Err(failure(error)),
-            },
-            Err(error) => return Err(failure(error)),
+    let missing = !destination_present(&target, false)?;
+    for ancestor in target.ancestors().skip(usize::from(missing || cfg!(windows))) {
+        if ancestor != target && !destination_present(ancestor, true)? {
+            continue;
         }
+        let failure = |error| joysticks::game_path_error(ancestor, error);
+        let id = paths::file_identity(&ancestor.to_string_lossy());
+        let suffix = target.strip_prefix(ancestor).expect("ancestor of the target");
+        if id == (0, 0) || suffix.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+            return Err(failure(io::Error::other("cannot identify restore target")));
+        }
+        let suffix = suffix.components().collect();
+        #[cfg(windows)]
+        let suffix = if missing { suffix } else { windows_destination::entry_name(&target)? };
+        return Ok(Destination {
+            ancestor: id,
+            suffix,
+            missing,
+            #[cfg(windows)]
+            case_sensitive: if missing { windows_destination::case_sensitive(ancestor) } else { None },
+        });
     }
     Err(joysticks::game_path_error(&target, io::ErrorKind::NotFound.into()))
+}
+
+fn destination_present(path: &Path, directory: bool) -> io::Result<bool> {
+    let failure = |error| joysticks::game_path_error(path, error);
+    match fs::metadata(path) {
+        Ok(metadata) if (directory && metadata.is_dir()) || (!directory && metadata.is_file()) => Ok(true),
+        Ok(_) => Err(failure(io::Error::other("unexpected restore target type"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(failure(error)),
+            Ok(_) => Err(failure(error)),
+        },
+        Err(error) => Err(failure(error)),
+    }
+}
+
+#[cfg(windows)]
+mod windows_destination {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FileCaseSensitiveInfo, FindClose,
+        FindFirstFileW, GetFileInformationByHandleEx, WIN32_FIND_DATAW,
+    };
+
+    use super::*;
+
+    pub(super) fn entry_name(target: &Path) -> io::Result<PathBuf> {
+        let path =
+            target.to_str().ok_or_else(|| joysticks::game_path_error(target, io::ErrorKind::InvalidInput.into()))?;
+        let wide = crate::jsonio::wide_path(path);
+        let mut entry = WIN32_FIND_DATAW::default();
+        // SAFETY: the name is null terminated and the output buffer is writable.
+        let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut entry) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(joysticks::game_path_error(target, io::Error::last_os_error()));
+        }
+        // SAFETY: FindFirstFileW returned a valid search handle.
+        unsafe { FindClose(handle) };
+        let end = entry.cFileName.iter().position(|&unit| unit == 0).unwrap_or(entry.cFileName.len());
+        Ok(OsString::from_wide(&entry.cFileName[..end]).into())
+    }
+
+    pub(super) fn case_sensitive(ancestor: &Path) -> Option<bool> {
+        let dir = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(ancestor)
+            .ok()?;
+        let mut info = FILE_CASE_SENSITIVE_INFO::default();
+        // SAFETY: the directory handle and output buffer are valid for the duration of the call.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle(),
+                FileCaseSensitiveInfo,
+                std::ptr::from_mut(&mut info).cast(),
+                size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+            )
+        };
+        (ok != 0).then_some(info.Flags & 1 != 0)
+    }
+
+    pub(super) fn maybe_same_name(a: &Path, b: &Path) -> bool {
+        let a: Vec<_> = a.as_os_str().encode_wide().chain([0]).collect();
+        let b: Vec<_> = b.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: both names are null terminated. This uses the OS table, which may differ from the volume's table.
+        // An atomic no-replace rename still protects all missing destinations when the volume disagrees.
+        let comparison = unsafe { CompareStringOrdinal(a.as_ptr(), -1, b.as_ptr(), -1, 1) };
+        comparison == CSTR_EQUAL || comparison == 0
+    }
 }
 
 /// The place of a file in a channel that has none yet (the spelling the game itself uses).
@@ -615,14 +735,14 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
         let target = folder.as_deref().and_then(|folder| target_of(paths, folder, &member.kind, old_way));
         let destination =
             target.as_deref().map(destination).transpose().map_err(|error| BindingsError::Failed(error.to_string()))?;
-        if let Some(destination) = &destination
-            && let Some(previous) = planned.iter().find(|item| item.destination.as_ref() == Some(destination))
+        if let Some((destination, target)) = destination.as_ref().zip(target.as_deref())
+            && let Some(previous) = destination
+                .previous(target, planned.iter().filter_map(|item| Some((item.destination.as_ref()?, item))))?
         {
             // A saved profile and an active binding require different user choices even when their bytes agree.
             if previous.content != content
                 || std::mem::discriminant(&previous.kind) != std::mem::discriminant(&member.kind)
             {
-                let target = target.as_deref().expect("resolved destination has a target");
                 return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
             }
             continue;
@@ -779,8 +899,12 @@ pub fn restore(paths: &Paths, source: &str, with_active: bool) -> Result<GameRes
     game_files::check_quiet(paths).map_err(refused)?;
     let mut count = 0;
     for (folder, item) in work {
+        let Some((target, destination)) = item.target.zip(item.destination) else {
+            skipped += 1;
+            continue;
+        };
         if item.kind == Kind::UserCfg {
-            match usercfg::write_own(paths, &folder, &item.lines) {
+            match usercfg::restore_own(paths, &folder, &item.lines, destination.missing) {
                 Ok(true) => count += 1,
                 Ok(false) => {}
                 Err(usercfg::SetError::Write(error)) => return Err(refused(error)),
@@ -788,14 +912,10 @@ pub fn restore(paths: &Paths, source: &str, with_active: bool) -> Result<GameRes
             }
             continue;
         }
-        let Some(target) = item.target else {
-            skipped += 1;
-            continue;
-        };
         if let Some(parent) = Path::new(&target).parent() {
             fs::create_dir_all(parent).map_err(|e| BindingsError::Failed(e.to_string()))?;
         }
-        game_files::write(paths, &target, &item.content).map_err(|error| {
+        game_files::write_restore(paths, &target, &item.content, destination.missing).map_err(|error| {
             if let WriteError::Failed(io) = &error {
                 errors::record("backup_game.restore", io);
             }

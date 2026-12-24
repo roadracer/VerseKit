@@ -117,6 +117,34 @@ pub fn write_locked(paths: &Paths, target: &str, bytes: &[u8]) -> Result<Option<
     translation::replace_game_file(paths, target, bytes, KEPT).map_err(WriteError::Failed)
 }
 
+pub(crate) fn write_restore(
+    paths: &Paths,
+    target: &str,
+    bytes: &[u8],
+    was_missing: bool,
+) -> Result<Option<String>, WriteError> {
+    let _one_writer = crate::injection::game_file_lock();
+    write_restore_locked(paths, target, bytes, was_missing)
+}
+
+pub(crate) fn write_restore_locked(
+    paths: &Paths,
+    target: &str,
+    bytes: &[u8],
+    was_missing: bool,
+) -> Result<Option<String>, WriteError> {
+    #[cfg(windows)]
+    if was_missing {
+        check_quiet(paths)?;
+        crate::backup_auto::before_write(paths);
+        crate::injection::create_game_file(target, bytes).map_err(WriteError::Failed)?;
+        return Ok(None);
+    }
+    #[cfg(not(windows))]
+    let _ = was_missing;
+    write_locked(paths, target, bytes)
+}
+
 /// The copies of the file, oldest first (the ones of 4.12 included).
 pub fn backups(target: &str) -> Vec<String> {
     translation::backups_of(target)

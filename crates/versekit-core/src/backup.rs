@@ -1352,7 +1352,7 @@ pub fn restore_bindings(
         };
         let destination =
             backup_game::destination(&target).map_err(|error| BindingsError::Failed(error.to_string()))?;
-        if let Some(previous) = work.iter().find(|file| file.destination == destination) {
+        if let Some(previous) = destination.previous(&target, work.iter().map(|file| (&file.destination, file)))? {
             if previous.content != content || std::mem::discriminant(&previous.kind) != std::mem::discriminant(&kind) {
                 return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
             }
@@ -1361,11 +1361,11 @@ pub fn restore_bindings(
         work.push(RestoreFile { kind, target, destination, content });
     }
     let (mut count, mut fallback) = (0, None);
-    for RestoreFile { kind, target, content, .. } in work {
+    for RestoreFile { kind, target, destination, content } in work {
         if let Some(parent) = Path::new(&target).parent() {
             fs::create_dir_all(parent).map_err(|e| BindingsError::Failed(e.to_string()))?;
         }
-        let copy = game_files::write(paths, &target, &content).map_err(|error| {
+        let copy = game_files::write_restore(paths, &target, &content, destination.missing).map_err(|error| {
             if let WriteError::Failed(io) = &error {
                 errors::record("backup.restore_bindings", io);
             }
