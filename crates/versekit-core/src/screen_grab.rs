@@ -257,6 +257,13 @@ mod system {
         foreground().is_some_and(|(_, path)| is_game_path(&path))
     }
 
+    pub fn foreground_game_matches(folder: &str) -> bool {
+        // SAFETY: asking again verifies the foreground window did not change while querying its process.
+        foreground().is_some_and(|(window, path)| {
+            super::game_matches_folder(&path, folder) && window == unsafe { GetForegroundWindow() }
+        })
+    }
+
     /// The mouse pointer in physical points, whatever scaling this thread was in.
     pub fn physical_pointer() -> Option<(i32, i32)> {
         use windows_sys::Win32::Foundation::POINT;
@@ -345,6 +352,18 @@ pub fn foreground_is_game() -> bool {
     {
         false
     }
+}
+
+/// Is the running game in front from the same channel folder as the bindings?
+#[cfg(windows)]
+pub fn foreground_game_matches(folder: &str) -> bool {
+    system::foreground_game_matches(folder)
+}
+
+#[cfg(windows)]
+fn game_matches_folder(path: &str, folder: &str) -> bool {
+    let exe = std::path::Path::new(folder).join("Bin64").join(GAME_EXE);
+    crate::paths::same_place(path, &exe.to_string_lossy())
 }
 
 /// The area of the window of the game in physical points, only while the game is in front.
@@ -656,6 +675,27 @@ mod tests {
         // Nothing opens a window: only the picture of a corner of the desktop is taken.
         let raw = grab_raw((0, 0, 40, 20)).expect("grab");
         assert_eq!(raw.len(), 40 * 20 * 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_channel_junction_matches_the_same_executable_but_a_different_channel_does_not() {
+        let parent = std::env::temp_dir().join(format!("versekit-game-exe-{}", crate::testdir::run_tag()));
+        let live = parent.join("LIVE");
+        let hotfix = parent.join("HOTFIX");
+        let ptu = parent.join("PTU");
+        for folder in [&live, &ptu] {
+            let bin = folder.join("Bin64");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(GAME_EXE), b"fixture").unwrap();
+        }
+        crate::testdir::link_folder(&hotfix, &live);
+        let exe = live.join("Bin64").join(GAME_EXE);
+        assert!(game_matches_folder(exe.to_str().unwrap(), live.to_str().unwrap()));
+        assert!(game_matches_folder(exe.to_str().unwrap(), hotfix.to_str().unwrap()));
+        assert!(!game_matches_folder(exe.to_str().unwrap(), ptu.to_str().unwrap()));
+        std::fs::remove_dir(&hotfix).unwrap();
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]

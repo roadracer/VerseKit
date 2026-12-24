@@ -234,12 +234,8 @@ impl Default for BankState {
 }
 
 fn sample() -> Bank {
-    use versekit_core::language::{Lang, current};
-    let (unit, note) = match current() {
-        Lang::De => ("Staffel Beispiel", "Tanken"),
-        Lang::En => ("Sample Squadron", "Fuel"),
-        Lang::Ru => ("Учебная эскадрилья", "Заправка"),
-    };
+    let unit = t("s_bank_sample_unit");
+    let note = t("s_bank_sample_note");
     let account = |id: &str, no: &str, name: &str, balance: i64, line: &[i64], requestable: bool| Account {
         id: id.into(),
         no: no.into(),
@@ -255,7 +251,7 @@ fn sample() -> Bank {
     Bank {
         accounts: vec![
             account("a1", "KB-0001", "KRT", 8_400_000, &[7_900_000, 8_100_000, 8_000_000, 8_400_000], false),
-            account("a2", "KB-0042", unit, 1_250_000, &[1_000_000, 1_100_000, 950_000, 1_250_000], true),
+            account("a2", "KB-0042", &unit, 1_250_000, &[1_000_000, 1_100_000, 950_000, 1_250_000], true),
         ],
         requests: vec![Request {
             id: "r1".into(),
@@ -263,13 +259,8 @@ fn sample() -> Bank {
             created_at: "2026-11-08T20:15:00Z".into(),
             kind: "WITHDRAWAL".into(),
             amount: 15_000,
-            note: note.into(),
-            account: Some(bank::AccountRef {
-                id: "a2".into(),
-                no: "KB-0042".into(),
-                name: unit.into(),
-                ..Default::default()
-            }),
+            note,
+            account: Some(bank::AccountRef { id: "a2".into(), no: "KB-0042".into(), name: unit, ..Default::default() }),
             client: Some(OWN_CLIENT.into()),
             ..Request::default()
         }],

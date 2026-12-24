@@ -1,4 +1,4 @@
-# org.hobosec.space — VerseKit org server deployment
+# orga.hobosec.space — VerseKit org server deployment
 
 Real deployment of `crates/versekit-orgserver` on a bare Debian/Ubuntu VPS.
 Static binary is built from this repo, served by systemd on `127.0.0.1:8080`, fronted by nginx with Let's Encrypt TLS.

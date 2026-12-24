@@ -3653,6 +3653,8 @@ impl SamplePage {
     /// Draws the page; returns how far anything sticks out to the right
     /// (0 = nothing cut off).
     pub fn show(&mut self, ui: &mut egui::Ui) -> f32 {
+        #[cfg(windows)]
+        crate::fonts::sync_language(ui.ctx());
         if self.own_frame {
             resize_edges(ui.ctx());
         }
@@ -5591,8 +5593,8 @@ impl SamplePage {
         let mark_wanted = line * 4.5;
         let mark_height = widgets::community_height(mark_wanted, ui.ctx().pixels_per_point());
         let button_height = line.max(widgets::BUTTON_ICON_SIZE) + 16.0;
-        let tall_foot = 3.0 * button_height + mark_height + 28.0;
-        let low_foot = 2.0 * button_height + mark_height + 24.0;
+        let discord = t("hf_discord");
+        let donate = t("hf_kofi");
         let filter = self.nav_filter.clone();
         let filtering = !filter.trim().is_empty();
         // A search is counted once when a word comes into the empty filter, never the word; emptied, the next
@@ -5636,6 +5638,13 @@ impl SamplePage {
             self.head_bar(ui, scheme);
             self.channel_strip(ui, scheme);
             let side = 220.0_f32.min(ui.available_width() * 0.45);
+            let gap = ui.spacing().item_spacing.x;
+            let discord_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &discord).x.ceil();
+            let donate_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &donate).x.ceil();
+            let split_links = discord_width + gap + donate_width <= side;
+            let extra_link = if split_links { 0.0 } else { button_height + ui.spacing().item_spacing.y };
+            let tall_foot = 3.0 * button_height + mark_height + 28.0 + extra_link;
+            let low_foot = 2.0 * button_height + mark_height + 24.0 + extra_link;
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
@@ -5868,22 +5877,26 @@ impl SamplePage {
             }
             nav.add_space(4.0);
             // Two links, as in 4.12: the notice that the browser opens, then the address.
-            let (mut discord_clicked, mut donate_clicked) = (false, false);
-            nav.columns(2, |halves| {
-                let discord = t("hf_discord");
-                discord_clicked = halves[0]
-                    .add(widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord").wide())
-                    .clicked();
-                let donate = t("hf_kofi");
-                donate_clicked = halves[1]
-                    .add(widgets::Button::new(&donate, ButtonKind::Normal, scheme).icon("coffee").wide())
-                    .on_hover_text(t("hf_kofi_tipp"))
-                    .clicked();
-            });
+            let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
+            let donate = widgets::Button::new(&donate, ButtonKind::Normal, scheme).icon("coffee");
+            let (discord_clicked, donate_clicked) = if split_links {
+                nav.horizontal(|row| {
+                    let width = discord_width.max((side - gap) / 2.0).min(side - gap - donate_width);
+                    let discord = row.add_sized([width, button_height], discord).clicked();
+                    let donate = row.add_sized([side - width - gap, button_height], donate);
+                    (discord, donate.on_hover_text(t("hf_kofi_tipp")).clicked())
+                })
+                .inner
+            } else {
+                nav.set_max_width(side);
+                let discord = nav.add(discord.wide().wrapping()).clicked();
+                let donate = nav.add(donate.wide().wrapping()).on_hover_text(t("hf_kofi_tipp")).clicked();
+                (discord, donate)
+            };
             nav.add_space(4.0);
             // The page of the project, where a star can be given: three in a row would be cut off.
             let github_word = t("hf_github");
-            let github = widgets::Button::new(&github_word, ButtonKind::Normal, scheme).icon("star").wide();
+            let github = widgets::Button::new(&github_word, ButtonKind::Normal, scheme).icon("star").wide().wrapping();
             // The community mark below or beside it: a picture, no link.
             let (github_clicked, mark) = if low {
                 nav.horizontal(|row| {

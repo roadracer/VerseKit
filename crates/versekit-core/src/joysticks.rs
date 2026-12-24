@@ -578,6 +578,8 @@ pub struct Binding {
     /// The group around it: `spaceship_movement`.
     pub section: String,
     pub kind: Kind,
+    /// An explicit `activationMode` on the rebind, if present.
+    pub activation_mode: Option<String>,
 }
 
 /// The first number in a text (`slider2` → 2); 0 where there is none.
@@ -615,16 +617,24 @@ pub(crate) fn sort_key_of(input: &str, kind: Option<Kind>) -> (u8, u128, String)
 /// triggers which action.
 pub fn bindings(paths: &Paths, file: Option<&str>, folder: Option<&str>) -> Vec<(String, Vec<Binding>)> {
     let Some(path) = file.map(str::to_string).or_else(|| actionmaps_path(paths, folder)) else { return Vec::new() };
-    if !std::path::Path::new(&path).is_file() {
-        return Vec::new();
+    read_bindings(&path).unwrap_or_default()
+}
+
+/// Reads one bindings file and tells an unreadable or malformed file from a file with no bindings.
+pub fn read_bindings(path: &str) -> Option<Vec<(String, Vec<Binding>)>> {
+    if !std::path::Path::new(path).is_file() {
+        return None;
     }
-    let Some(text) = read_xml(&path) else { return Vec::new() };
-    bindings_from_text(&text)
+    let text = read_xml(path)?;
+    parse(&text).map(bindings_in)
 }
 
 /// [`bindings`] for the text of the file.
 pub fn bindings_from_text(text: &str) -> Vec<(String, Vec<Binding>)> {
-    let Some(document) = parse(text) else { return Vec::new() };
+    parse(text).map(bindings_in).unwrap_or_default()
+}
+
+fn bindings_in(document: Document<'_>) -> Vec<(String, Vec<Binding>)> {
     let mut out: Vec<(String, Vec<Binding>)> = Vec::new();
     for group in document.descendants().filter(|n| is_element(*n, "actionmap")) {
         let section = attribute(group, "name").unwrap_or("");
@@ -640,6 +650,7 @@ pub fn bindings_from_text(text: &str) -> Vec<(String, Vec<Binding>)> {
                     action: name.to_string(),
                     section: section.to_string(),
                     kind: Kind::from_prefix(&hit[1]).expect("prefix of the pattern"),
+                    activation_mode: attribute(rebind, "activationMode").map(|mode| mode.trim().to_string()),
                 };
                 match out.iter_mut().find(|(known, _)| *known == id) {
                     Some((_, list)) => list.push(entry),

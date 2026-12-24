@@ -649,6 +649,36 @@ fn every_preview_page_opens_in_russian() {
     drawn_cards::record(false);
 }
 
+#[test]
+fn the_russian_sidebar_links_stay_to_the_left_of_both_pages() {
+    use versekit_core::language::t;
+
+    set_thread_language(Choice::Ru);
+    theme::set_thread_current("eis");
+    for window in [smallest_window(), USUAL_WINDOW] {
+        for key in ["hf_uebersetzung", "hf_ueber"] {
+            let mut page = harness(key);
+            settle(&mut page, 1, window);
+            let frame = frame_of(&mut page, window);
+            let button = |key| {
+                let name = t(key);
+                frame
+                    .nodes
+                    .iter()
+                    .find(|node| node.role == Role::Button && node.name == name)
+                    .unwrap_or_else(|| panic!("missing button {name:?}"))
+            };
+            let nav_right = button("s_sp_start_knopf").rect.right();
+            for link in ["hf_discord", "hf_kofi", "hf_github"] {
+                let button = button(link);
+                assert!(button.rect.right() <= nav_right + TOLERANCE, "{key}: {link} extends past {nav_right}");
+            }
+        }
+    }
+    set_thread_language(Choice::Auto);
+    drawn_cards::record(false);
+}
+
 /// Pages that no click is made on, whatever the click would hit: they start programs, open folders and
 /// ask for files, and the check must never reach out of its own process.
 const NO_CLICKS: [&str; 2] = ["hf_spieldaten", "hf_diagnose"];

@@ -2124,6 +2124,7 @@ mod tests {
                     action: if n % 2 == 0 { FIRE } else { QUANTUM }.into(),
                     section: "spaceship_weapons".into(),
                     kind: Kind::Joystick,
+                    activation_mode: None,
                 })
                 .collect();
             let own = vec![("js1".to_string(), bound)];
@@ -2405,6 +2406,7 @@ mod tests {
                     action: (*action).into(),
                     section: "spaceship_weapons".into(),
                     kind: Kind::Joystick,
+                    activation_mode: None,
                 })
                 .collect();
         Bench::with(1200.0, stored, vec![("js3".to_string(), lines)], StickLost::default())
@@ -2620,6 +2622,7 @@ mod tests {
                 action: (*action).into(),
                 section: "spaceship_weapons".into(),
                 kind: Kind::Joystick,
+                activation_mode: None,
             })
             .collect();
         (device.to_string(), lines)
@@ -2946,6 +2949,7 @@ mod tests {
                     action: action.into(),
                     section: section.into(),
                     kind: Kind::Joystick,
+                    activation_mode: None,
                 },
             )
         };
@@ -3035,6 +3039,7 @@ mod tests {
                 action: (*action).into(),
                 section: (*section).into(),
                 kind: Kind::Joystick,
+                activation_mode: None,
             })
             .collect();
         vec![("js1".to_string(), bindings)]

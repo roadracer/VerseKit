@@ -20,7 +20,6 @@ Wave {}
 Easy
 
 # Made-up names of the sample pages, chosen by the language of the interface.
-Sample Squadron
 Stop Rival Attack at Asteroid Mining Base
 
 # Names from the game: offers, rewards and demands of the made-up trader of the preview of the page Wikelo.
@@ -133,7 +132,6 @@ Bauplan erhalten
 # Names of accounts and ranks as the game and the Basetool give them.
 Neutral
 PlayerOne
-Staffel Beispiel
 
 # Names of licences (the licence MIT is no German word).
 MIT

@@ -62,6 +62,9 @@ use crate::files;
 use crate::scanner::{self, LEARN_SWITCH, MAIN_WINDOW_SWITCH, Scanner};
 use crate::watcher::{self, Ask, News};
 
+#[cfg(windows)]
+#[path = "game_actions.rs"]
+mod game_actions;
 #[path = "hint_window.rs"]
 mod hint_window;
 #[path = "hotkey_x11.rs"]
@@ -574,6 +577,8 @@ pub struct OverlayApp {
     pub hint_rect: Option<egui::Rect>,
     /// Buttons besides the fixed ones of the bar.
     pub extras: Vec<view::Extra>,
+    #[cfg(windows)]
+    game_actions: game_actions::Panel,
     /// The extras were set from outside (the self-check's placeholders): the frames leave them as they are.
     pub extras_kept: bool,
     /// The signature scanner: the watch, the window with the material and the two buttons of the bar.
@@ -2223,6 +2228,8 @@ impl OverlayApp {
             Action::Extra(scanner::EYE) => self.toggle_scanner(),
             Action::Extra(scanner::LEARN) => self.learn_scanner(),
             Action::Extra(STICKY) => self.toggle_sticky(),
+            #[cfg(windows)]
+            Action::Extra(game_actions::ID) => self.game_actions.toggle(),
             // An extra without a task does nothing (the placeholders of the self-check).
             Action::Extra(_) => {}
             Action::Rescan => match &self.asks {
@@ -2240,6 +2247,8 @@ impl OverlayApp {
             return;
         }
         self.closed = true;
+        #[cfg(windows)]
+        self.game_actions.close();
         // Keys held for the Stream Deck come up, and its key file goes.
         if let Some(deck) = &self.deck {
             deck.stop();
@@ -2861,6 +2870,19 @@ impl OverlayApp {
         let mut extras: Vec<_> = self.scanner.extras();
         extras.push(sticky_extra(self.settings.sticky_shown));
         extras.push(bell(self.update.as_deref()));
+        #[cfg(windows)]
+        if self.args.probe.is_none()
+            && self.args.archive.is_none()
+            && self.paths.as_ref().is_some_and(|paths| paths.host.copy.is_none())
+        {
+            extras.push(view::Extra {
+                action: Action::Extra(game_actions::ID),
+                icon: "gamepad-2",
+                meaning: language::t("ov_ga_title"),
+                id: game_actions::ID,
+                tone: view::Tone::Normal,
+            });
+        }
         if !self.extras_kept {
             self.extras = extras;
         }
@@ -2909,6 +2931,12 @@ impl OverlayApp {
             self.front_wanted = Some(Instant::now());
         }
         self.follow_front(&ctx);
+        #[cfg(windows)]
+        if self.settings.click_through || self.closed {
+            self.game_actions.close();
+        } else if let Some(paths) = self.paths.as_ref().filter(|paths| paths.host.copy.is_none()) {
+            self.game_actions.step(&ctx, paths, self.current);
+        }
         self.measure_default(ui);
         if language::current() != self.title_lang {
             self.title_lang = language::current();
@@ -4216,6 +4244,8 @@ impl OverlayApp {
             hint: None,
             hint_rect: None,
             extras: Vec::new(),
+            #[cfg(windows)]
+            game_actions: game_actions::Panel::default(),
             extras_kept: false,
             scanner,
             shard: Joins::default(),

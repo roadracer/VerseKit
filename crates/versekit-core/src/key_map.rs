@@ -495,6 +495,7 @@ mod tests {
             action: action.into(),
             section: section.into(),
             kind: Kind::Keyboard,
+            activation_mode: None,
         };
         let own = vec![(
             "kb1".to_string(),

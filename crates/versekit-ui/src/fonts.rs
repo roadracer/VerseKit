@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Lato in every scheme (the typeface of the Profit Basetool), embedded.
+//! Lato in every scheme, with the installed Segoe UI used for the Russian interface on Windows.
 //!
 //! Source: github.com/google/fonts, `ofl/lato` (Lato 2.0), under the SIL Open
 //! Font License 1.1 (`fonts/OFL.txt` ships with it). egui's own fonts stay as
@@ -48,12 +48,55 @@ pub fn definitions() -> FontDefinitions {
     fonts
 }
 
-/// Puts Lato into the context. Call once at startup.
+/// Installs the fonts for the initial language.
 pub fn install(ctx: &egui::Context) {
+    #[cfg(windows)]
+    sync_language(ctx);
+    #[cfg(not(windows))]
     ctx.set_fonts(definitions());
 }
 
-/// Lato Bold at `size` points.
+/// Applies the font selection when the interface language changes.
+#[cfg(windows)]
+pub(crate) fn sync_language(ctx: &egui::Context) {
+    use versekit_core::language::{self, Lang};
+
+    let russian = language::current() == Lang::Ru;
+    let id = egui::Id::unique("russian_system_fonts");
+    if ctx.data_mut(|data| data.get_temp::<bool>(id)) == Some(russian) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(id, russian));
+    let mut fonts = definitions();
+    if russian && let Some((regular, semibold)) = system_fonts() {
+        for (name, data, family) in [
+            ("segoe-ui", regular, FontFamily::Proportional),
+            ("segoe-ui-semibold", semibold, FontFamily::Name(BOLD.into())),
+        ] {
+            fonts.font_data.insert(name.into(), data.clone());
+            fonts.families.entry(family).or_default().insert(0, name.into());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+#[cfg(windows)]
+type WindowsFonts = (Arc<FontData>, Arc<FontData>);
+
+#[cfg(windows)]
+fn system_fonts() -> Option<&'static WindowsFonts> {
+    use std::{path::PathBuf, sync::OnceLock};
+    static FONTS: OnceLock<Option<WindowsFonts>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let folder = PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");
+            let read = |file| std::fs::read(folder.join(file)).ok().map(|bytes| Arc::new(FontData::from_owned(bytes)));
+            Some((read("segoeui.ttf")?, read("seguisb.ttf")?))
+        })
+        .as_ref()
+}
+
+/// Heading font at `size` points.
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BOLD.into()))
 }
