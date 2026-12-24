@@ -84,7 +84,14 @@ def sha256(path):
 
 def stage(tag, candidate, notes, assets):
     if LEGACY_FILE in assets and not (candidate / LEGACY_FILE).exists():
-        release("download", "v5.13.3", "--pattern", LEGACY_FILE, "--dir", str(candidate))
+        try:
+            release("download", "v5.13.3", "--pattern", LEGACY_FILE, "--dir", str(candidate),
+                    capture_output=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1 or error.stderr.strip() != b"release not found":
+                raise
+            raise ValueError("The source release v5.13.3 is absent. If r2 was published, repeat "
+                             "its checks with publish-r2.ps1 -VerifyOnly using the same commit and release ID.") from error
     digests = {}
     for name in assets[:-1]:
         path = candidate / name

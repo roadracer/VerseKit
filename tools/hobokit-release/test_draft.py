@@ -48,6 +48,7 @@ class DraftTests(unittest.TestCase):
         self.calls = []
         self.views = 0
         self.view_error = None
+        self.legacy_download_error = None
         self.listed_releases = []
         self.tag_commit = COMMIT
         self.after_download = None
@@ -108,6 +109,9 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(kwargs["input"], NOTES.encode())
             self.view_error = None
         elif action == "download":
+            if tag == "v5.13.3" and self.legacy_download_error:
+                self.assertTrue(kwargs["capture_output"])
+                raise subprocess.CalledProcessError(1, args, stderr=self.legacy_download_error)
             directory = Path(options[options.index("--dir") + 1])
             names = [options[index + 1] for index, option in enumerate(options) if option == "--pattern"]
             for name in names:
@@ -165,6 +169,19 @@ class DraftTests(unittest.TestCase):
     def test_stage_does_not_create_on_auth_error(self):
         self.files = {}
         self.view_error = b"HTTP 403: Resource not accessible by integration\n"
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_mode("stage", self.candidate)
+        self.assertEqual(self.mutations(), [])
+
+    def test_stage_of_published_r2_directs_operator_to_read_only_verification(self):
+        self.legacy_download_error = b"release not found\n"
+        with self.assertRaisesRegex(ValueError, "publish-r2.ps1 -VerifyOnly"):
+            self.run_mode("stage", self.candidate)
+        self.assertEqual(self.views, 0)
+        self.assertEqual(self.mutations(), [])
+
+    def test_stage_keeps_legacy_download_auth_error(self):
+        self.legacy_download_error = b"HTTP 403: Resource not accessible by integration\n"
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_mode("stage", self.candidate)
         self.assertEqual(self.mutations(), [])
