@@ -29,6 +29,7 @@ use std::time::SystemTime;
 
 use egui::accesskit::Role;
 use egui::{Align, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder, WidgetInfo, vec2};
+use versekit_core::basetool::area_support::{Stamp, stamp_of};
 use versekit_core::basetool::stock_split::Kind as ShareKind;
 use versekit_core::formats;
 use versekit_core::jsonio::{self, Value};
@@ -276,7 +277,7 @@ pub struct StockState {
     tags: HashMap<String, String>,
     /// The mining data: how a raw material is mined.
     mining: MiningData,
-    seen: [Option<SystemTime>; 2],
+    seen: [Stamp; 2],
     looked_at: f64,
     items: bool,
     kind: Option<Kind>,
@@ -412,10 +413,6 @@ impl Default for StockState {
             book: book_tab::BookTab::default(),
         }
     }
-}
-
-fn modified(file: &str) -> Option<SystemTime> {
-    std::fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
 fn unit_word(piece: bool) -> String {
@@ -729,7 +726,7 @@ impl StockState {
 
     fn reload(&mut self) {
         let Some((raw, trade)) = &self.files else { return };
-        self.seen = [modified(raw), modified(trade)];
+        self.seen = [stamp_of(raw), stamp_of(trade)];
         self.raw = stock::load(raw, "materials.load");
         self.trade = stock::load(trade, "trade_cargo.load");
         // An item booked under a second name (`Mil/3/B MegaFlux (Mil/3/B)` beside `MegaFlux`) is put together with
@@ -739,7 +736,7 @@ impl StockState {
         if merge_twins(&mut self.trade, &journal, &|name| data.item_name(name).map(str::to_string))
             && stock::save(trade, &self.trade, "trade_cargo.save")
         {
-            self.seen[1] = modified(trade);
+            self.seen[1] = stamp_of(trade);
         }
         // A place the stock holds (a scan books the place of the Game.log, which the list of the terminals may not
         // name) is a known place: the forms take it and offer it.
@@ -768,7 +765,7 @@ impl StockState {
     /// Reads the files again when they changed on disk (the overview asks before it counts).
     pub(crate) fn follow_files(&mut self) {
         let Some((raw, trade)) = &self.files else { return };
-        if [modified(raw), modified(trade)] != self.seen {
+        if [stamp_of(raw), stamp_of(trade)] != self.seen {
             self.reload();
             self.drop_stale_edit();
         }
@@ -806,7 +803,7 @@ impl StockState {
         let done = stock::save(&path, self.entries(store), label);
         if done {
             self.seen = match &self.files {
-                Some((raw, trade)) => [modified(raw), modified(trade)],
+                Some((raw, trade)) => [stamp_of(raw), stamp_of(trade)],
                 None => [None, None],
             };
         } else {

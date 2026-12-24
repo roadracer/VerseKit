@@ -1820,12 +1820,18 @@ mod tests {
         b.state.click_gap_line();
         assert!(!b.state.items_tab());
         // Once nothing is left out, the filter lets go by itself.
+        let path = b.wire.sync.paths().app_file(stock::RAW_FILE);
+        b.state.follow_files();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         for (name, place) in [("Taranite", "Area18"), ("Hadanite", "Levski"), ("Iron", "")] {
             let at = b.row_of(name, place).index;
             let mut raw = b.raw();
             raw.remove(at);
-            assert!(stock::save(&b.wire.sync.paths().app_file(stock::RAW_FILE), &raw, "test"));
+            assert!(stock::save(&path, &raw, "test"));
+            // A fast external edit can leave the modification time unchanged.
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
             b.state.follow_files();
+            assert!(!b.state.rows().iter().any(|row| row.name == name && row.place == place));
         }
         b.settle();
         b.frame();
