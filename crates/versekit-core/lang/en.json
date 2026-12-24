@@ -3032,6 +3032,8 @@
   "s_dk_fankit": "This tool is an unofficial, non-commercial fan project for the Star Citizen community. It is not affiliated with, endorsed, sponsored, or approved by Cloud Imperium Rights LLC, Cloud Imperium Rights Ltd., or Roberts Space Industries.\n\nIt makes use of assets from the official Star Citizen Fankit. Those materials are published for fan use and may only be used as explained by the terms of the Fankit Agreement, the Fan Style Guide, and the Roberts Space Industries Terms of Service — specifically the section on User Generated Content (UGC).\n\nStar Citizen®, Roberts Space Industries® and Cloud Imperium® are registered trademarks of Cloud Imperium Rights LLC. All other Star Citizen content, artwork, names, logos and trademarks are the property of their respective owners. © 2025 Cloud Imperium Rights LLC and Cloud Imperium Rights Ltd.",
   "s_dk_fankit_kopf": "Star Citizen Fan Content",
   "s_ub_lead": "Which version is running, who built it — and whether you want new things before everyone else.",
+  "s_ub_fork_manual": "Install HoboSec updates manually from the release page.",
+  "s_ub_fork_releases": "HoboSec releases on GitHub",
   "hf_kofi": "Donate",
   "hf_kofi_auf": "Opening Ko-fi in your browser … Donations go to Xharig. RSI and CIG neither collect nor endorse them. Donors get no benefits.",
   "hf_kofi_tipp": "Donations go to Xharig. RSI and CIG neither collect nor endorse them. Donors get no benefits.",

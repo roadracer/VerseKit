@@ -5406,6 +5406,11 @@ impl SamplePage {
         self.updates = update_page::UpdateUi::reading(env);
     }
 
+    /// Shows the build's manual release page without reading or installing upstream releases.
+    pub fn use_manual_releases(&mut self, url: &'static str) {
+        self.updates = update_page::UpdateUi::manual(versekit_core::edition::VERSION, url);
+    }
+
     /// An update was handed over: the program has to end now. Asked once; the main program closes the window and
     /// the overlay.
     pub fn take_update_quit(&mut self) -> bool {
@@ -8880,7 +8885,11 @@ const GRAFIK_REAL: Groups = &[
 
 /// The settings of a page as the menu filter searches them: on real data the real rows of the page Grafik.
 fn searched_settings(page: &str, sample: bool) -> Groups {
-    if page == "hf_grafik" && !sample { GRAFIK_REAL } else { settings_of(page) }
+    match (page, sample) {
+        ("hf_grafik", false) => GRAFIK_REAL,
+        ("hf_ueber", false) if versekit_core::edition::MANUAL_RELEASE_PAGE.is_some() => &[],
+        _ => settings_of(page),
+    }
 }
 
 /// (group title, number of rows) as [`settings::settings_page`] takes them
@@ -8921,6 +8930,12 @@ fn page_infos(page: &str) -> Vec<String> {
 fn search_infos(page: &str, sample: bool, shown: &dyn Fn(&str) -> bool) -> Vec<String> {
     let found: Vec<String> = match page {
         _ if sample => page_infos(page),
+        "hf_ueber" if versekit_core::edition::MANUAL_RELEASE_PAGE.is_some() => {
+            ["s_ub_fork_manual", "s_ub_fork_releases", "s_mu_version_kopieren", "s_ub_einrichtung"]
+                .into_iter()
+                .map(t)
+                .collect()
+        }
         "hf_meinlager" => Vec::new(),
         // The game channels at the foot of the page, with the state of their user.cfg.
         "hf_ordner" => ["s_uc_kanaele", "s_uc_kanaele_h"].iter().map(|key| t(key)).collect(),

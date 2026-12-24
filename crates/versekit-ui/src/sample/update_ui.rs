@@ -151,6 +151,37 @@ fn offline_window(name: &str, releases: Vec<Release>) -> (Bench, PathBuf) {
     window(name, releases, "", |dir| env_in(dir, Arc::new(github("v5.0.1", b"neu")), false).0)
 }
 
+#[test]
+fn manual_fork_releases_ignore_an_inherited_update_offer_and_settings() {
+    let _language = crate::language_lock();
+    let (mut page, dir) = real_page(
+        "update-fork-manual",
+        r#"{"update_pruefen":true,"update_automatisch":true,"vorabversionen":true}"#,
+        &[],
+    );
+    write_cache(&dir, vec![release("v99.0.0", false)]);
+    page.use_manual_releases(versekit_core::edition::MANUAL_RELEASE_PAGE.expect("fork releases"));
+    page.go_to("hf_ueber");
+    let mut bench = Bench::new(page);
+    let texts = bench.settle();
+    assert!(shows(&texts, &t("s_ub_fork_manual")));
+    assert!(shows(&texts, &t("s_ub_fork_releases")));
+    for key in ["s_up_sofort", "s_ub_kanal", "s_ei_updates"] {
+        assert!(!shows(&texts, &t(key)), "upstream control visible: {key}");
+    }
+    assert!(!shows(&texts, "99.0.0"), "cached upstream version shown");
+    assert!(bench.page.updates.releases().is_empty());
+    assert!(!bench.page.take_update_quit());
+    for key in ["s_ei_updates", "s_up_sofort", "s_ub_kanal"] {
+        assert!(
+            super::nav_hits_in(&t(key), "hf_gruppe_info", "hf_ueber", false).is_empty(),
+            "upstream search result: {key}"
+        );
+    }
+    assert!(!super::nav_hits_in(&t("s_ub_fork_releases"), "hf_gruppe_info", "hf_ueber", false).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn shows(texts: &[(String, Pos2)], part: &str) -> bool {
     texts.iter().any(|(text, _)| text.contains(part))
 }

@@ -300,6 +300,8 @@ pub struct UpdateUi {
     /// Whether this window may fetch and install a version. A copy of the data or a test run only reads the list of
     /// releases: every way to a download or an installation says so and does nothing.
     installs: bool,
+    /// A fork's manual release page takes the place of the updater and its channel settings.
+    manual_release_page: Option<&'static str>,
 }
 
 /// An environment that fetches nothing: the pages of a window without an updater (and every check of this
@@ -323,6 +325,11 @@ impl UpdateUi {
     /// A window that updates nothing, running `version`.
     pub fn offline(version: &str) -> UpdateUi {
         UpdateUi { asks: false, installs: false, ..UpdateUi::with_env(offline_env(version)) }
+    }
+
+    /// A window with a manual release link and no updater.
+    pub fn manual(version: &str, url: &'static str) -> UpdateUi {
+        UpdateUi { manual_release_page: Some(url), ..UpdateUi::offline(version) }
     }
 
     /// A window of a copy of the data or a test run: it reads the list of releases from `env.net` (nothing but the
@@ -352,6 +359,7 @@ impl UpdateUi {
             code_slot: Arc::default(),
             asks: true,
             installs: true,
+            manual_release_page: None,
         }
     }
 
@@ -451,6 +459,9 @@ impl UpdateUi {
 
     /// The remembered list, read again when a minute has passed (or `force`). The repaint comes by itself.
     pub fn refresh(&mut self, ctx: &egui::Context, paths: &Paths, now: f64, force: bool, stage: Stage) {
+        if self.manual_release_page.is_some() {
+            return;
+        }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(READ_SECONDS));
         if !force && self.read_at.is_some_and(|at| now - at < READ_SECONDS) {
             return;
@@ -629,6 +640,9 @@ impl UpdateUi {
     /// its own. The result shows in the boxes (the list is read again) and, if it went wrong, in a line. A window
     /// without an updater ([`UpdateUi::offline`]) looks at nothing.
     pub fn look(&mut self, ctx: &egui::Context, paths: &Paths, now: f64, stage: Stage) {
+        if self.manual_release_page.is_some() {
+            return;
+        }
         self.take_code_result(ctx, paths, now, stage);
         if self.checking_code() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -692,6 +706,19 @@ impl UpdateUi {
         let packaging = updater::packaging(self.env.appimage.as_deref(), &self.env.own_version);
         about_card(ui, scheme, facts);
         ui.add_space(GAP);
+        if let Some(url) = self.manual_release_page {
+            widgets::card(ui, scheme, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::card_title(ui, scheme, &t("hf_update"));
+                small(ui, &t("s_ub_fork_manual"), color(scheme.sub));
+                if widgets::external_link(ui, scheme, &t("s_ub_fork_releases")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                ui.add_space(GAP);
+                about_actions(ui, scheme, &mut out, false);
+            });
+            return out;
+        }
         let held = self.held();
         let fetch_blocked = held.clone().or_else(|| self.view.runs_newest().then(|| t("s_up_sofort_aktuell")));
         widgets::card(ui, scheme, |ui| {
@@ -721,16 +748,7 @@ impl UpdateUi {
                 small(ui, &t("update_quellcode"), color(scheme.sub));
             }
             ui.add_space(GAP);
-            ui.horizontal_wrapped(|row| {
-                let (copy_word, news_word, setup_word) =
-                    (t("s_mu_version_kopieren"), t("hf_wasistneu"), t("s_ub_einrichtung"));
-                let copy = widgets::Button::new(&copy_word, ButtonKind::Normal, scheme).icon("copy");
-                out.copy = row.add(copy).clicked();
-                let news = widgets::Button::new(&news_word, ButtonKind::Normal, scheme).icon("sparkles");
-                out.news = row.add(news).clicked();
-                let setup = widgets::Button::new(&setup_word, ButtonKind::Normal, scheme).icon("wand-sparkles");
-                out.setup = row.add(setup).clicked();
-            });
+            about_actions(ui, scheme, &mut out, true);
             ui.add_space(4.0);
             out.site = widgets::external_link(ui, scheme, &t("s_mu_projektseite")).clicked();
         });
@@ -874,6 +892,19 @@ fn value(ui: &mut Ui, text: &str, tone: egui::Color32) {
 }
 
 /// The card on top: the picture, the name, the version, and what the program knows.
+fn about_actions(ui: &mut Ui, scheme: &Scheme, out: &mut PageOut, show_news: bool) {
+    ui.horizontal_wrapped(|row| {
+        let copy = t("s_mu_version_kopieren");
+        out.copy = row.add(widgets::Button::new(&copy, ButtonKind::Normal, scheme).icon("copy")).clicked();
+        if show_news {
+            let news = t("hf_wasistneu");
+            out.news = row.add(widgets::Button::new(&news, ButtonKind::Normal, scheme).icon("sparkles")).clicked();
+        }
+        let setup = t("s_ub_einrichtung");
+        out.setup = row.add(widgets::Button::new(&setup, ButtonKind::Normal, scheme).icon("wand-sparkles")).clicked();
+    });
+}
+
 fn about_card(ui: &mut Ui, scheme: &Scheme, facts: &Facts<'_>) {
     widgets::card(ui, scheme, |ui| {
         ui.set_width(ui.available_width());

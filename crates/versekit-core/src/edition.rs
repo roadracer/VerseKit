@@ -31,6 +31,9 @@ pub const IS_TEST_BUILD: bool = cfg!(feature = "test-build");
 /// The version this program calls itself, everywhere it names one (`build.rs`).
 pub const VERSION: &str = env!("VERSEKIT_VERSION");
 
+/// This fork distributes manual releases. A manual release page disables the upstream updater for the build.
+pub const MANUAL_RELEASE_PAGE: Option<&str> = Some("https://github.com/roadracer/VerseKit/releases");
+
 /// Whether `own` is the version of this test build, which stands for the coming release: the updater treats it like a
 /// finished version that lies below that release.
 pub fn is_coming_version(own: &str) -> bool {

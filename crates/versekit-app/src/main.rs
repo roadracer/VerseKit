@@ -345,15 +345,18 @@ fn main() -> eframe::Result {
         versekit_core::paths::Host::current(),
         versekit_core::edition::VERSION,
     );
+    let upstream_updates = versekit_core::edition::MANUAL_RELEASE_PAGE.is_none();
     let mut after_update_start = false;
     if own_run {
-        after_update_start = after_update(
-            &mut overlay,
-            &versekit_core::paths::Paths::new(versekit_core::paths::Host::current()),
-            versekit_core::edition::VERSION,
-            &std::env::temp_dir(),
-        );
-        updates::spawn(versekit_core::edition::VERSION);
+        if upstream_updates {
+            after_update_start = after_update(
+                &mut overlay,
+                &versekit_core::paths::Paths::new(versekit_core::paths::Host::current()),
+                versekit_core::edition::VERSION,
+                &std::env::temp_dir(),
+            );
+            updates::spawn(versekit_core::edition::VERSION);
+        }
         align_telemetry_variable(versekit_core::paths::Host::current());
         // The backups written by themselves: one at the first start of a day, one after every end of the game.
         versekit_core::backup_auto::spawn(
@@ -400,7 +403,7 @@ fn main() -> eframe::Result {
     // The player ended the program: an update on offer comes now, while the game is closed (the installer of
     // Windows, without a window). Whoever runs the program only with the game would otherwise never get one. Not
     // when the program ended itself (an update handed over, a restart asked for by the main window).
-    if own_run && ended.is_ok() && versekit_overlay::ended_by_player() {
+    if upstream_updates && own_run && ended.is_ok() && versekit_overlay::ended_by_player() {
         updates::install_at_exit(versekit_core::edition::VERSION);
     }
     ended

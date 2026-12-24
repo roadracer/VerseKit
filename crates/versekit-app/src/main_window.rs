@@ -569,8 +569,6 @@ pub fn run(args: &[String]) -> eframe::Result {
     // writes into the copy, with a command that starts the program on the copy; elsewhere there is none.
     if wiring.own {
         page.use_autostart(autostart::real(), crate::autostart_command(&[]));
-        // Only the player's own program updates itself; a copy of the data or a test run never replaces a file.
-        page.use_updates(crate::updates::window_env(versekit_core::edition::VERSION));
         // What this window recognises counts for the daily report (off with the switch, as the report).
         page.count_usage_here();
     } else if !page
@@ -578,7 +576,12 @@ pub fn run(args: &[String]) -> eframe::Result {
     {
         page.use_autostart(Box::new(autostart::Memory::impossible()), String::new());
     }
-    if !wiring.own {
+    if let Some(url) = versekit_core::edition::MANUAL_RELEASE_PAGE {
+        page.use_manual_releases(url);
+    } else if wiring.own {
+        // Only the player's own program updates itself, when the build supports upstream updates.
+        page.use_updates(crate::updates::window_env(versekit_core::edition::VERSION));
+    } else {
         // A copy of the data or a test run reads the real list of releases and nothing else: no download, no install.
         page.use_reading_updates(crate::updates::reading_env(versekit_core::edition::VERSION));
     }
