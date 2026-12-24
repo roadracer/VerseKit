@@ -17,7 +17,7 @@
 # Aktivitaet ab. Steht das Abzeichen still: Actions -> "Downloads zaehlen"
 # -> Enable workflow.
 
-name: Downloads zaehlen
+name: Подсчёт скачиваний
 
 on:
   schedule:
@@ -29,9 +29,10 @@ permissions:
 
 jobs:
   zaehlen:
+    name: Подсчёт скачиваний
     runs-on: ubuntu-latest
     steps:
-      - name: Summe bilden und bei Aenderung schreiben
+      - name: Подсчёт скачиваний и запись при изменении
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

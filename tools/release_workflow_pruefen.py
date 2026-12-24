@@ -43,9 +43,9 @@ def pruefe(text):
         return ['release.yml hat keinen Job release']
     if 'profile-zip' in job or 'streamdeck_profile_zip' in job:
         funde.append('der Job release baut oder hängt noch ein Profil-ZIP an')
-    summen = re.search(r'^\s*- name: Checksums\n(.*?)(?=^\s*- (?:name|uses):|\Z)', job, re.M | re.S)
+    summen = re.search(r'^\s*- name: Контрольные суммы\n(.*?)(?=^\s*- (?:name|uses):|\Z)', job, re.M | re.S)
     if not summen:
-        funde.append('kein Schritt Checksums')
+        funde.append('kein Schritt «Контрольные суммы»')
     else:
         s = summen.group(1)
         if not re.search(r'\(\s*cd dateien/windows && sha256sum VerseKit\.tpp\s*\)\s*>>\s*SHA256SUMS\.txt', s):
@@ -63,9 +63,9 @@ def pruefe(text):
     for datei in ANHAENGE:
         if not nach or datei not in nach.group(1).split():
             funde.append(f'{datei} fehlt in der Liste beim Nachprüfen (files="…")')
-    nachweis = re.search(r'^\s*- name: Build provenance\n(.*?)(?=^\s*- (?:name|uses):|\Z)', job, re.M | re.S)
+    nachweis = re.search(r'^\s*- name: Аттестация сборки\n(.*?)(?=^\s*- (?:name|uses):|\Z)', job, re.M | re.S)
     if not nachweis or 'uses: actions/attest-build-provenance@' not in nachweis.group(1):
-        funde.append('kein Schritt Build provenance mit actions/attest-build-provenance')
+        funde.append('kein Schritt «Аттестация сборки» mit actions/attest-build-provenance')
     elif re.search(r'^\s*continue-on-error:', nachweis.group(1), re.M):
         funde.append('der Herkunftsnachweis hat continue-on-error (ohne ihn installiert das Programm kein Update)')
     if 'steps.herkunft.outcome' in job:
@@ -79,7 +79,7 @@ def selbsttest(text):
     if pruefe(text):
         probleme.append('die unveränderte release.yml besteht nicht: %s' % pruefe(text))
     fehler = {
-        'ZIP wieder angehängt': ('      - name: Checksums\n', '      - name: Profil-ZIP\n        run: python3 tools/streamdeck_profile_zip.py profile-zip/x.zip\n\n      - name: Checksums\n'),
+        'ZIP wieder angehängt': ('      - name: Контрольные суммы\n', '      - name: Profil-ZIP\n        run: python3 tools/streamdeck_profile_zip.py profile-zip/x.zip\n\n      - name: Контрольные суммы\n'),
         'Zeilenzahl falsch': ('test "$(wc -l < SHA256SUMS.txt)" = "3"', 'test "$(wc -l < SHA256SUMS.txt)" = "4"'),
         'keine Prüfsumme der .tpp': ('          ( cd dateien/windows && sha256sum VerseKit.tpp ) >> SHA256SUMS.txt\n', ''),
         '.tpp nicht nachgeprüft': (f' {TPP} dateien/linux', ' dateien/linux'),

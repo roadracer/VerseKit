@@ -17,7 +17,7 @@
 # are written to a file of the runner, their codes masked, and never printed. `tools/beta_workflow_pruefen.py`
 # checks this file (no plain artifact, no plain attachment, the same Rust version as release.yml).
 
-name: Beta bauen
+name: Сборка бета-версии
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-      - name: Version against the tag
+      - name: Сверка версии с тегом
         run: python .github/scripts/version_pruefen.py "$env:TAG"
 
       - name: Rust
@@ -53,7 +53,7 @@ jobs:
           rustup default "$env:RUST_VERSION"
           rustc --version
 
-      - name: Checks
+      - name: Проверки
         run: |
           cargo clippy --release --workspace --locked -- -D warnings
           cargo test --locked -p versekit-gamedata --test no_key
@@ -62,26 +62,26 @@ jobs:
           cargo test --locked -p versekit-streamdeck
           cargo test --locked -p versekit-touchportal
 
-      - name: Build the program
+      - name: Сборка приложения
         run: cargo build --release --locked -p versekit-app
 
       # The Stream Deck plugin with its profiles; the installer puts it beside the program.
-      - name: Build the Stream Deck plugin
+      - name: Сборка плагина Stream Deck
         shell: pwsh
         run: pwsh tools/streamdeck_paket.ps1
 
       # The Touch Portal plugin; the installer puts it beside the program.
-      - name: Build the Touch Portal plugin
+      - name: Сборка плагина Touch Portal
         shell: pwsh
         run: pwsh tools/touchportal_paket.ps1
 
-      - name: Hangar-Exporter (checked against its fixed checksum and its Mozilla signature)
+      - name: Проверка контрольной суммы и подписи Mozilla для Hangar-Exporter
         shell: pwsh
         run: |
           pwsh packaging/hangar-exporter.ps1 -SelfTest
           pwsh packaging/hangar-exporter.ps1
 
-      - name: Build the installer
+      - name: Сборка установщика
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -98,13 +98,13 @@ jobs:
 
       # The provenance over the PLAIN installer; the file itself goes no further than this job. ⚠ No
       # continue-on-error: the program installs no beta without it, so the run stops here when it fails.
-      - name: Build provenance
+      - name: Аттестация сборки
         id: herkunft
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: dist/VerseKit-Setup.exe
 
-      - name: Encrypt the installer
+      - name: Шифрование установщика
         shell: pwsh
         env:
           VERSEKIT_BETA_SCHLUESSEL: ${{ secrets.VERSEKIT_BETA_SCHLUESSEL }}
@@ -114,7 +114,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "encrypting ended with $LASTEXITCODE" }
 
       # The list of the personal codes: to a file of the runner, the codes masked first, never printed.
-      - name: Key ring
+      - name: Подготовка набора ключей
         shell: pwsh
         env:
           VERSEKIT_BETA_SCHLUESSEL: ${{ secrets.VERSEKIT_BETA_SCHLUESSEL }}
@@ -130,7 +130,7 @@ jobs:
           Remove-Item -Force $liste
           if ($code -ne 0) { throw "the key ring ended with $code" }
 
-      - name: Only encrypted files go on
+      - name: Проверка набора файлов перед загрузкой
         shell: pwsh
         run: |
           $names = (Get-ChildItem beta-aus -File | Sort-Object Name | ForEach-Object Name) -join ' '
@@ -158,28 +158,28 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       TZ: Etc/UTC
     steps:
-      - name: Git for the checkout
+      - name: Установка Git для получения исходников
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-      - name: Version against the tag
+      - name: Сверка версии с тегом
         run: |
           apt-get install -y -qq --no-install-recommends python3
           python3 .github/scripts/version_pruefen.py "$TAG"
 
-      - name: Git trusts the checkout in the container
+      - name: Настройка доверенного каталога Git в контейнере
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Tools and Rust
+      - name: Установка инструментов и Rust
         run: bash packaging/appimage.sh --tools
 
-      - name: Build the program
+      - name: Сборка приложения
         run: bash packaging/appimage.sh --build
 
-      - name: Start check under a virtual screen
+      - name: Проверка запуска на виртуальном экране
         run: |
           data="$(mktemp -d)"
           xvfb-run -a target/release/versekit --daten "$data" > start.log 2>&1 &
@@ -192,17 +192,17 @@ jobs:
           fi
           kill "$started"
 
-      - name: Pack the AppImage
+      - name: Упаковка AppImage
         run: bash packaging/appimage.sh --pack
 
       # ⚠ No continue-on-error: the program installs no beta without the provenance.
-      - name: Build provenance
+      - name: Аттестация сборки
         id: herkunft
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: dist/VerseKit-x86_64.AppImage
 
-      - name: Encrypt the AppImage
+      - name: Шифрование AppImage
         env:
           VERSEKIT_BETA_SCHLUESSEL: ${{ secrets.VERSEKIT_BETA_SCHLUESSEL }}
         run: |
@@ -228,14 +228,14 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with: { path: dateien }
 
-      - name: Exactly the three encrypted files
+      - name: Проверка набора из трёх зашифрованных файлов
         run: |
           set -eu
           found="$(cd dateien && find . -type f | sort | tr '\n' ' ')"
           echo "artifacts: $found"
           test "$found" = "./beta-linux/VerseKit-x86_64.AppImage.vkbeta ./beta-windows/VerseKit-Beta.vkkey ./beta-windows/VerseKit-Setup.exe.vkbeta "
 
-      - name: Checksums
+      - name: Контрольные суммы
         run: |
           set -eu
           mkdir beta-aus
@@ -245,7 +245,7 @@ jobs:
           test "$(wc -l < SHA256SUMS.txt)" = "3"
           if grep -q '/' SHA256SUMS.txt; then echo "a path in SHA256SUMS.txt" >&2; exit 1; fi
 
-      - name: Release text
+      - name: Подготовка описания выпуска
         run: |
           {
             echo "Beta $TAG (encrypted). Opens only with a personal beta code: Info > Update & About > Beta tester."
@@ -267,7 +267,7 @@ jobs:
             beta-aus/VerseKit-x86_64.AppImage.vkbeta
             SHA256SUMS.txt
 
-      - name: Attachments fetched back and checked
+      - name: Загрузка и проверка вложений релиза
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

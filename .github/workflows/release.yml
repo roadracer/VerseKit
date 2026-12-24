@@ -17,7 +17,7 @@
 # `run:` (values come through `env:`). p4kx is public and fetched over HTTPS, so no secret is needed.
 # HoboKit tags use the same build jobs and a draft. The update manifest is signed on the maintainer's Windows host.
 
-name: Release bauen
+name: Сборка релиза
 
 on:
   push:
@@ -25,13 +25,13 @@ on:
   workflow_dispatch:
     inputs:
       hobokit_candidate:
-        description: 'Build a HoboKit candidate from the selected ref without creating a draft, e.g. hobokit-5.13.3-r2'
+        description: 'Тег кандидата HoboKit, например hobokit-5.13.3-r2. Сборка выполняется из выбранной ветки без создания черновика.'
         type: string
         required: false
   workflow_call:
     inputs:
       tag:
-        description: 'The tag to build, e.g. v5.0.0'
+        description: 'Тег для сборки, например v5.0.0'
         required: true
         type: string
 
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-      - name: Version against the tag
+      - name: Сверка версии с тегом
         if: inputs.hobokit_candidate != '' || inputs.tag != '' || github.ref_type == 'tag'
         run: python .github/scripts/version_pruefen.py "$env:TAG"
 
@@ -61,7 +61,7 @@ jobs:
           rustup default "$env:RUST_VERSION"
           rustc --version
 
-      - name: Checks
+      - name: Проверки
         if: "!startsWith(env.TAG, 'hobokit-')"
         run: |
           # Every failing command ends the step, not only the last one.
@@ -74,7 +74,7 @@ jobs:
           cargo test --locked -p versekit-streamdeck
           cargo test --locked -p versekit-touchportal
 
-      - name: HoboKit Windows release checks
+      - name: Проверки выпуска HoboKit для Windows
         if: startsWith(env.TAG, 'hobokit-')
         env:
           VERSEKIT_NO_NET: '1'
@@ -99,7 +99,7 @@ jobs:
           cargo test --locked -p versekit-ui -p versekit-overlay --lib -- --skip a_game_not_found_shows_where_it_was_looked_for --skip real_data_show_the_game_folder_that_is_there_and_say_when_it_is_not
           cargo test --locked -p versekit-ui --test org_connect --test layout_guard
 
-      - name: Build the program
+      - name: Сборка приложения
         run: cargo build --release --locked -p versekit-app
 
       # The full symbol file of this very build (function names and lines) for the archive of the releases: only the
@@ -114,16 +114,16 @@ jobs:
           retention-days: 90
 
       # The Stream Deck plugin with its profiles; the installer puts it beside the program.
-      - name: Build the Stream Deck plugin
+      - name: Сборка плагина Stream Deck
         shell: pwsh
         run: pwsh tools/streamdeck_paket.ps1
 
       # The Touch Portal plugin; the installer puts it beside the program.
-      - name: Build the Touch Portal plugin
+      - name: Сборка плагина Touch Portal
         shell: pwsh
         run: pwsh tools/touchportal_paket.ps1
 
-      - name: The program file brings its C runtime and its details
+      - name: Проверка метаданных EXE и зависимости от среды выполнения C++
         shell: pwsh
         run: |
           $exe = 'target\release\versekit.exe'
@@ -138,14 +138,14 @@ jobs:
       # Later, once a code signing certificate is there: sign target\release\versekit.exe here, before it goes
       # into the setup.
 
-      - name: Hangar-Exporter (checked against its fixed checksum and its Mozilla signature)
+      - name: Проверка контрольной суммы и подписи Mozilla для Hangar-Exporter
         if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: |
           pwsh packaging/hangar-exporter.ps1 -SelfTest
           pwsh packaging/hangar-exporter.ps1
 
-      - name: Build the installer
+      - name: Сборка установщика
         if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: |
@@ -165,7 +165,7 @@ jobs:
       # are made.
 
       # The Touch Portal plugin is also a file of the release of its own.
-      - name: The Touch Portal plugin beside the setup
+      - name: Копирование плагина Touch Portal к установщику
         if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: Copy-Item target\touchportal\VerseKit.tpp dist\VerseKit.tpp
@@ -179,7 +179,7 @@ jobs:
             dist/VerseKit.tpp
           if-no-files-found: error
 
-      - name: Package and test the Russian HoboKit installer
+      - name: Сборка и проверка русского установщика HoboKit
         if: startsWith(env.TAG, 'hobokit-')
         run: ./.github/scripts/hobokit_windows.ps1 -Tag $env:TAG
 
@@ -208,31 +208,31 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       TZ: Etc/UTC
     steps:
-      - name: Git for the checkout
+      - name: Установка Git для получения исходников
         run: |
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-      - name: Version against the tag
+      - name: Сверка версии с тегом
         if: inputs.hobokit_candidate != '' || inputs.tag != '' || github.ref_type == 'tag'
         run: |
           apt-get install -y -qq --no-install-recommends python3
           python3 .github/scripts/version_pruefen.py "$TAG"
 
-      - name: Git trusts the checkout in the container
+      - name: Настройка доверенного каталога Git в контейнере
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Tools and Rust
+      - name: Установка инструментов и Rust
         run: bash packaging/appimage.sh --tools
 
-      - name: Build the program
+      - name: Сборка приложения
         run: bash packaging/appimage.sh --build
 
       # The update of 4.12 puts the old version back when the new one has ended three seconds after its start:
       # the program has to live, on an empty copy of the data under a virtual screen.
-      - name: Start check under a virtual screen
+      - name: Проверка запуска на виртуальном экране
         run: |
           data="$(mktemp -d)"
           xvfb-run -a target/release/versekit --daten "$data" > start.log 2>&1 &
@@ -245,7 +245,7 @@ jobs:
           fi
           kill "$started"
 
-      - name: Pack the AppImage
+      - name: Упаковка AppImage
         run: |
           case "$TAG" in
             hobokit-*) bash packaging/appimage.sh --pack-hobokit ;;
@@ -254,7 +254,7 @@ jobs:
 
       # The packed AppImage has to start where the keyboard libraries of the system are missing (the check of the
       # AppImage catalog runs so): they are removed here, after the build, and the AppImage brings its own.
-      - name: Start check of the AppImage without the keyboard libraries of the system
+      - name: Проверка запуска AppImage без системных библиотек клавиатуры
         run: |
           apt-get remove -y -qq libxkbcommon-x11-0 libxkbcommon0 libxcb-xkb1 > /dev/null
           if ldconfig -p | grep -E 'libxkbcommon(-x11)?\.so\.0|libxcb-xkb\.so\.1'; then
@@ -279,7 +279,7 @@ jobs:
           path: dist/VerseKit-x86_64.AppImage
           if-no-files-found: error
 
-      - name: Name the tested HoboKit AppImage
+      - name: Переименование проверенного AppImage HoboKit
         if: startsWith(env.TAG, 'hobokit-')
         run: mv -- dist/VerseKit-x86_64.AppImage "dist/HoboKit-${TAG#hobokit-}-linux-x86_64.AppImage"
 
@@ -310,17 +310,17 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with: { name: linux, path: dateien/linux }
 
-      - name: Exactly the three files
+      - name: Проверка набора из трёх файлов
         run: |
           set -eu
           found="$(cd dateien && find . -type f | sort | tr '\n' ' ')"
           echo "artifacts: $found"
           test "$found" = "./linux/VerseKit-x86_64.AppImage ./windows/VerseKit-Setup.exe ./windows/VerseKit.tpp "
 
-      - name: Release text from the CHANGELOG
+      - name: Подготовка описания выпуска из CHANGELOG
         run: python3 .github/scripts/release_text.py "$TAG" > release-text.md
 
-      - name: Pre-release?
+      - name: Определение статуса предварительного выпуска
         id: art
         run: |
           case "$TAG" in
@@ -329,7 +329,7 @@ jobs:
           esac
 
       # The bare file names, as the updater looks them up; three lines, else a file is missing.
-      - name: Checksums
+      - name: Контрольные суммы
         run: |
           set -eu
           ( cd dateien/windows && sha256sum VerseKit-Setup.exe ) > SHA256SUMS.txt
@@ -343,7 +343,7 @@ jobs:
       # workflow and the ref of the run (the tag on a tag push, the branch when geplant.yml calls it). ⚠ No continue-on-error: the program refuses an update of 5.3.0 and later without it, so a
       # release without it would reach nobody. When it fails, the job stops before anything is uploaded; run the job
       # again.
-      - name: Build provenance
+      - name: Аттестация сборки
         id: herkunft
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
@@ -368,7 +368,7 @@ jobs:
 
       # Every attachment is fetched back and compared with the built file; a missing or different one is created or
       # uploaded again, up to six times with a growing pause. The job only passes when all of them match.
-      - name: Attachments fetched back and checked
+      - name: Загрузка и проверка вложений релиза
         id: freigabe
         env:
           GH_TOKEN: ${{ github.token }}
@@ -435,14 +435,14 @@ jobs:
         with: { name: hobokit-windows, path: candidate }
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with: { name: hobokit-linux, path: candidate }
-      - name: Attest the Windows and Linux builds
+      - name: Аттестация сборок для Windows и Linux
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |
             candidate/HoboKit-*-windows-x64.zip
             candidate/HoboKit-*-Setup.exe
             candidate/HoboKit-*-linux-x86_64.AppImage
-      - name: Create or verify the HoboKit draft
+      - name: Создание или проверка черновика HoboKit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

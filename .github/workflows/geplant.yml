@@ -34,7 +34,7 @@
 # Von Hand ausprobieren: Actions -> "Release nach Zeitplan" -> Run workflow.
 # Der Trockenlauf ist dabei voreingestellt und veroeffentlicht nichts.
 
-name: Release-Bereitschaft pruefen
+name: Проверка готовности релиза
 
 on:
   # ⚠ KEIN `schedule` — siehe Kopf. Ein Zeitplan braeuchte beide Zeilen:
@@ -45,7 +45,7 @@ on:
   workflow_dispatch:
     inputs:
       trockenlauf:
-        description: 'Nur nachsehen, nichts veroeffentlichen'
+        description: 'Проверить готовность без публикации'
         type: boolean
         default: true
 
@@ -57,6 +57,7 @@ permissions:
 jobs:
 
   pruefen:
+    name: Проверка готовности
     runs-on: ubuntu-latest
     outputs:
       faellig: ${{ steps.pruefung.outputs.faellig }}
@@ -70,7 +71,7 @@ jobs:
         with:
           fetch-depth: 0      # ohne die Tags kann nicht geprueft werden, was schon draussen ist
 
-      - name: Ist es in Deutschland gerade 12 Uhr?
+      - name: Проверка местного времени в Германии
         # Nur fuer die geplanten Laeufe. Von Hand gestartet wird nicht auf die Uhr gesehen.
         if: github.event_name == 'schedule'
         run: |
@@ -85,11 +86,11 @@ jobs:
               sys.exit(78)
           PY
 
-      - name: Faellig?
+      - name: Проверка срока выпуска
         id: pruefung
         run: python3 .github/scripts/release_faellig.py
 
-      - name: Ergebnis in die Zusammenfassung
+      - name: Запись результата в сводку
         env:
           FAELLIG: ${{ steps.pruefung.outputs.faellig }}
           TAG: ${{ steps.pruefung.outputs.tag }}
@@ -106,6 +107,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   taggen:
+    name: Отправка тега
     needs: pruefen
     if: needs.pruefen.outputs.faellig == 'true' && inputs.trockenlauf != true
     runs-on: ubuntu-latest
@@ -115,7 +117,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with: { fetch-depth: 0 }
 
-      - name: Tag setzen und hochladen
+      - name: Создание и отправка тега
         env:
           TAG: ${{ needs.pruefen.outputs.tag }}
         run: |
@@ -125,6 +127,7 @@ jobs:
           git push origin "$TAG"
 
   bauen:
+    name: Сборка релиза
     needs: [pruefen, taggen]
     uses: ./.github/workflows/release.yml
     with:

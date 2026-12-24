@@ -152,12 +152,12 @@ def selbsttest(beta, release):
             '        with:\n          subject-path: dist/VerseKit-x86_64.AppImage\n',
             '        run: echo no provenance\n'),
         'alte Warnung statt Abbruch': (
-            '      - name: Encrypt the AppImage\n',
+            '      - name: Шифрование AppImage\n',
             '      - name: Build provenance failed\n'
             "        if: steps.herkunft.outcome == 'failure'\n"
             '        run: echo "::warning title=Build provenance::No build provenance for $TAG - the beta goes out without it"\n'
             '\n'
-            '      - name: Encrypt the AppImage\n'),
+            '      - name: Шифрование AppImage\n'),
         'Geheimnis in run:': ('python .github/scripts/beta_masken.py "$liste"',
                               'python .github/scripts/beta_masken.py "${{ secrets.VERSEKIT_BETA_TESTER }}"'),
     }

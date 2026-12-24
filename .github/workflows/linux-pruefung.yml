@@ -6,7 +6,7 @@
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
 # inside `run:` (values come through `env:`). p4kx is public and fetched over HTTPS.
 
-name: Linux-Pruefung
+name: Проверки на Linux
 
 on:
   workflow_dispatch:

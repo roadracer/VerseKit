@@ -17,7 +17,7 @@
 # Rules of this file as in release.yml: actions pinned to a commit, no ${{ }} inside `run:` (values come through
 # `env:`), the token of the registry only in the login step.
 
-name: Orga-Server-Image
+name: Сборка образа сервера организации
 
 on:
   push:

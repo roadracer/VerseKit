@@ -4,7 +4,7 @@
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
 # inside `run:`.
 
-name: Tests
+name: Тесты
 
 on:
   push:

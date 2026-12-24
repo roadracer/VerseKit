@@ -5,7 +5,7 @@
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
 # inside `run:` (values come through `env:`). p4kx is public and fetched over HTTPS.
 
-name: Pruefung
+name: Проверки проекта
 
 on:
   push:
@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   pruefen:
+    name: Проверки проекта
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
