@@ -78,10 +78,10 @@ jobs:
         if: startsWith(env.TAG, 'hobokit-')
         env:
           VERSEKIT_NO_NET: '1'
+          VERSEKIT_TESTUMGEBUNG: 'hobokit-checks'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $env:VERSEKIT_TESTUMGEBUNG = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/hobokit-checks").FullName
           cargo fmt --all -- --check
           python -B tools/privacy_scan.py
           python -B tools/sprachen_pruefen.py
