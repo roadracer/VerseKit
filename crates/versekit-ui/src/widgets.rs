@@ -5129,6 +5129,7 @@ mod tests {
 
     #[test]
     fn reveal_grows_and_shrinks_over_a_quarter_second() {
+        versekit_core::motion::set_thread_reduced(false);
         let ctx = egui::Context::default();
         assert_eq!(revealed_height(&ctx, 0.0, false), 0.0);
         let heights: Vec<f32> =
