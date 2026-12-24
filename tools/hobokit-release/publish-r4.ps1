@@ -10,13 +10,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = 'roadracer/VerseKit'
-$tag = 'hobokit-5.13.3-r3'
+$tag = 'hobokit-5.13.3-r4'
 $previous = 'hobokit-5.13.3-r1'
 $previousId = 496184039
 $legacyName = 'VerseKit-x86_64.AppImage'
 $legacyDigest = 'sha256:0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6'
-$binaryNames = @('HoboKit-5.13.3-r3-windows-x64.zip', 'HoboKit-5.13.3-r3-Setup.exe',
-    'HoboKit-5.13.3-r3-linux-x86_64.AppImage')
+$binaryNames = @('HoboKit-5.13.3-r4-windows-x64.zip', 'HoboKit-5.13.3-r4-Setup.exe',
+    'HoboKit-5.13.3-r4-linux-x86_64.AppImage')
 $requiredAssets = $binaryNames + @($legacyName, 'SHA256SUMS.txt', 'hobokit-update.json',
     'hobokit-update.json.sig', 'hobokit-release-p256.pub')
 $repoPath = "repos/$repo"
@@ -64,7 +64,7 @@ function Get-VerifiedFingerprint($Release, [bool]$Draft) {
     if ($Release.id -ne $ReleaseId -or !$Release.node_id -or $Release.url -cne "$releaseApi/$releasePath" -or
         $Release.tag_name -cne $tag -or $Release.draft -isnot [bool] -or $Release.draft -ne $Draft -or
         $Release.prerelease -ne $false -or ($Draft -and $Release.immutable) -or
-        $Release.name -cne 'HoboKit 5.13.3 r3' -or
+        $Release.name -cne 'HoboKit 5.13.3 r4' -or
         $Release.body -isnot [string] -or
         ![string]::Equals($Release.body.Replace("`r`n", "`n"), $notes, [StringComparison]::Ordinal) -or
         @($Release.assets).Count -ne $requiredAssets.Count) {
@@ -110,7 +110,7 @@ function Assert-AssetBytes([string]$Path, $Asset) {
 }
 
 if ($ReleaseId -le 0 -or $ReleaseId -eq $previousId -or $ReleaseId -eq 496185938) {
-    throw 'Pass the numeric ID of the signed HoboKit r3 release'
+    throw 'Pass the numeric ID of the signed HoboKit r4 release'
 }
 $resolvedDirectory = [IO.Path]::GetFullPath($Directory, (Get-Location).Path)
 if (Test-Path -LiteralPath $resolvedDirectory) { throw 'Use a new directory for the publication check' }

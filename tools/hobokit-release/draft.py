@@ -16,7 +16,7 @@ WORKFLOW = f"{REPO}/{WORKFLOW_PATH}"
 SIGNED_FILES = ("hobokit-update.json", "hobokit-update.json.sig", "hobokit-release-p256.pub")
 LEGACY_FILE = "VerseKit-x86_64.AppImage"
 LEGACY_SHA256 = "0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6"
-LEGACY_TAGS = ("hobokit-5.13.3-r2", "hobokit-5.13.3-r3")
+LEGACY_TAGS = ("hobokit-5.13.3-r2", "hobokit-5.13.3-r3", "hobokit-5.13.3-r4")
 PRE_SPLIT_RELEASE_TAGS = ("hobokit-5.13.3-r1", "hobokit-5.13.3-r2")
 
 

@@ -1,18 +1,18 @@
 $ErrorActionPreference = 'Stop'
-$publisher = Join-Path $PSScriptRoot 'publish-r3.ps1'
+$publisher = Join-Path $PSScriptRoot 'publish-r4.ps1'
 $repo = 'roadracer/VerseKit'
 $repoPath = "repos/$repo"
-$tag = 'hobokit-5.13.3-r3'
+$tag = 'hobokit-5.13.3-r4'
 $commit = 'b' * 40
 $id = 61100123
 $previousId = 496184039
 $api = "https://api.github.com/$repoPath/releases"
 $web = "https://github.com/$repo/releases"
-$reviewedNotes = "# HoboKit 5.13.3 r3`n`nОписание выпуска.`n`n"
+$reviewedNotes = "# HoboKit 5.13.3 r4`n`nОписание выпуска.`n`n"
 $legacy = 'VerseKit-x86_64.AppImage'
 $legacySha = '0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6'
-$binaryNames = @('HoboKit-5.13.3-r3-windows-x64.zip', 'HoboKit-5.13.3-r3-Setup.exe',
-    'HoboKit-5.13.3-r3-linux-x86_64.AppImage')
+$binaryNames = @('HoboKit-5.13.3-r4-windows-x64.zip', 'HoboKit-5.13.3-r4-Setup.exe',
+    'HoboKit-5.13.3-r4-linux-x86_64.AppImage')
 $assetNames = $binaryNames + @($legacy, 'SHA256SUMS.txt', 'hobokit-update.json',
     'hobokit-update.json.sig', 'hobokit-release-p256.pub')
 $state = @{}
@@ -42,7 +42,7 @@ function New-TestRelease {
     }
     return @{
         id = $id; node_id = 'RE_candidate'; url = "$api/$id"; tag_name = $tag
-        name = 'HoboKit 5.13.3 r3'; body = $reviewedNotes; draft = $state.Draft
+        name = 'HoboKit 5.13.3 r4'; body = $reviewedNotes; draft = $state.Draft
         prerelease = $false; immutable = !$state.Draft; assets = @($assets)
     }
 }

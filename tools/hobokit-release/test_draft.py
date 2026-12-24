@@ -12,15 +12,15 @@ from unittest.mock import patch
 import draft
 
 
-TAG = "hobokit-5.13.3-r3"
+TAG = "hobokit-5.13.3-r4"
 COMMIT = "b" * 40
-NOTES = "# HoboKit 5.13.3 r3\n\nОписание выпуска.\n\n"
+NOTES = "# HoboKit 5.13.3 r4\n\nОписание выпуска.\n\n"
 RUN_ID = 91720394
 RUN_URI = f"https://github.com/roadracer/VerseKit/actions/runs/{RUN_ID}/attempts/"
 BINARIES = (
-    "HoboKit-5.13.3-r3-windows-x64.zip",
-    "HoboKit-5.13.3-r3-Setup.exe",
-    "HoboKit-5.13.3-r3-linux-x86_64.AppImage",
+    "HoboKit-5.13.3-r4-windows-x64.zip",
+    "HoboKit-5.13.3-r4-Setup.exe",
+    "HoboKit-5.13.3-r4-linux-x86_64.AppImage",
 )
 LEGACY = "VerseKit-x86_64.AppImage"
 LEGACY_BYTES = b"original AUR application"
@@ -54,7 +54,7 @@ class DraftTests(unittest.TestCase):
         self.update_sums()
         self.files.update((name, name.encode()) for name in FINAL[len(INITIAL):])
         self.metadata = {"id": "draft", "tagName": TAG, "isDraft": True, "isPrerelease": False,
-                         "name": "HoboKit 5.13.3 r3", "body": NOTES}
+                         "name": "HoboKit 5.13.3 r4", "body": NOTES}
         self.reviewed_notes = NOTES
         self.asset_ids = {}
         self.calls = []
@@ -78,7 +78,7 @@ class DraftTests(unittest.TestCase):
     def fake_run(self, args, **kwargs):
         self.calls.append(args)
         if args[:2] == ["git", "show"]:
-            self.assertEqual(args[2], f"{COMMIT}:hobokit/releases/5.13.3-r3.md")
+            self.assertEqual(args[2], f"{COMMIT}:hobokit/releases/5.13.3-r4.md")
             return subprocess.CompletedProcess(args, 0, stdout=self.reviewed_notes.encode())
         self.assertTrue(kwargs["check"])
         if args[:2] == ["gh", "api"]:
