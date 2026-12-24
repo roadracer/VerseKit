@@ -11,11 +11,13 @@ import tempfile
 
 
 REPO = "roadracer/VerseKit"
-WORKFLOW = f"{REPO}/.github/workflows/release.yml"
+WORKFLOW_PATH = ".github/workflows/release.yml"
+WORKFLOW = f"{REPO}/{WORKFLOW_PATH}"
 SIGNED_FILES = ("hobokit-update.json", "hobokit-update.json.sig", "hobokit-release-p256.pub")
 LEGACY_FILE = "VerseKit-x86_64.AppImage"
 LEGACY_SHA256 = "0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6"
 LEGACY_TAGS = ("hobokit-5.13.3-r2", "hobokit-5.13.3-r3")
+PRE_SPLIT_RELEASE_TAGS = ("hobokit-5.13.3-r1", "hobokit-5.13.3-r2")
 
 
 def gh(*args, **kwargs):
@@ -31,6 +33,44 @@ def check_remote_tag(tag, commit):
                 "--jq", ".sha", stdout=subprocess.PIPE)
     if result.stdout.decode("ascii").strip() != commit:
         raise ValueError("GitHub tag does not resolve to the expected source commit")
+
+
+def successful_draft_invocation(tag, commit):
+    def pages(route):
+        result = gh("api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", "--paginate", "--slurp",
+                    f"repos/{REPO}/actions/{route}&per_page=100", capture_output=True)
+        return json.loads(result.stdout)
+
+    runs = [run for page in pages(f"workflows/release.yml/runs?event=push&head_sha={commit}")
+            for run in page["workflow_runs"]
+            if (run["head_branch"], run["head_sha"], run["event"], run["path"])
+            == (tag, commit, "push", WORKFLOW_PATH)]
+    if len(runs) != 1 or (runs[0]["status"], runs[0]["conclusion"]) != ("completed", "success"):
+        raise ValueError("A unique successful release workflow run is required for the reviewed tag and commit")
+    run_id, run_attempt = runs[0]["id"], runs[0]["run_attempt"]
+    if type(run_id) is not int or run_id < 1 or type(run_attempt) is not int or run_attempt < 1:
+        raise ValueError("Invalid release workflow run ID or attempt")
+
+    jobs = [job for page in pages(f"runs/{run_id}/jobs?filter=all") for job in page["jobs"]]
+    # A partial rerun keeps successful jobs from earlier attempts of this run.
+    def successful_attempt(name):
+        attempts = [job for job in jobs if job["name"] == name]
+        if (not attempts or any(type(job["run_attempt"]) is not int
+                                or not 1 <= job["run_attempt"] <= run_attempt for job in attempts)):
+            raise ValueError(f"Successful release job required: {name}")
+        attempts.sort(key=lambda job: job["run_attempt"], reverse=True)
+        latest = attempts[0]
+        if ((len(attempts) > 1 and attempts[1]["run_attempt"] == latest["run_attempt"])
+                or (latest["run_id"], latest["head_sha"], latest["status"], latest["conclusion"])
+                != (run_id, commit, "completed", "success")):
+            raise ValueError(f"Successful release job required: {name}")
+        return latest["run_attempt"]
+
+    for name in ("windows", "linux", "hobokit-windows-checks"):
+        successful_attempt(name)
+    # The draft job attests all three binaries, including builds reused on a rerun.
+    draft_attempt = successful_attempt("hobokit-draft")
+    return f"https://github.com/{REPO}/actions/runs/{run_id}/attempts/{draft_attempt}"
 
 
 def snapshot(tag, notes, expected, *, partial=False, create=False):
@@ -134,9 +174,17 @@ def verify(tag, commit, notes, binaries, assets, directory, *, signed):
     before = snapshot(tag, notes, assets)
     directory.mkdir()
     download(tag, directory, assets)
+    bind_run = tag not in PRE_SPLIT_RELEASE_TAGS
+    attestations = {}
     for name in binaries:
-        gh("attestation", "verify", str(directory / name), "--repo", REPO, "--hostname", "github.com",
-           "--signer-workflow", WORKFLOW, "--source-ref", f"refs/tags/{tag}", "--source-digest", commit)
+        args = ("attestation", "verify", str(directory / name), "--repo", REPO, "--hostname", "github.com",
+                "--signer-workflow", WORKFLOW, "--source-ref", f"refs/tags/{tag}", "--source-digest", commit)
+        if bind_run:
+            result = gh(*args, "--format", "json", "--jq",
+                        "[.[].verificationResult.signature.certificate.runInvocationURI]", capture_output=True)
+            attestations[name] = json.loads(result.stdout)
+        else:
+            gh(*args)
     verification = Path(__file__).with_name("verify.ps1")
     unsigned = [] if signed else ["-Unsigned"]
     subprocess.run(["pwsh", "-NoProfile", "-File", str(verification), "-Tag", tag,
@@ -144,25 +192,36 @@ def verify(tag, commit, notes, binaries, assets, directory, *, signed):
     check_remote_tag(tag, commit)
     if snapshot(tag, notes, assets) != before:
         raise ValueError("Draft changed during verification")
+    if bind_run:
+        invocation = successful_draft_invocation(tag, commit)
+        for name, invocations in attestations.items():
+            if not isinstance(invocations, list) or invocation not in invocations:
+                raise ValueError(f"No verified attestation from the successful draft job attempt for {name}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("stage", "verify-unsigned", "verify-final"))
+    parser.add_argument("mode", choices=("stage", "verify-unsigned", "verify-final", "notes"))
     parser.add_argument("tag")
     parser.add_argument("commit", help="full commit SHA of the reviewed release candidate")
-    parser.add_argument("directory", type=Path, help="candidate directory for stage or a new directory for verify")
+    parser.add_argument("directory", type=Path, nargs="?",
+                        help="candidate directory for stage or a new directory for verify")
     args = parser.parse_args()
     if not re.fullmatch(r"hobokit-[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]*", args.tag):
         parser.error("invalid HoboKit tag")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("expected a full lowercase Git commit SHA")
+    if (args.directory is None) != (args.mode == "notes"):
+        parser.error("directory is required for stage and verify modes only")
 
     slug = args.tag.removeprefix("hobokit-")
     notes = subprocess.check_output(["git", "show", f"{args.commit}:hobokit/releases/{slug}.md"])
     notes = notes.decode("utf-8").replace("\r\n", "\n")
     if not notes.strip():
         raise ValueError("Empty release description in the reviewed commit")
+    if args.mode == "notes":
+        print(json.dumps(notes))
+        return
     check_remote_tag(args.tag, args.commit)
     stem = f"HoboKit-{slug}"
     binaries = (f"{stem}-windows-x64.zip", f"{stem}-Setup.exe", f"{stem}-linux-x86_64.AppImage")

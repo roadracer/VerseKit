@@ -441,7 +441,8 @@ jobs:
   hobokit-draft:
     needs: [windows, linux, hobokit-windows-checks]
     if: >-
-      !inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' &&
+      github.event_name == 'push' && !inputs.hobokit_candidate &&
+      github.repository == 'roadracer/VerseKit' &&
       github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-') &&
       needs.windows.result == 'success' && needs.linux.result == 'success' &&
       needs.hobokit-windows-checks.result == 'success'

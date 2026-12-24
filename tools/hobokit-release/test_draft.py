@@ -1,5 +1,7 @@
 import hashlib
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -12,7 +14,9 @@ import draft
 
 TAG = "hobokit-5.13.3-r3"
 COMMIT = "b" * 40
-NOTES = "# HoboKit 5.13.3 r3\n\nОписание выпуска.\n"
+NOTES = "# HoboKit 5.13.3 r3\n\nОписание выпуска.\n\n"
+RUN_ID = 91720394
+RUN_URI = f"https://github.com/roadracer/VerseKit/actions/runs/{RUN_ID}/attempts/"
 BINARIES = (
     "HoboKit-5.13.3-r3-windows-x64.zip",
     "HoboKit-5.13.3-r3-Setup.exe",
@@ -36,6 +40,13 @@ class DraftTests(unittest.TestCase):
         self.candidate = Path(temporary.name) / "candidate"
         self.candidate.mkdir()
         self.attested = {name: name.encode() for name in BINARIES}
+        self.attested_invocations = {name: [RUN_URI + "1"] for name in BINARIES}
+        self.workflow_run = {"id": RUN_ID, "head_branch": TAG, "head_sha": COMMIT, "event": "push",
+                             "path": ".github/workflows/release.yml", "status": "completed",
+                             "conclusion": "success", "run_attempt": 1}
+        self.jobs = [{"name": name, "run_id": RUN_ID, "head_sha": COMMIT, "status": "completed",
+                      "conclusion": "success", "run_attempt": 1}
+                     for name in ("windows", "linux", "hobokit-windows-checks", "hobokit-draft")]
         for name, data in self.attested.items():
             (self.candidate / name).write_bytes(data)
 
@@ -44,6 +55,7 @@ class DraftTests(unittest.TestCase):
         self.files.update((name, name.encode()) for name in FINAL[len(INITIAL):])
         self.metadata = {"id": "draft", "tagName": TAG, "isDraft": True, "isPrerelease": False,
                          "name": "HoboKit 5.13.3 r3", "body": NOTES}
+        self.reviewed_notes = NOTES
         self.asset_ids = {}
         self.calls = []
         self.views = 0
@@ -67,9 +79,19 @@ class DraftTests(unittest.TestCase):
         self.calls.append(args)
         if args[:2] == ["git", "show"]:
             self.assertEqual(args[2], f"{COMMIT}:hobokit/releases/5.13.3-r3.md")
-            return subprocess.CompletedProcess(args, 0, stdout=NOTES.encode())
+            return subprocess.CompletedProcess(args, 0, stdout=self.reviewed_notes.encode())
         self.assertTrue(kwargs["check"])
         if args[:2] == ["gh", "api"]:
+            if args[4:6] == ["-H", "Cache-Control: no-cache"]:
+                base = ["--hostname", "github.com", "-H", "Cache-Control: no-cache", "--paginate", "--slurp"]
+                runs_route = f"repos/roadracer/VerseKit/actions/workflows/release.yml/runs?event=push&head_sha={COMMIT}&per_page=100"
+                jobs_route = f"repos/roadracer/VerseKit/actions/runs/{RUN_ID}/jobs?filter=all&per_page=100"
+                if args[2:] == [*base, runs_route]:
+                    pages = [{"workflow_runs": [self.workflow_run]}]
+                else:
+                    self.assertEqual(args[2:], [*base, jobs_route])
+                    pages = [{"jobs": self.jobs[:2]}, {"jobs": self.jobs[2:]}]
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(pages).encode())
             if "--paginate" in args:
                 self.assertEqual(args[2:], ["--hostname", "github.com", "--paginate", "--slurp",
                                             "repos/roadracer/VerseKit/releases?per_page=100"])
@@ -82,10 +104,12 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(file.parent, self.directory)
             self.assertEqual(args[4:], ["--repo", "roadracer/VerseKit", "--hostname", "github.com",
                                         "--signer-workflow", "roadracer/VerseKit/.github/workflows/release.yml",
-                                        "--source-ref", f"refs/tags/{TAG}", "--source-digest", COMMIT])
+                                        "--source-ref", f"refs/tags/{TAG}", "--source-digest", COMMIT,
+                                        "--format", "json", "--jq",
+                                        "[.[].verificationResult.signature.certificate.runInvocationURI]"])
             if file.read_bytes() != self.attested[file.name]:
                 raise subprocess.CalledProcessError(1, args)
-            return subprocess.CompletedProcess(args, 0)
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.attested_invocations[file.name]).encode())
         if args[0] == "pwsh":
             self.assertEqual(Path(args[3]).name, "verify.ps1")
             self.assertEqual(args[4:8], ["-Tag", TAG, "-Directory", str(self.directory)])
@@ -212,6 +236,65 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(len(checks), 1)
         self.assertIn("-Unsigned", checks[0])
 
+    def test_partial_rerun_checks_the_draft_attempt_for_every_binary(self):
+        self.workflow_run["run_attempt"] = 2
+        self.jobs.append({**self.jobs[-1], "run_attempt": 2})
+        for name in BINARIES:
+            self.attested_invocations[name] = [RUN_URI + "1", RUN_URI + "2"]
+        self.run_mode("verify-final")
+
+    def test_latest_run_attempt_can_keep_an_earlier_successful_draft_job(self):
+        self.workflow_run["run_attempt"] = 2
+        self.run_mode("verify-final")
+
+    def test_refuses_wrong_or_missing_certificate_invocation(self):
+        self.workflow_run["run_attempt"] = 2
+        self.jobs[-1]["run_attempt"] = 2
+        for name in BINARIES:
+            self.attested_invocations[name] = [RUN_URI + "2"]
+        for index, wrong in enumerate((
+                [RUN_URI.replace(str(RUN_ID), str(RUN_ID + 1)) + "2"],
+                [RUN_URI + "1"], [None], [], RUN_URI + "2")):
+            with self.subTest(wrong=wrong):
+                self.directory = self.directory.with_name(f"wrong-invocation-{index}")
+                self.attested_invocations[BINARIES[index % len(BINARIES)]] = wrong
+                with self.assertRaisesRegex(ValueError, "No verified attestation from the successful draft job"):
+                    self.run_mode("verify-final")
+                self.attested_invocations[BINARIES[index % len(BINARIES)]] = [RUN_URI + "2"]
+
+    def test_refuses_non_push_wrong_tag_or_failed_workflow_run(self):
+        matching = self.workflow_run
+        for index, fields in enumerate(({"event": "workflow_dispatch"}, {"head_branch": "candidate"},
+                                        {"conclusion": "failure"})):
+            with self.subTest(fields=fields):
+                self.directory = self.directory.with_name(f"wrong-run-{index}")
+                self.workflow_run = {**matching, **fields}
+                with self.assertRaisesRegex(ValueError, "A unique successful release workflow run"):
+                    self.run_mode("verify-final")
+
+    def test_requires_the_latest_attempt_of_each_release_job_to_succeed(self):
+        latest = self.jobs
+        self.workflow_run["run_attempt"] = 2
+        for index, name, jobs in (
+                (1, "windows", [{**latest[0], "conclusion": "cancelled"}, *latest[1:]]),
+                (2, "hobokit-windows-checks", [*latest[:2], {**latest[2], "conclusion": "skipped"}, latest[3]]),
+                (3, "hobokit-draft", latest[:3]),
+                (4, "hobokit-windows-checks", [*latest, {**latest[2], "run_attempt": 2, "conclusion": "failure"}]),
+        ):
+            with self.subTest(name=name, case=index):
+                self.directory = self.directory.with_name(f"wrong-job-{index}")
+                self.jobs = jobs
+                with self.assertRaisesRegex(ValueError, f"Successful release job required: {name}"):
+                    self.run_mode("verify-final")
+
+    def test_reads_notes_as_json_without_trimming_terminating_blank_lines(self):
+        self.reviewed_notes = NOTES.replace("\n", "\r\n")
+        output = StringIO()
+        with patch.object(sys, "argv", ["draft.py", "notes", TAG, COMMIT]), redirect_stdout(output):
+            draft.main()
+        self.assertEqual(json.loads(output.getvalue()), NOTES)
+        self.assertEqual(len(self.calls), 1)
+
     def test_final_refuses_replaced_binary_even_if_checksum_list_matches(self):
         for binary in BINARIES:
             with self.subTest(binary=binary):
@@ -231,6 +314,7 @@ class DraftTests(unittest.TestCase):
             ({"isDraft": False}, None, None),
             ({"tagName": "hobokit-5.13.3-r1"}, None, None),
             ({"body": NOTES + "Zusatz"}, None, None),
+            ({"body": NOTES + "\n"}, None, None),
             ({}, "extra.txt", None),
             ({}, None, "hobokit-update.json.sig"),
         ):

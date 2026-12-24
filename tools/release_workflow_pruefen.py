@@ -86,11 +86,12 @@ def pruefe(text):
     draft = job_text(text, 'hobokit-draft')
     condition = ' '.join(block(draft, 'if'))
     if ('    needs: [windows, linux, hobokit-windows-checks]\n' not in draft or condition != (
-            "!inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' && "
+            "github.event_name == 'push' && !inputs.hobokit_candidate && "
+            "github.repository == 'roadracer/VerseKit' && "
             "github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-') && "
             "needs.windows.result == 'success' && needs.linux.result == 'success' && "
             "needs.hobokit-windows-checks.result == 'success'")):
-        funde.append('der HoboKit-Entwurf benötigt den Tag und drei erfolgreiche Jobs')
+        funde.append('der HoboKit-Entwurf benötigt einen Tag-Push und drei erfolgreiche Jobs')
     return funde
 
 
@@ -122,6 +123,8 @@ def selbsttest(text):
         'AppImage nicht nachgeprüft': (' dateien/linux/VerseKit-x86_64.AppImage SHA256SUMS.txt"', ' SHA256SUMS.txt"'),
         'HoboKit-Entwurf ohne Windows-Prüfungen': (
             '    needs: [windows, linux, hobokit-windows-checks]', '    needs: [windows, linux]'),
+        'HoboKit-Entwurf bei manuellem Start': (
+            "github.event_name == 'push' && !inputs.hobokit_candidate", "!inputs.hobokit_candidate"),
         'HoboKit-Entwurf trotz fehlgeschlagener Prüfungen': (
             "needs.hobokit-windows-checks.result == 'success'", "needs.hobokit-windows-checks.result != 'cancelled'"),
         'HoboKit-Windows-Prüfungen unverbindlich': (
