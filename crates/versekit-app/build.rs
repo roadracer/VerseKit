@@ -29,6 +29,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_resources();
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Resolve the executable's static system imports from System32, including before updater startup.
+        println!("cargo:rustc-link-arg-bin=versekit=/DEPENDENTLOADFLAG:0x800");
+    }
     if let Some(arg) = stripped_symbols_arg() {
         println!("cargo:rustc-link-arg-bin=versekit={arg}");
     }
