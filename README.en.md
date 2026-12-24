@@ -19,7 +19,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux-34415a?labelColor=161c28)](#download)
 [![Star Citizen](https://img.shields.io/badge/Star%20Citizen-compatible-34415a?labelColor=161c28)](https://robertsspaceindustries.com)
 
-[Deutsch](https://github.com/Xharig/VerseKit/blob/main/README.md) · **English**
+[Русский](README.md) · [Deutsch](README.de.md) · **English**
 
 <sub>Donations via Ko-fi go to Xharig. RSI and CIG neither collect nor endorse these donations. Donors get no benefits.</sub>
 
