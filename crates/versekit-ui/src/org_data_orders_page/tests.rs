@@ -263,8 +263,8 @@ fn the_progress_counts_what_is_delivered_without_more_than_asked() {
 }
 
 #[test]
-fn the_open_orders_show_with_their_progress_in_both_languages_and_the_closed_ones_only_on_request() {
-    for (choice, open) in [(Choice::De, "offen"), (Choice::En, "open")] {
+fn the_open_orders_show_with_their_progress_and_the_closed_ones_only_on_request() {
+    for (choice, open) in [(Choice::De, "offen"), (Choice::En, "open"), (Choice::Ru, "открыт")] {
         let mut harness = harness();
         set_thread_language(choice);
         harness.run_steps(2);

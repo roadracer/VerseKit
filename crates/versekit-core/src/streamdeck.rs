@@ -482,7 +482,7 @@ pub fn short_name(action: &str, lang: crate::language::Lang) -> Option<&'static 
     });
     let plain = action.split_once('.').map_or(action, |(_, plain)| plain);
     let names = table.get(plain)?;
-    Some(if lang == crate::language::Lang::En { names[1].as_str() } else { names[0].as_str() })
+    Some(names[usize::from(lang != crate::language::Lang::De)].as_str())
 }
 
 /// The name of a game action as the deck and its page show it: the name of the game where it has one in `lang`
@@ -544,7 +544,7 @@ pub fn written(text: &str, lang: crate::language::Lang) -> String {
     if let Some(whole) = fixed(text) {
         return whole;
     }
-    let english = lang == crate::language::Lang::En;
+    let english = lang != crate::language::Lang::De;
     let words: Vec<String> = text
         .split(' ')
         .enumerate()
@@ -773,7 +773,7 @@ pub fn compact_amount(lang: Lang, value: f64) -> String {
     if text.ends_with(".0") {
         text.truncate(text.len() - 2);
     }
-    if lang == Lang::De {
+    if matches!(lang, Lang::De | Lang::Ru) {
         text = text.replace('.', ",");
     }
     let suffix = ["", "k", "M", "B"][unit];
@@ -1337,7 +1337,7 @@ pub const PROFILE_EDITION: u32 = 8;
 /// The file name (without extension) of the profile shipped for a kind of device (`base`, see [`profile_base`]) in
 /// a language and an edition; the first edition has no number.
 pub fn shipped_profile(base: &str, lang: Lang, edition: u32) -> String {
-    let lang = if lang == Lang::En { "EN" } else { "DE" };
+    let lang = if lang == Lang::De { "DE" } else { "EN" };
     if edition <= 1 { format!("{base}-{lang}") } else { format!("{base}-{lang}-{edition}") }
 }
 

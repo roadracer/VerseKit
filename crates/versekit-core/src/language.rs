@@ -15,11 +15,11 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! User interface texts in German and English.
+//! User interface texts in German, English and Russian.
 //!
 //! The texts live in one JSON file per language (`lang/de.json`,
-//! `lang/en.json`), embedded at build time. **The files are the original:**
-//! edit them by hand, German and English together, one entry per line; then
+//! `lang/en.json`, `lang/ru.json`), embedded at build time. **The files are the original:**
+//! keep the languages in sync, one entry per line; then
 //! run `cargo test -p versekit-core` (`tests/language_files.rs` checks them).
 //!
 //! Placeholders are `{name}` or `{name:spec}`; `{{` and `}}` are literal
@@ -41,21 +41,24 @@ use crate::text::py_strip;
 
 const DE_JSON: &str = include_str!("../lang/de.json");
 const EN_JSON: &str = include_str!("../lang/en.json");
+const RU_JSON: &str = include_str!("../lang/ru.json");
 
 /// A language of the user interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lang {
     De,
     En,
+    Ru,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 2] = [Lang::De, Lang::En];
+    pub const ALL: [Lang; 3] = [Lang::De, Lang::En, Lang::Ru];
 
     pub fn code(self) -> &'static str {
         match self {
             Lang::De => "de",
             Lang::En => "en",
+            Lang::Ru => "ru",
         }
     }
 
@@ -63,6 +66,7 @@ impl Lang {
         match code {
             "de" => Some(Lang::De),
             "en" => Some(Lang::En),
+            "ru" => Some(Lang::Ru),
             _ => None,
         }
     }
@@ -71,6 +75,7 @@ impl Lang {
         match self {
             Lang::De => 0,
             Lang::En => 1,
+            Lang::Ru => 2,
         }
     }
 }
@@ -80,15 +85,31 @@ impl Lang {
 pub enum Choice {
     De,
     En,
+    Ru,
     Auto,
 }
 
 impl Choice {
+    /// Explicit choices are named in their own language in the selector.
+    pub const EXPLICIT: [(Self, &'static str); 3] =
+        [(Self::De, "Deutsch"), (Self::En, "English"), (Self::Ru, "Русский")];
+
     pub fn code(self) -> &'static str {
         match self {
             Choice::De => "de",
             Choice::En => "en",
+            Choice::Ru => "ru",
             Choice::Auto => "auto",
+        }
+    }
+}
+
+impl From<Lang> for Choice {
+    fn from(lang: Lang) -> Self {
+        match lang {
+            Lang::De => Self::De,
+            Lang::En => Self::En,
+            Lang::Ru => Self::Ru,
         }
     }
 }
@@ -124,10 +145,10 @@ pub fn parse_table(source: &str) -> Table {
     }
 }
 
-/// Both embedded tables, German first.
-pub fn tables() -> &'static [Table; 2] {
-    static TABLES: OnceLock<[Table; 2]> = OnceLock::new();
-    TABLES.get_or_init(|| [parse_table(DE_JSON), parse_table(EN_JSON)])
+/// Embedded tables in the same order as [`Lang::ALL`].
+pub fn tables() -> &'static [Table; 3] {
+    static TABLES: OnceLock<[Table; 3]> = OnceLock::new();
+    TABLES.get_or_init(|| [parse_table(DE_JSON), parse_table(EN_JSON), parse_table(RU_JSON)])
 }
 
 fn table(lang: Lang) -> &'static Table {
@@ -138,27 +159,36 @@ fn table(lang: Lang) -> &'static Table {
 // Choosing the language
 // ---------------------------------------------------------------------------
 
-fn de_or_en(value: &str) -> Lang {
-    if value.to_lowercase().starts_with("de") { Lang::De } else { Lang::En }
+fn locale_language(value: &str) -> Lang {
+    let value = value.to_ascii_lowercase();
+    let language = value.split(['-', '_', '.', '@']).next().unwrap_or_default();
+    match language {
+        "de" | "german" => Lang::De,
+        "ru" | "russian" => Lang::Ru,
+        _ => Lang::En,
+    }
 }
 
-/// What the operating system says. Anything but German counts as English.
+/// What the operating system says, with English for other languages.
 pub fn system_language(host: &Host) -> Lang {
-    for name in [crate::envvars::ENV_LANGUAGE, "LANG", "LC_ALL"] {
+    for name in [crate::envvars::ENV_LANGUAGE, "LC_ALL", "LANG"] {
         if let Some(value) = host.var_set(name) {
-            return de_or_en(value);
+            return locale_language(value);
         }
     }
-    let ident = os_locale(host).to_lowercase();
-    if ident.starts_with("de") || ident.starts_with("german") { Lang::De } else { Lang::En }
+    locale_language(&os_locale(host))
 }
 
 #[cfg(windows)]
 fn os_locale(_host: &Host) -> String {
-    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buffer = [0u16; 85];
     // SAFETY: the buffer holds 85 UTF-16 units, as passed.
-    let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    let written = unsafe {
+        let display = u32::from(GetUserDefaultUILanguage());
+        let written = LCIDToLocaleName(display, buffer.as_mut_ptr(), buffer.len() as i32, 0);
+        if written > 0 { written } else { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) }
+    };
     if written <= 0 {
         return String::new();
     }
@@ -196,6 +226,7 @@ pub fn choice_of(settings: &Map) -> Choice {
     match py_strip(text).to_lowercase().as_str() {
         "de" => Choice::De,
         "en" => Choice::En,
+        "ru" => Choice::Ru,
         _ => Choice::Auto,
     }
 }
@@ -204,6 +235,7 @@ fn resolve(choice: Choice, host: &Host) -> Lang {
     match choice {
         Choice::De => Lang::De,
         Choice::En => Lang::En,
+        Choice::Ru => Lang::Ru,
         Choice::Auto => system_language(host),
     }
 }
@@ -230,14 +262,13 @@ pub fn with_language<R>(lang: Lang, work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Like [`set_language`], for this thread only: German or English from now
-/// on in this thread, `Auto` gives the thread back to the language of the
-/// program. For checks that run through both languages while other threads
-/// go on in theirs.
+/// Like [`set_language`], for this thread only. `Auto` restores the program's
+/// language in this thread.
 pub fn set_thread_language(choice: Choice) {
     let value = match choice {
         Choice::De => Lang::De.index() as u8 + 1,
         Choice::En => Lang::En.index() as u8 + 1,
+        Choice::Ru => Lang::Ru.index() as u8 + 1,
         Choice::Auto => 0,
     };
     THREAD_LANGUAGE.with(|l| l.set(value));
@@ -280,21 +311,17 @@ impl SpawnWithLanguage for std::thread::Builder {
 
 /// The language texts are written in. Decided once from the settings.
 pub fn current() -> Lang {
-    match THREAD_LANGUAGE.with(std::cell::Cell::get) {
-        1 => return Lang::De,
-        2 => return Lang::En,
-        _ => {}
+    let decode = |value: u8| Lang::ALL.get(value.wrapping_sub(1) as usize).copied();
+    if let Some(lang) = decode(THREAD_LANGUAGE.with(std::cell::Cell::get)) {
+        return lang;
     }
-    match CURRENT.load(Ordering::Relaxed) {
-        1 => Lang::De,
-        2 => Lang::En,
-        _ => {
-            let paths = paths::global();
-            let lang = resolve(choice_of(&paths.settings()), &paths.host);
-            store(lang);
-            lang
-        }
+    if let Some(lang) = decode(CURRENT.load(Ordering::Relaxed)) {
+        return lang;
     }
+    let paths = paths::global();
+    let lang = resolve(choice_of(&paths.settings()), &paths.host);
+    store(lang);
+    lang
 }
 
 /// Switches the language for this run without saving it. Returns whether it
@@ -411,15 +438,25 @@ impl std::fmt::Display for Phrase {
     }
 }
 
+fn localized(lang: Lang, key: &str, section: fn(&Table) -> &HashMap<String, String>) -> Option<&'static str> {
+    let german = section(table(Lang::De)).get(key)?;
+    let get = |lang| section(table(lang)).get(key).filter(|text| !text.is_empty());
+    if let Some(text) = get(lang) {
+        return Some(text);
+    }
+    if lang == Lang::Ru
+        && let Some(text) = get(Lang::En)
+    {
+        return Some(text);
+    }
+    Some(german)
+}
+
 /// The raw text of a key, or `None` if the key does not exist.
 ///
-/// An empty translation falls back to German, like Python.
+/// An empty Russian translation falls back to English, then German.
 pub fn text_in(lang: Lang, key: &str) -> Option<&'static str> {
-    let german = table(Lang::De).texts.get(key)?;
-    match table(lang).texts.get(key) {
-        Some(text) if !text.is_empty() => Some(text),
-        _ => Some(german),
-    }
+    localized(lang, key, |table| &table.texts)
 }
 
 thread_local! {
@@ -696,11 +733,7 @@ pub fn kind_label(raw: &str) -> String {
 }
 
 fn field_in(lang: Lang, path: &str) -> Option<&'static str> {
-    let german = table(Lang::De).fields.get(path)?;
-    match table(lang).fields.get(path) {
-        Some(text) if !text.is_empty() => Some(text),
-        _ => Some(german),
-    }
+    localized(lang, path, |table| &table.fields)
 }
 
 /// Readable name of an erkul field path, or the path itself.
@@ -798,9 +831,10 @@ mod tests {
     /// notices it; the content of the files is checked in `tests/language_files.rs`.
     #[test]
     fn the_embedded_files_load() {
-        let [de, en] = tables();
+        let [de, en, ru] = tables();
         assert!(de.texts.len() > 3000, "{}", de.texts.len());
         assert_eq!(de.texts.len(), en.texts.len());
+        assert_eq!(de.texts.len(), ru.texts.len());
         assert!(!de.fields.is_empty() && !de.properties.is_empty() && !de.properties_laser.is_empty());
         assert!(parse_table("{ not json").texts.is_empty());
     }
@@ -852,6 +886,7 @@ mod tests {
         let with = |v: Value| vec![("sprache".to_string(), v)];
         assert_eq!(choice_of(&with(Value::str(" EN\n"))), Choice::En);
         assert_eq!(choice_of(&with(Value::str("de"))), Choice::De);
+        assert_eq!(choice_of(&with(Value::str(" RU\n"))), Choice::Ru);
         assert_eq!(choice_of(&with(Value::str("fr"))), Choice::Auto);
         assert_eq!(choice_of(&with(Value::int(1))), Choice::Auto);
         assert_eq!(choice_of(&Vec::new()), Choice::Auto);
@@ -861,6 +896,8 @@ mod tests {
     fn system_language_from_environment() {
         let host = |vars: &[(&str, &str)]| Host::new(Flavor::Posix, vars, "/");
         assert_eq!(system_language(&host(&[("LANG", "de_DE.UTF-8")])), Lang::De);
+        assert_eq!(system_language(&host(&[("LANG", "ru_RU.UTF-8")])), Lang::Ru);
+        assert_eq!(system_language(&host(&[("LANG", "de_DE"), ("LC_ALL", "ru_RU")])), Lang::Ru);
         assert_eq!(system_language(&host(&[("VERSEKIT_SPRACHE", "en"), ("LANG", "de_DE")])), Lang::En);
         assert_eq!(system_language(&host(&[("VERSEKIT_SPRACHE", ""), ("LC_ALL", "DE")])), Lang::De);
         #[cfg(not(windows))]
@@ -868,12 +905,12 @@ mod tests {
             assert_eq!(system_language(&host(&[("LC_CTYPE", "de_AT.UTF-8")])), Lang::De);
             assert_eq!(system_language(&host(&[])), Lang::En);
         }
-        // Windows falls back to the user locale of the system and ignores LC_CTYPE.
+        // Windows falls back to the display language and ignores LC_CTYPE.
         #[cfg(windows)]
         {
             let ident = os_locale(&host(&[])).to_lowercase();
             assert!(!ident.is_empty());
-            let expected = if ident.starts_with("de") { Lang::De } else { Lang::En };
+            let expected = locale_language(&ident);
             assert_eq!(system_language(&host(&[("LC_CTYPE", "en_US.UTF-8")])), expected);
             assert_eq!(system_language(&host(&[])), expected);
         }
@@ -962,7 +999,7 @@ mod tests {
     fn threads_with_different_languages_read_side_by_side() {
         use std::sync::{Arc, Barrier};
 
-        let start = Arc::new(Barrier::new(2));
+        let start = Arc::new(Barrier::new(3));
         let read = |choice: Choice, lang: Lang| {
             let start = Arc::clone(&start);
             std::thread::spawn(move || {
@@ -980,8 +1017,10 @@ mod tests {
         };
         let german = read(Choice::De, Lang::De);
         let english = read(Choice::En, Lang::En);
+        let russian = read(Choice::Ru, Lang::Ru);
         german.join().expect("the German thread read its own language");
         english.join().expect("the English thread read its own language");
+        russian.join().expect("the Russian thread read its own language");
         assert_ne!(t_in(Lang::De, "bauplaene"), t_in(Lang::En, "bauplaene"), "the two languages differ here");
     }
 

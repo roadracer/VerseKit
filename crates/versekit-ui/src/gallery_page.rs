@@ -111,7 +111,7 @@ const PICTURES: [(&str, &[u8], &[u8]); 12] = [
 
 /// The bytes of the picture `name` in `lang`: the English one in English, the German one otherwise.
 pub fn picture_bytes(name: &str, lang: Lang) -> Option<&'static [u8]> {
-    PICTURES.iter().find(|(n, _, _)| *n == name).map(|(_, de, en)| if lang == Lang::En { *en } else { *de })
+    PICTURES.iter().find(|(n, _, _)| *n == name).map(|(_, de, en)| if lang == Lang::De { *de } else { *en })
 }
 
 /// What the user did in this frame.
@@ -202,7 +202,7 @@ impl GalleryState {
             let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba8();
             let (width, height) = decoded.dimensions();
             let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], decoded.as_raw());
-            let suffix = if lang == Lang::En { "-en" } else { "" };
+            let suffix = if lang == Lang::De { "" } else { "-en" };
             Some(ctx.load_texture(format!("galerie-{name}{suffix}"), image, egui::TextureOptions::LINEAR))
         });
         self.pictures.push(Picture { name, lang, texture: texture.clone() });

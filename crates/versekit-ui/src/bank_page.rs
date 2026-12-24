@@ -234,8 +234,12 @@ impl Default for BankState {
 }
 
 fn sample() -> Bank {
-    let english = versekit_core::language::current() == versekit_core::language::Lang::En;
-    let (unit, note) = if english { ("Sample Squadron", "Fuel") } else { ("Staffel Beispiel", "Tanken") };
+    use versekit_core::language::{Lang, current};
+    let (unit, note) = match current() {
+        Lang::De => ("Staffel Beispiel", "Tanken"),
+        Lang::En => ("Sample Squadron", "Fuel"),
+        Lang::Ru => ("Учебная эскадрилья", "Заправка"),
+    };
     let account = |id: &str, no: &str, name: &str, balance: i64, line: &[i64], requestable: bool| Account {
         id: id.into(),
         no: no.into(),

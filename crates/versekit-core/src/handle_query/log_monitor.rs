@@ -159,7 +159,7 @@ impl Entry {
             ),
             Event::Loading { place, seconds } => {
                 let number = format!("{seconds:.1}");
-                let number = if lang == Lang::De { number.replace('.', ",") } else { number };
+                let number = if matches!(lang, Lang::De | Lang::Ru) { number.replace('.', ",") } else { number };
                 tf_in(
                     lang,
                     "s_hq_log_laden",

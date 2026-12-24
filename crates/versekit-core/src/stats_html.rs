@@ -23,7 +23,7 @@
 
 use crate::formats;
 use crate::jsonio::{self, Value};
-use crate::language::{self, Arg, Lang, t, tf};
+use crate::language::{self, Arg, t, tf};
 
 /// The mark of the program, the one green.
 const GREEN: &str = "156, 228, 48";
@@ -56,13 +56,6 @@ fn number(value: Option<&Value>) -> Option<i64> {
 fn stamp(text: &str) -> String {
     let text = text.trim_end_matches('Z').replace('T', " ");
     text.get(..16).unwrap_or(&text).to_string()
-}
-
-fn code(lang: Lang) -> &'static str {
-    match lang {
-        Lang::De => "de",
-        Lang::En => "en",
-    }
 }
 
 /// The page for the export `value`, in the language the program shows now.
@@ -107,7 +100,7 @@ pub fn page(value: &Value) -> String {
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n\
          <style>{STYLE}</style>\n</head>\n<body>\n<h1>{}</h1>\n<p class=\"sub\">{}</p>\n{body}\
          <p class=\"sub\">{}</p>\n</body>\n</html>\n",
-        code(lang),
+        lang.code(),
         escape(&t("s_sx_html_titel")),
         escape(&t("s_sx_html_titel")),
         escape(&tf("s_sx_html_erstellt", &[("0", Arg::from(created)), ("1", Arg::from(version.to_string()))])),

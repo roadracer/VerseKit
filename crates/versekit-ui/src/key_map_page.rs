@@ -238,7 +238,8 @@ fn timing_text(timing: Timing) -> Option<String> {
         Timing::Follow => None,
         Timing::AtLeast(ms) => {
             let seconds = format!("{:.1}", f64::from(ms) / 1000.0);
-            let seconds = if language::current() == Lang::De { seconds.replace('.', ",") } else { seconds };
+            let seconds =
+                if matches!(language::current(), Lang::De | Lang::Ru) { seconds.replace('.', ",") } else { seconds };
             Some(tf("s_tk_halten", &[("0", Arg::from(seconds.as_str()))]))
         }
         Timing::Within(_) => Some(t("s_tk_tippen")),

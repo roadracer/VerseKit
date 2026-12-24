@@ -219,10 +219,10 @@ impl LogData {
     pub fn sample() -> LogData {
         use versekit_core::jsonio::Value;
         // The one title with a place in the language of the game.
-        let rival = if versekit_core::language::current() == versekit_core::language::Lang::En {
-            "Stop Rival Attack at Asteroid Mining Base"
-        } else {
+        let rival = if versekit_core::language::current() == versekit_core::language::Lang::De {
             "Stop Rival Attack at Asteroiden Bergbaubasis"
+        } else {
+            "Stop Rival Attack at Asteroid Mining Base"
         };
         let rows: [(&str, &str, &str, &[&str], i64); 12] = [
             ("Protect Fuel Tanks", "2026-10-18T16:31:14", log::RUNNING, &[], 5),

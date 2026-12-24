@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Checks of the two language files, `lang/de.json` and `lang/en.json`.
+//! Checks of the embedded language files.
 //!
 //! The files are the original of every text v5 shows; they are edited by hand,
 //! German and English together. These tests keep them honest:
@@ -100,6 +100,8 @@ fn load(name: &str) -> LangFile {
 fn both() -> (LangFile, LangFile) {
     (load("de.json"), load("en.json"))
 }
+
+const FILES: [&str; 3] = ["de.json", "en.json", "ru.json"];
 
 /// The header must not send anyone to the Python version for the texts.
 fn header_problems(file: &LangFile) -> Vec<String> {
@@ -416,14 +418,12 @@ fn both_files_are_valid_json_with_all_sections() {
 
 #[test]
 fn the_header_does_not_point_to_python() {
-    let (de, en) = both();
-    assert_clean(&[header_problems(&de), header_problems(&en)].concat());
+    assert_clean(&FILES.iter().flat_map(|name| header_problems(&load(name))).collect::<Vec<_>>());
 }
 
 #[test]
 fn no_key_stands_twice() {
-    let problems: Vec<String> =
-        ["de.json", "en.json"].iter().flat_map(|name| duplicate_problems(name, &read_lang(name))).collect();
+    let problems: Vec<String> = FILES.iter().flat_map(|name| duplicate_problems(name, &read_lang(name))).collect();
     assert_clean(&problems);
 }
 
@@ -431,24 +431,25 @@ fn no_key_stands_twice() {
 fn both_languages_have_the_same_keys() {
     let (de, en) = both();
     assert_clean(&key_problems(&de, &en));
+    let ru = load("ru.json");
+    for section in SECTIONS {
+        assert!(de.sections[section].keys().eq(ru.sections[section].keys()), "ru.json: key mismatch in {section}",);
+    }
 }
 
 #[test]
 fn no_text_is_empty() {
-    let (de, en) = both();
-    assert_clean(&[empty_problems(&de), empty_problems(&en)].concat());
+    assert_clean(&FILES.iter().flat_map(|name| empty_problems(&load(name))).collect::<Vec<_>>());
 }
 
 #[test]
 fn no_text_has_a_stray_brace() {
-    let (de, en) = both();
-    assert_clean(&[brace_problems(&de), brace_problems(&en)].concat());
+    assert_clean(&FILES.iter().flat_map(|name| brace_problems(&load(name))).collect::<Vec<_>>());
 }
 
 #[test]
 fn no_text_has_a_bad_placeholder_name_or_old_syntax() {
-    let (de, en) = both();
-    assert_clean(&[syntax_problems(&de), syntax_problems(&en)].concat());
+    assert_clean(&FILES.iter().flat_map(|name| syntax_problems(&load(name))).collect::<Vec<_>>());
 }
 
 #[test]
@@ -456,8 +457,21 @@ fn placeholders_match_between_languages() {
     let (de, en) = both();
     let (problems, count) = placeholder_problems(&de, &en);
     assert_clean(&problems);
+    assert_clean(&placeholder_problems(&de, &load("ru.json")).0);
     // The scan really finds placeholders.
     assert!(count > 800, "only {count} placeholders found");
+}
+
+#[test]
+fn calendar_labels_have_one_entry_per_day_and_month() {
+    for name in FILES {
+        let file = load(name);
+        for (key, slots) in [("s_sx_tage", 7), ("s_zr_monate", 12)] {
+            let labels: Vec<_> = file.sections["texte"][key].split(',').collect();
+            assert_eq!(labels.len(), slots, "{name}: {key}");
+            assert!(labels.iter().all(|label| !label.trim().is_empty()), "{name}: {key}");
+        }
+    }
 }
 
 /// An English text that is the German one is an untranslated text, unless the word reads the

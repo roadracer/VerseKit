@@ -579,7 +579,7 @@ pub fn job_label(job: &Map, most: usize) -> String {
         names.push_str(" …");
     }
     if let Some(Value::Str(total)) = get("total").filter(|v| truthy(Some(v))) {
-        let total = if current() == Lang::De { total.replace('.', ",") } else { total.clone() };
+        let total = if matches!(current(), Lang::De | Lang::Ru) { total.replace('.', ",") } else { total.clone() };
         names = tf("s_rf_auftrag_summe", &[("0", names.into()), ("1", total.into())]);
     }
     match get("state").and_then(Value::as_str) {

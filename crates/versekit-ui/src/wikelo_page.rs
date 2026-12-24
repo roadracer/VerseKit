@@ -342,7 +342,7 @@ fn search_text(offer: &Offer) -> String {
 fn name(text: &Text) -> &str {
     let (own, other) = match language::current() {
         Lang::De => (&text.de, &text.en),
-        Lang::En => (&text.en, &text.de),
+        Lang::En | Lang::Ru => (&text.en, &text.de),
     };
     if own.is_empty() { other } else { own }
 }

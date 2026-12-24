@@ -139,7 +139,7 @@ fn sorted_keys<'a>(keys: impl Iterator<Item = &'a String>) -> Value {
 
 pub fn run(python_json: &str, out: &str, gegenprobe: bool) -> Result<(), String> {
     let input = jsonio::read_json(python_json).map_err(|e| e.to_string())?;
-    let [de, _] = language::tables();
+    let [de, ..] = language::tables();
     let mut result: Map = Vec::new();
     result.push(("keys".into(), sorted_keys(de.texts.keys())));
     result.push(("field_paths".into(), sorted_keys(de.fields.keys())));

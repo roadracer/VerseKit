@@ -917,7 +917,7 @@ pub fn replaced_by_other(paths: &Paths, source: &str, channel: Option<&str>, tar
 fn day(stamp: &str, lang: Lang) -> String {
     let parts: Vec<&str> = stamp.get(..10).unwrap_or(stamp).split('-').collect();
     let [y, m, d] = parts[..] else { return String::new() };
-    if lang == Lang::De { format!("{d}.{m}.{y}") } else { format!("{y}-{m}-{d}") }
+    if matches!(lang, Lang::De | Lang::Ru) { format!("{d}.{m}.{y}") } else { format!("{y}-{m}-{d}") }
 }
 
 /// A stamp `YYYY-MM-DD HH:MM` as the status line writes it: `today HH:MM` for today, else the day and the time.

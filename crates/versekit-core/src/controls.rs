@@ -768,6 +768,7 @@ fn ini_folders(lang: crate::language::Lang) -> &'static [&'static str] {
     match lang {
         crate::language::Lang::De => &["german_(germany)", "german"],
         crate::language::Lang::En => &["english"],
+        crate::language::Lang::Ru => &["russian_(russia)", "russian"],
     }
 }
 

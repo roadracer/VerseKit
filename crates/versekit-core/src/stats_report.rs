@@ -423,7 +423,7 @@ pub fn local_weekday(seconds: i64) -> usize {
 pub fn local_day(lang: Lang, seconds: i64) -> String {
     let Some(t) = formats::local_time(seconds) else { return String::new() };
     match lang {
-        Lang::De => formats::strftime("%d.%m.%Y", &t),
+        Lang::De | Lang::Ru => formats::strftime("%d.%m.%Y", &t),
         Lang::En => formats::strftime("%Y-%m-%d", &t),
     }
 }

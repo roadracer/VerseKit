@@ -933,7 +933,7 @@ pub(crate) fn money(amount: f64) -> String {
 pub(crate) fn g(x: f64) -> String {
     let text = language::py_g(x, false);
     match language::current() {
-        language::Lang::De => text.replace('.', ","),
+        language::Lang::De | language::Lang::Ru => text.replace('.', ","),
         language::Lang::En => text,
     }
 }

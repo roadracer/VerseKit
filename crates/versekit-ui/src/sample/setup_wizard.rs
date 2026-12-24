@@ -713,23 +713,19 @@ impl SamplePage {
     fn step_language(&mut self, ui: &mut Ui, scheme: &Scheme) {
         Self::paragraph(ui, scheme, &t("schritt_sprache_text"), false);
         ui.add_space(8.0);
-        let before = (self.language_auto, self.general_english);
-        let host = self.store.as_ref().map(|s| s.paths.host.clone());
+        let before = self.ui_language;
         ui.horizontal_wrapped(|ui| {
-            if widgets::radio(ui, scheme, self.language_auto, &t("sprache_auto")).clicked() {
-                self.language_auto = true;
-                self.general_english =
-                    host.as_ref().is_some_and(|h| language::system_language(h) == language::Lang::En);
+            if widgets::radio(ui, scheme, self.ui_language == language::Choice::Auto, &t("sprache_auto")).clicked() {
+                self.ui_language = language::Choice::Auto;
             }
-            if widgets::radio(ui, scheme, !self.language_auto && !self.general_english, "Deutsch").clicked() {
-                (self.language_auto, self.general_english) = (false, false);
-            }
-            if widgets::radio(ui, scheme, !self.language_auto && self.general_english, "English").clicked() {
-                (self.language_auto, self.general_english) = (false, true);
+            for (choice, name) in language::Choice::EXPLICIT {
+                if widgets::radio(ui, scheme, self.ui_language == choice, name).clicked() {
+                    self.ui_language = choice;
+                }
             }
         });
-        if (self.language_auto, self.general_english) != before {
-            language::set_language(if self.general_english { language::Choice::En } else { language::Choice::De });
+        if self.ui_language != before {
+            language::set_language(self.ui_language);
             ui.ctx().request_repaint();
         }
     }
@@ -2777,6 +2773,12 @@ mod tests {
         bench.settle();
         let file = std::fs::read_to_string(dir.join("einstellungen.json")).unwrap();
         assert!(file.contains("\"sprache\": \"en\""), "{file}");
+        bench.click("Русский");
+        bench.settle();
+        let file = std::fs::read_to_string(dir.join("einstellungen.json")).unwrap();
+        assert!(file.contains("\"sprache\": \"ru\""), "{file}");
+        assert_eq!(language::current(), language::Lang::Ru);
+        assert_eq!(bench.page.start_language(), language::Choice::Ru);
         bench.click("Deutsch");
         bench.settle();
         let file = std::fs::read_to_string(dir.join("einstellungen.json")).unwrap();
@@ -2797,7 +2799,7 @@ mod tests {
     }
 
     #[test]
-    fn every_step_fits_the_window_in_both_languages() {
+    fn every_step_fits_the_window_in_all_languages() {
         use language::Choice;
         // The visible part of the lines: what a field clips (a long folder name in its box) is not seen.
         fn rows(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
@@ -2873,7 +2875,7 @@ mod tests {
             }
             lines
         };
-        for lang in [Choice::De, Choice::En] {
+        for lang in [Choice::De, Choice::En, Choice::Ru] {
             // The smallest window of the program (880 x 380) is the one where the steps have to scroll.
             // (also two heights between: where the picture stops standing above the area that scrolls)
             // The smallest window also in the scheme with the capital letters (KRT): the widest buttons and titles.
@@ -2994,20 +2996,19 @@ mod tests {
                             }
                         }
                         // The three lines of the card do not lie on one another (the page behind is another matter).
-                        let card: Vec<egui::Rect> = [
+                        let card: Vec<_> = [
                             starts(&language::t("as_menue_frage")),
                             mine.iter().find(|(text, _)| *text == language::t("as_menue_knopf")),
                             starts(&said),
                         ]
                         .into_iter()
                         .flatten()
-                        .map(|(_, rect)| *rect)
                         .collect();
-                        for (i, a) in card.iter().enumerate() {
-                            for b in &card[i + 1..] {
+                        for (i, (name_a, a)) in card.iter().enumerate() {
+                            for (name_b, b) in &card[i + 1..] {
                                 let both = a.intersect(*b);
                                 if both.width() > 1.0 && both.height() > 1.0 {
-                                    findings.push(format!("{at}: die Zeilen der Startmenü-Karte liegen aufeinander"));
+                                    findings.push(format!("{at}: {name_a:?} {a:?} overlaps {name_b:?} {b:?}"));
                                 }
                             }
                         }

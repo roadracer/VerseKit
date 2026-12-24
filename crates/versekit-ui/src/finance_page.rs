@@ -1037,7 +1037,7 @@ fn account_section(ui: &mut Ui, scheme: &Scheme, state: &mut FinanceState, data:
 fn stamp(lang: language::Lang, seconds: i64) -> String {
     let Some(time) = formats::local_time(seconds) else { return String::new() };
     let day = match lang {
-        language::Lang::De => formats::strftime("%d.%m.%Y", &time),
+        language::Lang::De | language::Lang::Ru => formats::strftime("%d.%m.%Y", &time),
         language::Lang::En => formats::strftime("%Y-%m-%d", &time),
     };
     format!("{day} {}", formats::strftime_shown("%H:%M", &time))

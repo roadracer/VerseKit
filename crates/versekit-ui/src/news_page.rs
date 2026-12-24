@@ -218,7 +218,7 @@ fn kind_color(scheme: &Scheme, kind: Kind) -> versekit_core::theme::Color {
 fn shown_date(date: &str) -> String {
     let parts: Vec<&str> = date.split('-').collect();
     match parts.as_slice() {
-        [year, month, day] if current() == Lang::De => format!("{day}.{month}.{year}"),
+        [year, month, day] if matches!(current(), Lang::De | Lang::Ru) => format!("{day}.{month}.{year}"),
         _ => date.to_string(),
     }
 }

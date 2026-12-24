@@ -118,7 +118,7 @@ fn shown_date(iso: &str, lang: Lang) -> String {
         return iso.to_string();
     }
     match lang {
-        Lang::De => format!("{day:02}.{month:02}.{year}"),
+        Lang::De | Lang::Ru => format!("{day:02}.{month:02}.{year}"),
         Lang::En => format!("{day} {} {year}", MONTHS[month - 1]),
     }
 }

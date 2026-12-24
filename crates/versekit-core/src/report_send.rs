@@ -481,7 +481,7 @@ fn quote_plus(text: &str) -> String {
 /// `template=bug.yml` or `template=fehler.yml`; renaming one empties the
 /// prefilled report for all older versions.
 pub fn template_for(lang: Lang) -> &'static str {
-    if lang == Lang::En { "bug.yml" } else { "fehler.yml" }
+    if lang == Lang::De { "fehler.yml" } else { "bug.yml" }
 }
 
 /// An address that opens a **prefilled** form at GitHub. The player reads it

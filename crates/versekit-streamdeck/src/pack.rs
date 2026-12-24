@@ -394,8 +394,6 @@ pub fn files(profiles: &[String]) -> Vec<(String, Vec<u8>)> {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default().into_bytes();
     let mut out = vec![
         ("manifest.json".to_string(), pretty(&manifest(profiles))),
-        ("de.json".to_string(), pretty(&localization(Lang::De))),
-        ("en.json".to_string(), pretty(&localization(Lang::En))),
         ("ui/inspector.html".to_string(), INSPECTOR.as_bytes().to_vec()),
         (DIAL_LAYOUT_FILE.to_string(), pretty(&dial_layout())),
         ("images/plugin.png".to_string(), key_picture(Action::Overlay)),
@@ -403,6 +401,9 @@ pub fn files(profiles: &[String]) -> Vec<(String, Vec<u8>)> {
         ("LICENSE-lucide.txt".to_string(), LUCIDE_LICENSE.as_bytes().to_vec()),
         ("LICENSE-lato.txt".to_string(), LATO_LICENSE.as_bytes().to_vec()),
     ];
+    for lang in Lang::ALL {
+        out.push((format!("{}.json", lang.code()), pretty(&localization(lang))));
+    }
     for action in Action::ALL {
         out.push((format!("images/actions/{}.svg", action.id()), list_symbol(action.icon()).into_bytes()));
         out.push((format!("images/keys/{}.png", action.id()), key_picture(action)));

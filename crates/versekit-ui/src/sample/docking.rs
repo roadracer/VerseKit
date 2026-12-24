@@ -216,8 +216,8 @@ impl SamplePage {
                     ctx.request_repaint();
                 }
                 Command::SetEnglish(english) => {
-                    self.general_english = english;
-                    language::set_language(if english { language::Choice::En } else { language::Choice::De });
+                    self.ui_language = if english { language::Choice::En } else { language::Choice::De };
+                    language::set_language(self.ui_language);
                     ctx.request_repaint();
                 }
                 Command::ShowUpdateBar(on) => {

@@ -50,7 +50,7 @@ pub(super) struct History {
 /// When it was, as the language writes a day and a time.
 fn when(at: i64) -> String {
     let format = match language::current() {
-        Lang::De => "%d.%m. %H:%M",
+        Lang::De | Lang::Ru => "%d.%m. %H:%M",
         Lang::En => "%Y-%m-%d %H:%M",
     };
     formats::local_time(at).map_or(String::new(), |time| formats::strftime_shown(format, &time))

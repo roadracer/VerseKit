@@ -529,7 +529,7 @@ impl SellingState {
             return;
         }
         let Some(value) = self.calculated(good, text).filter(|value| *value > 0.0) else { return };
-        let decimal = if language::current() == Lang::De { ',' } else { '.' };
+        let decimal = versekit_core::formats::decimal_mark(language::current());
         let mut shown = stock::amount_text(value, self.unit_of(good) == Unit::Piece, decimal);
         if shown.contains(decimal) {
             shown.truncate(shown.trim_end_matches('0').trim_end_matches(decimal).len());

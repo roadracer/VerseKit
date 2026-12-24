@@ -196,6 +196,7 @@ fn main() -> eframe::Result {
     let quiet = game_runs.then(|| match language::current() {
         Lang::De => "Das Spiel läuft. Schließe es, dann kannst du übernehmen.".to_string(),
         Lang::En => "The game is running. Close it, then you can carry over.".to_string(),
+        Lang::Ru => "Игра запущена. Закройте её, чтобы перенести настройки.".to_string(),
     });
     let (send, receive) = channel();
     let size = if narrow { vec2(420.0, 760.0) } else { vec2(860.0, if open { 760.0 } else { 520.0 }) };

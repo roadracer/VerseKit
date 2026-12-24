@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use versekit_core::autostart;
-use versekit_core::language::Lang;
+use versekit_core::language::{self, Lang};
 use versekit_core::paths::{Host, Paths};
 use versekit_core::report_send::Target;
 use versekit_core::trail::{self, PageTrail};
@@ -50,6 +50,7 @@ pub(crate) fn native_options(viewport: eframe::egui::ViewportBuilder) -> eframe:
 
 struct MainWindow {
     page: SamplePage,
+    title_language: Lang,
     /// The page changes and the frames that held the window, for the start trail.
     trail: PageTrail,
     /// The first frame was drawn: the start is over.
@@ -303,6 +304,12 @@ impl eframe::App for MainWindow {
         }
         let drawing = std::time::Instant::now();
         self.page.show(ui);
+        let current_language = language::current();
+        if self.title_language != current_language {
+            self.title_language = current_language;
+            let title = shown_title(self.data.is_some(), &versekit_core::paths::global().host);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         for line in self.trail.after(drawing.elapsed()) {
             trail::step(&line);
         }
@@ -538,6 +545,9 @@ pub fn run(args: &[String]) -> eframe::Result {
         }
         None => Some(Paths::new(Host::current())),
     };
+    // Apply the stored choice before constructing the pages or the native window title.
+    let choice = paths.as_ref().map_or(language::Choice::De, |paths| language::choice_of(&paths.settings()));
+    language::set_language(choice);
     // The overlay writes the same files: one write lock for both processes.
     if let Some(paths) = &paths {
         paths.share_saves();
@@ -632,16 +642,12 @@ pub fn run(args: &[String]) -> eframe::Result {
     }
     let mut options = native_options(viewport);
     keep_place(&mut options, placing.is_some());
-    let language = page.start_language();
     trail::step("Hauptfenster wird gebaut");
     let ended = versekit_ui::renderer::run_native(
         "versekit",
         options,
         versekit_ui::renderer::Look::Opaque,
         Box::new(move |cc| {
-            // The stored language on real data; without this the names from the language file follow the
-            // system language.
-            versekit_core::language::set_language(language);
             versekit_ui::install(&cc.egui_ctx);
             // The overlay finds this window as the main window.
             let signals = MainSignals::serve(cc, &cc.egui_ctx);
@@ -651,6 +657,7 @@ pub fn run(args: &[String]) -> eframe::Result {
             trail::step("Hauptfenster steht");
             Ok(Box::new(MainWindow {
                 page,
+                title_language: language::current(),
                 trail: PageTrail::new(),
                 running: false,
                 signals,
@@ -1003,6 +1010,7 @@ mod tests {
         assert_eq!(versioned_title(Lang::De, false, "5.0.0-dev"), "VerseKit 5.0.0-dev");
         assert_eq!(versioned_title(Lang::De, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (Testkopie)");
         assert_eq!(versioned_title(Lang::En, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (test copy)");
+        assert_eq!(versioned_title(Lang::Ru, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (тестовая копия)");
         let plain = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
         // The test build does not mark the title either: its shield stands next to the version in the window.
         let named = format!("VerseKit {}", versekit_core::edition::VERSION);

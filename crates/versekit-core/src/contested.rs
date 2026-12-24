@@ -393,7 +393,7 @@ pub fn when(lang: Lang, seconds: i64, now: i64) -> String {
         return tf("s_sp_heute", &[("0", Arg::from(formats::strftime_shown("%H:%M", &at)))]);
     }
     let format = match lang {
-        Lang::De => "%d.%m. %H:%M",
+        Lang::De | Lang::Ru => "%d.%m. %H:%M",
         Lang::En => "%m-%d %H:%M",
     };
     formats::strftime_shown(format, &at)
@@ -467,7 +467,7 @@ pub fn day(lang: Lang, seconds: i64, now: i64) -> Option<Day> {
         1 => Day::Tomorrow,
         _ => Day::Other(formats::strftime(
             match lang {
-                Lang::De => "%d.%m.",
+                Lang::De | Lang::Ru => "%d.%m.",
                 Lang::En => "%m-%d",
             },
             &at,

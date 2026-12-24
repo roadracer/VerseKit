@@ -494,7 +494,7 @@ fn history_line(day: &machine_info::history::Day, lang: Lang) -> String {
     let number =
         |value: Option<f64>| value.map_or_else(|| "?".to_string(), |v| format!("{v:.1}").replace('.', &decimal));
     let date = match (lang, day.day.split('-').collect::<Vec<_>>().as_slice()) {
-        (Lang::De, [year, month, date]) => format!("{date}.{month}.{year}"),
+        (Lang::De | Lang::Ru, [year, month, date]) => format!("{date}.{month}.{year}"),
         _ => day.day.clone(),
     };
     tf_in(
@@ -917,7 +917,7 @@ impl SamplePage {
             // Never backed up asks for a look: gold, as in 4.12.
             None => glance(t_in(lang, "s_uv_sicherung_nie"), Vec::new()).line_tone(Tone::Warn),
             Some((at, time, by)) => {
-                let format = if lang == Lang::De { "%d.%m.%Y %H:%M" } else { "%Y-%m-%d %H:%M" };
+                let format = if matches!(lang, Lang::De | Lang::Ru) { "%d.%m.%Y %H:%M" } else { "%Y-%m-%d %H:%M" };
                 let kind = match by {
                     None => "s_uv_sicherung_hand",
                     Some(Trigger::Start) => "s_uv_sicherung_start",

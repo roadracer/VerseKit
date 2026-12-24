@@ -680,9 +680,8 @@ pub struct SamplePage {
     /// The switches of "Allgemein" on the sample page: start with the system (0), 24-hour
     /// clock (2). None is stored; on real data both say they come later.
     general_switches: [bool; 4],
-    general_english: bool,
     /// The language follows the system (`sprache` = `auto`); a click on a language of the page ends that.
-    language_auto: bool,
+    ui_language: language::Choice,
     /// The play time stands in the head bar (`spielzeit_zeigen`); the sample page shows it.
     play_head: bool,
     /// Seconds between two looks at Game.log (`pruefintervall_sekunden`, 1 to 60).
@@ -730,7 +729,7 @@ pub struct SamplePage {
     overlay_place: settings::OverlayPlace,
     bar_side: settings::BarSide,
     wizard: settings::WizardState,
-    wizard_english: bool,
+    wizard_language: language::Choice,
     wizard_overlay: bool,
     tiles: Vec<tiles::Tile>,
     /// On real data: what the settings keep of the start page beyond the board.
@@ -1810,8 +1809,7 @@ impl SamplePage {
             highlight: None,
             overlay_clickable: false,
             general_switches: [true, true, true, true],
-            general_english: false,
-            language_auto: false,
+            ui_language: language::Choice::De,
             play_head: true,
             check_interval: 3,
             came_from: None,
@@ -1838,7 +1836,7 @@ impl SamplePage {
             overlay_place: settings::OverlayPlace::TopRight,
             bar_side: settings::BarSide::Top,
             wizard: settings::WizardState::new(4),
-            wizard_english: false,
+            wizard_language: language::Choice::De,
             wizard_overlay: true,
             tiles: [
                 ("hf_raffinerien", tiles::TileSize::Wide),
@@ -1974,7 +1972,7 @@ impl SamplePage {
         page.update_version = String::new();
         page.loading_shown = true;
         // The row of the language on the page "Allgemein" names the language the picture is drawn in.
-        page.general_english = language::current() == language::Lang::En;
+        page.ui_language = language::current().into();
         page
     }
 
@@ -2368,8 +2366,7 @@ impl SamplePage {
         let telemetry_paths = self.store.as_ref().filter(|_| real).map(|s| &s.paths);
         let autostart_on = &mut self.autostart_on;
         let (switches, sounds) = (&mut self.general_switches, &mut self.sounds);
-        let (english, volume) = (&mut self.general_english, &mut self.volume);
-        let language_auto = &mut self.language_auto;
+        let (ui_language, volume) = (&mut self.ui_language, &mut self.volume);
         let (gpu, later, mangohud) = (&mut self.gpu, &mut self.restart_later, &mut self.mangohud);
         let clock_24 = &mut self.clock_24;
         let mut clock_changed = false;
@@ -2464,37 +2461,27 @@ impl SamplePage {
                     }
                     (1, 0) => {
                         // The choice takes effect at once (the hint says so): the texts switch.
-                        let before = (*english, *language_auto);
-                        // The two languages with their flags on one line, the language of the system below them.
-                        let chosen = !*language_auto;
+                        let before = *ui_language;
                         let auto_word = language::t("e_sprache_auto");
                         row.vertical(|column| {
-                            column.horizontal(|flags| {
-                                if widgets::radio_flag(flags, scheme, chosen && !*english, &choices[1], "de").clicked()
+                            column.horizontal_wrapped(|flags| {
+                                for ((choice, name), flag) in
+                                    language::Choice::EXPLICIT.into_iter().zip(["de", "gb", "ru"])
                                 {
-                                    *english = false;
-                                    *language_auto = false;
-                                }
-                                if widgets::radio_flag(flags, scheme, chosen && *english, &choices[0], "gb").clicked() {
-                                    *english = true;
-                                    *language_auto = false;
+                                    if widgets::radio_flag(flags, scheme, *ui_language == choice, name, flag).clicked()
+                                    {
+                                        *ui_language = choice;
+                                    }
                                 }
                             });
-                            if widgets::radio(column, scheme, !chosen, &auto_word).clicked() {
-                                *language_auto = true;
+                            if widgets::radio(column, scheme, *ui_language == language::Choice::Auto, &auto_word)
+                                .clicked()
+                            {
+                                *ui_language = language::Choice::Auto;
                             }
                         });
-                        if (*english, *language_auto) != before {
-                            let choice = match (*language_auto, *english) {
-                                (true, _) => language::Choice::Auto,
-                                (false, true) => language::Choice::En,
-                                (false, false) => language::Choice::De,
-                            };
-                            language::set_language(choice);
-                            // Following the system, the texts are in its language.
-                            if *language_auto {
-                                *english = language::current() == language::Lang::En;
-                            }
+                        if *ui_language != before {
+                            language::set_language(*ui_language);
                             row.ctx().request_repaint();
                         }
                     }
@@ -4310,12 +4297,7 @@ impl SamplePage {
             versekit_core::motion::system_reduces(),
         ));
         self.size = font_size::font_points(&data, &paths.host);
-        self.general_english = match language::choice_of(&data) {
-            language::Choice::En => true,
-            language::Choice::De => false,
-            language::Choice::Auto => language::system_language(&paths.host) == language::Lang::En,
-        };
-        self.language_auto = language::choice_of(&data) == language::Choice::Auto;
+        self.ui_language = language::choice_of(&data);
         self.play_head = paths.setting_bool(versekit_core::overview::PLAYTIME_HEAD_SETTING, false);
         self.check_interval = paths.setting_int(versekit_core::overlay::keys::INTERVAL, 3, Some(1), Some(60));
         self.groups_closed = GROUP_SETTINGS.map(|(_, key)| paths.setting_bool(key, false));
@@ -4553,16 +4535,7 @@ impl SamplePage {
         }
         values.extend(font_size::settings_for(self.size));
         values.extend([
-            (
-                "sprache",
-                Value::str(if self.language_auto {
-                    "auto"
-                } else if self.general_english {
-                    "en"
-                } else {
-                    "de"
-                }),
-            ),
+            ("sprache", Value::str(self.ui_language.code())),
             ("signalton", Value::Bool(self.sounds[0])),
             (versekit_core::sound::REFINERY_SETTING, Value::Bool(self.sounds[1])),
             (versekit_core::sound::VOLUME_SETTING, Value::int(self.volume)),
@@ -4994,11 +4967,10 @@ impl SamplePage {
                             }
                             1 => {
                                 ui.horizontal_wrapped(|ui| {
-                                    if widgets::radio(ui, scheme, !self.wizard_english, "Deutsch").clicked() {
-                                        self.wizard_english = false;
-                                    }
-                                    if widgets::radio(ui, scheme, self.wizard_english, "English").clicked() {
-                                        self.wizard_english = true;
+                                    for (choice, name) in language::Choice::EXPLICIT {
+                                        if widgets::radio(ui, scheme, self.wizard_language == choice, name).clicked() {
+                                            self.wizard_language = choice;
+                                        }
                                     }
                                 });
                             }
@@ -5350,10 +5322,7 @@ impl SamplePage {
     /// The language to start in: the stored one on real data, German on the sample
     /// page (its sample texts are German). The program sets it once at start.
     pub fn start_language(&self) -> language::Choice {
-        match (self.real(), self.general_english) {
-            (true, true) => language::Choice::En,
-            _ => language::Choice::De,
-        }
+        if self.real() { self.ui_language } else { language::Choice::De }
     }
 
     /// The version the head button and the update bar name: on real data the one on offer in the remembered list
@@ -7316,7 +7285,7 @@ impl SamplePage {
                                 paths: self.store.as_ref().map(|store| &store.paths),
                                 time: page.input(|i| i.time),
                                 size: self.size,
-                                english: self.general_english,
+                                english: language::current() != language::Lang::De,
                                 update_bar: self.update_waits(),
                                 new_mark: !self.new_pages.is_empty(),
                                 test_build: self.test_build,
@@ -8796,7 +8765,16 @@ const GENERAL_START: &[Row] = &[
 /// The groups of the page General after "Start".
 const GENERAL_LANGUAGE: &[Row] = &[
     // The names of the languages are written in their own language.
-    ("sprache", "s_ei_sofort_h", &["English", "Deutsch"]),
+    (
+        "sprache",
+        "s_ei_sofort_h",
+        &[
+            language::Choice::EXPLICIT[0].1,
+            language::Choice::EXPLICIT[1].1,
+            language::Choice::EXPLICIT[2].1,
+            "e_sprache_auto",
+        ],
+    ),
     ("s_ei_uhr24", "s_ei_uhr24_h", &[]),
     ("s_zeit", "s_zeit_h_2", &[]),
 ];
@@ -9382,9 +9360,10 @@ fn not_yet(ui: &mut egui::Ui, scheme: &Scheme) {
 }
 
 /// A text as the menu filter compares it: lower case, `ß` as `ss` and the
-/// umlauts as `ae`, `oe`, `ue`, so `GRÖSSE` and `groesse` find `Größe`.
+/// umlauts as `ae`, `oe`, `ue`, so `GRÖSSE` and `groesse` find `Größe`. Russian
+/// `е` and `ё` also match each other.
 fn search_form(text: &str) -> String {
-    text.to_lowercase().replace('ß', "ss").replace('ä', "ae").replace('ö', "oe").replace('ü', "ue")
+    text.to_lowercase().replace('ß', "ss").replace('ä', "ae").replace('ö', "oe").replace('ü', "ue").replace('ё', "е")
 }
 
 /// Words besides the name by which the menu filter finds a page: the pages of
@@ -9838,8 +9817,12 @@ fn overview_tile_content(
     let (figure, steps) = counted.as_ref().map_or((None, None), |glance| (glance.figure.as_deref(), glance.steps));
     let weekdays = days();
     let points: Vec<(&str, f32)> = match real {
-        Some(overview) => overview.week.iter().map(|(day, hours)| (weekdays[*day].as_str(), *hours)).collect(),
-        None => HOURS.iter().enumerate().map(|(day, hours)| (weekdays[day].as_str(), *hours)).collect(),
+        Some(overview) => overview
+            .week
+            .iter()
+            .filter_map(|(day, hours)| weekdays.get(*day).map(|name| (name.as_str(), *hours)))
+            .collect(),
+        None => weekdays.iter().zip(HOURS).map(|(name, hours)| (name.as_str(), hours)).collect(),
     };
     tile.horizontal(|head| {
         if let Some(image) = icons::themed(icon, scheme, IconTint::Highlight, 18.0) {
@@ -11572,6 +11555,12 @@ mod tests {
         for typed in ["Größe", "GRÖSSE", "groesse", "grosse der"] {
             let found = nav_hits(typed, "hf_gruppe_einst", "hf_allgemein").contains(&size);
             assert_eq!(found, typed != "grosse der", "„{typed}“");
+        }
+        language::set_thread_language(language::Choice::Ru);
+        assert!(nav_hits("ЧЕРТЁЖЕЙ", "hf_gruppe_bp", "hf_liste").contains(&t("hf_liste")));
+        let language_hit = format!("{} › {}", t("hf_allgemein"), t("sprache"));
+        for typed in ["Русский", "Deutsch", "English"] {
+            assert!(nav_hits(typed, "hf_gruppe_einst", "hf_allgemein").contains(&language_hit), "{typed}");
         }
     }
 

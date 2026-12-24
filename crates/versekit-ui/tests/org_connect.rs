@@ -17,7 +17,7 @@
 
 //! The page "Connect org" without a window (egui_kittest without a renderer), against the template server of the
 //! open org standard on 127.0.0.1: type the address, connect, confirm the code, check, disconnect; a refused
-//! address; the preview in both languages.
+//! address; the preview in all languages.
 
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -82,7 +82,16 @@ fn type_address(harness: &mut Harness<'_, OrgConnectState>, address: &str) {
 
 #[test]
 fn a_member_connects_an_org_by_its_address_checks_and_disconnects_it() {
-    set_thread_language(Choice::De);
+    check_org_connection(Choice::De, "Verbunden mit Testorga als Pilot", "Orga-Bestand lesen, Aufträge lesen");
+    check_org_connection(
+        Choice::Ru,
+        "Подключено к Testorga под именем Pilot",
+        "Просматривать склад организации, Просматривать заказы",
+    );
+}
+
+fn check_org_connection(choice: Choice, connected: &str, rights: &str) {
+    set_thread_language(choice);
     theme::set_thread_current("krt");
     let (server, url) = start();
     let dir = versekit_core::testdir::Dir::new("orga-seite");
@@ -100,9 +109,9 @@ fn a_member_connects_an_org_by_its_address_checks_and_disconnects_it() {
     assert!(harness.query_by_label(&user_code).is_some(), "the code is shown");
     assert!(harness.query_by_label_contains(&format!("{url}/device")).is_some(), "the bare address is shown");
     assert!(server.approve(&user_code, "m1", Some(&["stock:read", "orders:read"])));
-    wait_for_text(&mut harness, "Verbunden mit Testorga als Pilot");
+    wait_for_text(&mut harness, connected);
     assert!(harness.query_by_label_contains("Testorga [TST]").is_some());
-    assert!(harness.query_by_label_contains("Orga-Bestand lesen, Aufträge lesen").is_some());
+    assert!(harness.query_by_label_contains(rights).is_some());
     let typed = harness.get_by_role(Role::TextInput).value().unwrap_or_default();
     assert!(typed.is_empty(), "the field is emptied after connecting: {typed:?}");
 
@@ -254,11 +263,13 @@ fn outside_the_connect_page_the_org_standard_shows_only_when_connected() {
 }
 
 #[test]
-fn the_preview_shows_a_made_up_org_in_both_languages() {
+fn the_preview_shows_a_made_up_org_in_all_languages() {
     theme::set_thread_current("krt");
-    for (choice, connected, rights) in
-        [(Choice::De, "Verbundene Orgas", "Orga-Bestand lesen"), (Choice::En, "Connected orgs", "Read the org's stock")]
-    {
+    for (choice, connected, rights) in [
+        (Choice::De, "Verbundene Orgas", "Orga-Bestand lesen"),
+        (Choice::En, "Connected orgs", "Read the org's stock"),
+        (Choice::Ru, "Подключённые организации", "Просматривать склад организации"),
+    ] {
         set_thread_language(choice);
         let mut harness = harness(OrgConnectState::sample());
         harness.step();
@@ -268,4 +279,19 @@ fn the_preview_shows_a_made_up_org_in_both_languages() {
         assert!(harness.query_by_label_contains(&t("s_os_beispiel")).is_some());
     }
     set_thread_language(Choice::Auto);
+}
+
+#[test]
+fn russian_letters_can_be_drawn_in_normal_and_bold_text() {
+    let ctx = egui::Context::default();
+    versekit_ui::install(&ctx);
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let letters = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+        ui.fonts_mut(|fonts| {
+            for font in [egui::FontId::proportional(14.0), versekit_ui::fonts::bold(14.0)] {
+                assert!(fonts.has_glyphs(&font, letters), "{font:?}");
+            }
+        });
+    });
+    output.textures_delta.clear();
 }

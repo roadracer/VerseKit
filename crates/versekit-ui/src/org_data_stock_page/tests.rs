@@ -54,12 +54,12 @@ fn lot(item: &str, quantity: f64, unit: Unit, quality: Option<u16>, location: &s
 }
 
 #[test]
-fn the_page_shows_the_stock_of_the_org_in_both_languages() {
-    for (choice, ware, scu) in [(Choice::De, "Laranite", "42,5 SCU"), (Choice::En, "Laranite", "42.5 SCU")] {
+fn the_page_shows_the_stock_of_the_org_in_all_languages() {
+    for (choice, scu) in [(Choice::De, "42,5 SCU"), (Choice::En, "42.5 SCU"), (Choice::Ru, "42,5 SCU")] {
         let mut harness = harness();
         set_thread_language(choice);
         harness.run_steps(2);
-        assert!(harness.query_all_by_label_contains(ware).next().is_some(), "{ware}");
+        assert!(harness.query_all_by_label_contains("Laranite").next().is_some());
         assert!(harness.query_all_by_label_contains(scu).next().is_some(), "{scu}");
         assert!(harness.query_all_by_label_contains(&t("s_ol_bestand")).next().is_some());
     }

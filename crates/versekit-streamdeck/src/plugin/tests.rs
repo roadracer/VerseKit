@@ -2852,7 +2852,9 @@ fn a_key_of_an_older_profile_gets_its_new_game_action_where_it_appears_and_one_o
 #[test]
 fn a_cruise_key_an_older_version_turned_into_the_limiter_is_cruise_again_and_all_power_reads_all_power() {
     // Cruise that became the limiter: the limiter action with the cruise lamp and the limiter name.
-    for (name, lang, now) in [("Begrenzer", Lang::De, "Tempomat"), ("Limiter", Lang::En, "Cruise")] {
+    for (name, lang, now) in
+        [("Begrenzer", Lang::De, "Tempomat"), ("Limiter", Lang::En, "Cruise"), ("Begrenzer", Lang::Ru, "Круиз")]
+    {
         let key = json!({"aktion": "v_ifcs_speed_limiter_toggle", "name": name, "zustand": "ifcs_tempomat"});
         let new = updated_settings(&key, lang).expect("updated");
         assert_eq!(
@@ -3076,7 +3078,7 @@ fn a_key_that_moved_in_the_shipped_profile_gets_the_key_that_stands_there_now_an
             "{context}"
         );
     }
-    let mut multi = appear_at("G", "MK2", missiles, 3, 0);
+    let mut multi = appear_at("G", "MK2", missiles.clone(), 3, 0);
     multi["payload"]["isInMultiAction"] = json!(true);
     assert!(events(&plugin.on_event(&multi, &mut verse), "setSettings").is_empty(), "multi action");
     // English names, and the other side of the swap.
@@ -3085,6 +3087,16 @@ fn a_key_that_moved_in_the_shipped_profile_gets_the_key_that_stands_there_now_an
     assert_eq!(
         (swapped["aktion"].as_str(), swapped["name"].as_str()),
         (Some("v_weapon_increase_max_missiles"), Some("Missiles +"))
+    );
+    let swapped = place_updated_settings(&lock, 0, &json!({"column": 4, "row": 0}), Lang::Ru).expect("swapped");
+    assert_eq!(
+        (swapped["aktion"].as_str(), swapped["name"].as_str()),
+        (Some("v_weapon_increase_max_missiles"), Some("Ракеты +"))
+    );
+    let swapped = place_updated_settings(&missiles, 0, &json!({"column": 3, "row": 0}), Lang::Ru).expect("swapped");
+    assert_eq!(
+        (swapped["aktion"].as_str(), swapped["name"].as_str()),
+        (Some("v_target_lock_selected"), Some("Захват цели"))
     );
 }
 
@@ -3128,9 +3140,13 @@ fn every_place_update_brings_the_key_of_the_shipped_profile_and_no_shipped_key_i
 
 #[test]
 fn the_helmet_key_of_an_older_profile_goes_to_the_helmet_action_the_game_takes_and_names_are_put_right() {
-    // German and English profile: the game takes `toggleEquipHelmet` over its telemetry.
-    for (name, lang, now) in [("Helm", Lang::De, "Helm"), ("Helmet", Lang::En, "Helmet"), ("Helmet", Lang::De, "Helm")]
-    {
+    // The game takes `toggleEquipHelmet` over its telemetry.
+    for (name, lang, now) in [
+        ("Helm", Lang::De, "Helm"),
+        ("Helmet", Lang::En, "Helmet"),
+        ("Helmet", Lang::De, "Helm"),
+        ("Helm", Lang::Ru, "Шлем"),
+    ] {
         let old = json!({"aktion": "toggleAttachHelmet", "name": name, "symbol": "hard-hat", "farbe": "charakter"});
         let new = updated_settings(&old, lang).expect("updated");
         assert_eq!(
@@ -3144,8 +3160,10 @@ fn the_helmet_key_of_an_older_profile_goes_to_the_helmet_action_the_game_takes_a
     for (old, name, lang, now) in [
         ("v_toggle_mining_mode", "Bergbau", Lang::De, "Bergbau"),
         ("v_toggle_mining_mode", "Mining", Lang::En, "Mining"),
+        ("v_toggle_mining_mode", "Mining", Lang::Ru, "Добыча"),
         ("v_toggle_salvage_mode", "Bergung", Lang::De, "Bergung"),
         ("v_toggle_salvage_mode", "Salvage", Lang::En, "Salvage"),
+        ("v_toggle_salvage_mode", "Salvage", Lang::Ru, "Утилизация"),
     ] {
         let new = updated_settings(&json!({"aktion": old, "name": name, "symbol": "pickaxe"}), lang).expect("updated");
         assert_eq!(
@@ -3154,11 +3172,15 @@ fn the_helmet_key_of_an_older_profile_goes_to_the_helmet_action_the_game_takes_a
             "{old} {name}"
         );
     }
-    let greet = updated_settings(&json!({"aktion": "emote_greet", "name": "Grüssen"}), Lang::De).expect("greet");
-    assert_eq!((greet["aktion"].as_str(), greet["name"].as_str()), (Some("emote_greet"), Some("Grüßen")));
+    let greet = json!({"aktion": "emote_greet", "name": "Grüssen"});
+    for (lang, name) in [(Lang::De, "Grüßen"), (Lang::Ru, "Приветствие")] {
+        let updated = updated_settings(&greet, lang).expect("greet");
+        assert_eq!((updated["aktion"].as_str(), updated["name"].as_str()), (Some("emote_greet"), Some(name)));
+    }
     for burst in ["Salve +", "Burst +"] {
         let old = json!({"aktion": "v_weapon_countermeasure_decoy_burst_increase", "name": burst});
         assert_eq!(updated_settings(&old, Lang::De).expect("burst")["name"], "Flares +", "{burst}");
+        assert_eq!(updated_settings(&old, Lang::Ru).expect("burst")["name"], "Ловушки +", "{burst}");
     }
     // A key the player named himself, and a key brought up to date, stay.
     assert!(updated_settings(&json!({"aktion": "toggleAttachHelmet", "name": "Kopf"}), Lang::De).is_none());

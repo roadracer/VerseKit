@@ -186,7 +186,7 @@ impl Names {
     fn of(&self, lang: Lang) -> &HashMap<String, String> {
         match lang {
             Lang::De => &self.de,
-            Lang::En => &self.en,
+            Lang::En | Lang::Ru => &self.en,
         }
     }
 

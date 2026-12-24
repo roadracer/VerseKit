@@ -53,10 +53,6 @@ pub struct Table {
     pub keys_shown: bool,
 }
 
-fn lang_word(lang: Lang) -> &'static str {
-    if lang == Lang::En { "en" } else { "de" }
-}
-
 impl Table {
     /// The table of the answer of VerseKit (`/v1/belegung`): every action with an input on the keyboard or mouse.
     pub fn from_bindings(value: &Value, lang: Lang) -> Table {
@@ -119,7 +115,7 @@ impl Table {
             .collect();
         serde_json::to_string_pretty(&json!({
             "fassung": 1,
-            "sprache": lang_word(self.lang),
+            "sprache": self.lang.code(),
             "von_versekit": self.from_verse,
             "tasten_anzeigen": self.keys_shown,
             "aktionen": entries
@@ -132,7 +128,7 @@ impl Table {
         if value["fassung"].as_u64() != Some(1) {
             return None;
         }
-        let lang = if value["sprache"] == "en" { Lang::En } else { Lang::De };
+        let lang = value["sprache"].as_str().and_then(Lang::from_code).unwrap_or(Lang::De);
         let entries = value["aktionen"]
             .as_object()?
             .iter()

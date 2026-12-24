@@ -317,31 +317,42 @@ fn own_name(name: &str) -> bool {
         || versekit_core::telemetry::catalog::CATALOG.iter().any(|entry| entry.key == name)
 }
 
+/// Short names in German, English and Russian, in that order.
+type KeyNames = [&'static str; 3];
+
+fn key_name([de, en, ru]: KeyNames, lang: Lang) -> &'static str {
+    match lang {
+        Lang::De => de,
+        Lang::En => en,
+        Lang::Ru => ru,
+    }
+}
+
 /// Keys of older shipped profiles the plugin brings up to date where they appear (the Stream Deck program never
 /// updates an installed profile): the game action and the short name it had, the game action and the short names
-/// (German, English) it has now. The helmet goes to the action the plugin of the game maker triggers
-/// (`toggleEquipHelmet`, which the game takes over its telemetry); the countermeasure keys are both called Flares.
+/// it has now. The helmet goes to the action the plugin of the game maker triggers
+/// (`toggleEquipHelmet`, which the game takes over its telemetry).
 /// Mining and salvage press M (`v_cycle_industrial_mode`, as the iConCity profile does): the game drops a keyboard
 /// line of the toggles (`keyboard=""` in its factory setting).
-pub const KEY_UPDATES: [(&str, &str, &str, [&str; 2]); 9] = [
-    ("v_toggle_mining_mode", "Bergbau", "v_cycle_industrial_mode", ["Bergbau", "Mining"]),
-    ("v_toggle_mining_mode", "Mining", "v_cycle_industrial_mode", ["Bergbau", "Mining"]),
-    ("v_toggle_salvage_mode", "Bergung", "v_cycle_industrial_mode", ["Bergung", "Salvage"]),
-    ("v_toggle_salvage_mode", "Salvage", "v_cycle_industrial_mode", ["Bergung", "Salvage"]),
-    ("toggleAttachHelmet", "Helm", "toggleEquipHelmet", ["Helm", "Helmet"]),
-    ("toggleAttachHelmet", "Helmet", "toggleEquipHelmet", ["Helm", "Helmet"]),
-    ("emote_greet", "Grüssen", "emote_greet", ["Grüßen", "Greet"]),
+pub const KEY_UPDATES: [(&str, &str, &str, KeyNames); 9] = [
+    ("v_toggle_mining_mode", "Bergbau", "v_cycle_industrial_mode", ["Bergbau", "Mining", "Добыча"]),
+    ("v_toggle_mining_mode", "Mining", "v_cycle_industrial_mode", ["Bergbau", "Mining", "Добыча"]),
+    ("v_toggle_salvage_mode", "Bergung", "v_cycle_industrial_mode", ["Bergung", "Salvage", "Утилизация"]),
+    ("v_toggle_salvage_mode", "Salvage", "v_cycle_industrial_mode", ["Bergung", "Salvage", "Утилизация"]),
+    ("toggleAttachHelmet", "Helm", "toggleEquipHelmet", ["Helm", "Helmet", "Шлем"]),
+    ("toggleAttachHelmet", "Helmet", "toggleEquipHelmet", ["Helm", "Helmet", "Шлем"]),
+    ("emote_greet", "Grüssen", "emote_greet", ["Grüßen", "Greet", "Приветствие"]),
     (
         "v_weapon_countermeasure_decoy_burst_increase",
         "Salve +",
         "v_weapon_countermeasure_decoy_burst_increase",
-        ["Flares +", "Flares +"],
+        ["Flares +", "Flares +", "Ловушки +"],
     ),
     (
         "v_weapon_countermeasure_decoy_burst_increase",
         "Burst +",
         "v_weapon_countermeasure_decoy_burst_increase",
-        ["Flares +", "Flares +"],
+        ["Flares +", "Flares +", "Ловушки +"],
     ),
 ];
 
@@ -356,7 +367,7 @@ pub fn updated_settings(settings: &Value, lang: Lang) -> Option<Value> {
     })?;
     let mut updated = settings.clone();
     updated["aktion"] = json!(action);
-    updated["name"] = json!(if lang == Lang::En { names[1] } else { names[0] });
+    updated["name"] = json!(key_name(*names, lang));
     Some(updated)
 }
 
@@ -371,7 +382,7 @@ fn updated_state(settings: &Value, lang: Lang) -> Option<Value> {
             if matches!(settings["name"].as_str(), Some("Begrenzer" | "Limiter")) =>
         {
             updated["aktion"] = json!("v_ifcs_throttle_swap_mode");
-            updated["name"] = json!(if lang == Lang::En { "Cruise" } else { "Tempomat" });
+            updated["name"] = json!(key_name(["Tempomat", "Cruise", "Круиз"], lang));
         }
         ("v_power_toggle", "strom_kraftwerke") => updated["zustand"] = json!("strom_alle"),
         _ => return None,
@@ -389,17 +400,21 @@ pub struct PlaceUpdate {
     pub action: &'static str,
     pub colour: &'static str,
     pub symbol: &'static str,
-    pub names: [&'static str; 2],
+    pub names: KeyNames,
 }
 
-/// A key as a profile ships it: game action, colour, symbol, short names (German, English).
-type ShippedKey = (&'static str, &'static str, &'static str, [&'static str; 2]);
+/// A key as a profile ships it: game action, colour, symbol and short names.
+type ShippedKey = (&'static str, &'static str, &'static str, KeyNames);
 
-const LOCK_TARGET: ShippedKey = ("v_target_lock_selected", "orange", "lock", ["Ziel sperren", "Lock Target"]);
-const MISSILES_UP: ShippedKey = ("v_weapon_increase_max_missiles", "rot", "package-plus", ["Raketen +", "Missiles +"]);
+const LOCK_TARGET: ShippedKey =
+    ("v_target_lock_selected", "orange", "lock", ["Ziel sperren", "Lock Target", "Захват цели"]);
+const MISSILES_UP: ShippedKey =
+    ("v_weapon_increase_max_missiles", "rot", "package-plus", ["Raketen +", "Missiles +", "Ракеты +"]);
 
 const fn place(kind: u64, place: (u64, u64), old: ShippedKey, new: ShippedKey) -> PlaceUpdate {
-    PlaceUpdate { kind, place, old: (old.0, old.2, old.3), action: new.0, colour: new.1, symbol: new.2, names: new.3 }
+    let (old_action, _, old_symbol, [old_de, old_en, _]) = old;
+    let (action, colour, symbol, names) = new;
+    PlaceUpdate { kind, place, old: (old_action, old_symbol, [old_de, old_en]), action, colour, symbol, names }
 }
 
 /// Keys of older shipped profiles that moved (the Stream Deck program never updates an installed profile; a key can
@@ -429,7 +444,7 @@ pub fn place_updated_settings(settings: &Value, kind: u64, coordinates: &Value, 
     updated["aktion"] = json!(rule.action);
     updated["farbe"] = json!(rule.colour);
     updated["symbol"] = json!(rule.symbol);
-    updated["name"] = json!(if lang == Lang::En { rule.names[1] } else { rule.names[0] });
+    updated["name"] = json!(key_name(rule.names, lang));
     Some(updated)
 }
 

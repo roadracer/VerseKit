@@ -23,10 +23,10 @@
 
 use crate::language::{self, Lang};
 
-/// `,` for German, `.` for English.
+/// `,` for German and Russian, `.` for English.
 pub fn decimal_mark(lang: Lang) -> char {
     match lang {
-        Lang::De => ',',
+        Lang::De | Lang::Ru => ',',
         Lang::En => '.',
     }
 }
@@ -35,7 +35,7 @@ pub fn decimal_mark(lang: Lang) -> char {
 pub fn fixed(lang: Lang, value: f64, places: usize) -> String {
     let text = language::py_fixed(value, places, false);
     match lang {
-        Lang::De => text.replace('.', ","),
+        Lang::De | Lang::Ru => text.replace('.', ","),
         Lang::En => text,
     }
 }
@@ -46,6 +46,7 @@ pub fn count(lang: Lang, value: i64) -> String {
     let separator = match lang {
         Lang::De => '.',
         Lang::En => ',',
+        Lang::Ru => '\u{a0}',
     };
     let digits = value.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
@@ -314,7 +315,7 @@ pub fn report_date(lang: Lang, timestamp: f64) -> String {
 /// Date with time of day for the overview cards (`overview.py`, last backup).
 pub fn date_time(lang: Lang, timestamp: f64) -> String {
     let format = match lang {
-        Lang::De => "%d.%m.%Y %H:%M",
+        Lang::De | Lang::Ru => "%d.%m.%Y %H:%M",
         Lang::En => "%Y-%m-%d %H:%M",
     };
     floor_seconds(timestamp).and_then(local_time).map(|time| strftime_shown(format, &time)).unwrap_or_default()
@@ -326,8 +327,8 @@ pub fn date_time(lang: Lang, timestamp: f64) -> String {
 pub fn stamp_shown(lang: Lang, stamp: &str) -> String {
     let Some((time, with_clock)) = parse_stamp(stamp.trim()) else { return stamp.to_string() };
     let format = match (lang, with_clock) {
-        (Lang::De, true) => "%d.%m.%Y %H:%M",
-        (Lang::De, false) => "%d.%m.%Y",
+        (Lang::De | Lang::Ru, true) => "%d.%m.%Y %H:%M",
+        (Lang::De | Lang::Ru, false) => "%d.%m.%Y",
         (Lang::En, true) => "%Y-%m-%d %H:%M",
         (Lang::En, false) => "%Y-%m-%d",
     };

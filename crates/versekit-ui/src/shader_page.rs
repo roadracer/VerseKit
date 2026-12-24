@@ -302,7 +302,7 @@ fn blocked(paths: &Paths) -> Option<String> {
 
 /// The decimal sign of the language now.
 fn decimal() -> char {
-    if versekit_core::language::current() == versekit_core::language::Lang::De { ',' } else { '.' }
+    versekit_core::formats::decimal_mark(versekit_core::language::current())
 }
 
 fn size_text(bytes: u64) -> String {

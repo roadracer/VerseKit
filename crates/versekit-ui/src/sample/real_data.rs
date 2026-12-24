@@ -1137,7 +1137,7 @@ fn real_data_start_in_the_stored_language_and_drawing_leaves_it_alone() {
     assert_eq!(language::current(), language::Lang::De, "drawing switched the language");
     // Counter-check: the sample page starts German whatever is chosen.
     let mut sample = SamplePage { preview: true, ..SamplePage::new() };
-    sample.general_english = true;
+    sample.ui_language = language::Choice::Ru;
     assert!(matches!(sample.start_language(), language::Choice::De), "the sample page starts German");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -212,7 +212,7 @@ fn load_names(paths: &Paths, lang: Lang, key: String) -> Names {
     let (labels, groups) = if controls::ini_texts(&folder, lang).is_empty() {
         let own = match lang {
             Lang::De => versekit_gamedata::Language::German,
-            Lang::En => versekit_gamedata::Language::English,
+            Lang::En | Lang::Ru => versekit_gamedata::Language::English,
         };
         let texts = paths
             .archive_file()

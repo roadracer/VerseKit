@@ -907,7 +907,7 @@ pub fn target_title_key(target: Target) -> &'static str {
 
 /// `3×` for a piece count, `3,5 SCU` for goods.
 pub fn amount_in(lang: Lang, item: &ScannedItem) -> String {
-    let decimal = if lang == Lang::De { ',' } else { '.' };
+    let decimal = crate::formats::decimal_mark(lang);
     let pieces = item.measure == Measure::Pieces;
     if pieces {
         return format!("{}\u{d7}", stock::amount_text(item.quantity, true, decimal));

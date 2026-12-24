@@ -635,6 +635,20 @@ fn page_keys() -> Vec<&'static str> {
     SamplePage::page_keys()
 }
 
+#[test]
+fn every_preview_page_opens_in_russian() {
+    set_thread_language(Choice::Ru);
+    theme::set_thread_current("original");
+    let window = smallest_window();
+    for key in page_keys() {
+        let mut page = harness(key);
+        settle(&mut page, 1, window);
+        assert!(!frame_of(&mut page, window).lines.is_empty(), "{key}: drew no text");
+    }
+    set_thread_language(Choice::Auto);
+    drawn_cards::record(false);
+}
+
 /// Pages that no click is made on, whatever the click would hit: they start programs, open folders and
 /// ask for files, and the check must never reach out of its own process.
 const NO_CLICKS: [&str; 2] = ["hf_spieldaten", "hf_diagnose"];

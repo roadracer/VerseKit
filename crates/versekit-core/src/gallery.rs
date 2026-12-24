@@ -279,7 +279,7 @@ pub fn rest(version: &str, lang: Lang, entries: &[Entry]) -> Vec<(Kind, String)>
         entries.iter().filter(|e| series(&e.version) == series(version) && parts(&e.version) <= own).collect();
     chosen.sort_by_key(|e| parts(&e.version));
     let skip: Vec<&str> =
-        highlights(version).iter().map(|h| if lang == Lang::En { h.changelog.1 } else { h.changelog.0 }).collect();
+        highlights(version).iter().map(|h| if lang == Lang::De { h.changelog.0 } else { h.changelog.1 }).collect();
     let mut out: Vec<(Kind, String)> = Vec::new();
     for entry in chosen {
         for (kind, line) in changelog::points_by_kind(&entry.text) {
@@ -343,7 +343,7 @@ mod tests {
             let points: Vec<(Kind, String)> =
                 changelog::points_by_kind(&own.text).into_iter().map(|(kind, line)| (kind, title(&line))).collect();
             for point in highlights("5.0.0") {
-                let start = if lang == Lang::En { point.changelog.1 } else { point.changelog.0 };
+                let start = if lang == Lang::De { point.changelog.0 } else { point.changelog.1 };
                 assert!(
                     points.iter().any(|(kind, title)| *kind == point.kind && title.starts_with(start)),
                     "{lang:?}: {start} not among {points:?}"
@@ -450,7 +450,7 @@ mod tests {
                 let rest = rest_built_in(version, lang);
                 assert!(!rest.is_empty(), "{version} {lang:?}");
                 for point in points {
-                    let start = if lang == Lang::En { point.changelog.1 } else { point.changelog.0 };
+                    let start = if lang == Lang::De { point.changelog.0 } else { point.changelog.1 };
                     assert!(!rest.iter().any(|(_, t)| t.starts_with(start)), "{version} {lang:?}: {start}");
                 }
             }

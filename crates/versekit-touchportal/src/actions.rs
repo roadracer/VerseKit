@@ -131,7 +131,7 @@ pub struct GameAction {
 
 fn name_of(action: &str, lang: Lang) -> Option<String> {
     if let Some((_, german, english)) = OWN_NAMES.iter().find(|(id, _, _)| *id == action) {
-        return Some((if lang == Lang::En { english } else { german }).to_string());
+        return Some((if lang == Lang::De { german } else { english }).to_string());
     }
     short_name(action, lang).map(|short| written(short, lang))
 }

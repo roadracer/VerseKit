@@ -659,6 +659,7 @@ impl World {
             let (requesting, comment) = match crate::language::current() {
                 crate::language::Lang::En => ("Cargo Command", "Please by Friday"),
                 crate::language::Lang::De => ("Frachtkommando", "Bitte bis Freitag"),
+                crate::language::Lang::Ru => ("Грузовой отряд", "Пожалуйста, к пятнице"),
             };
             let order = object(vec![
                 ("id", Value::str("o-12")),
