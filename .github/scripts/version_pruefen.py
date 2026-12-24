@@ -26,6 +26,15 @@ def main():
         print(version_im_code())
         return 0 if version_im_code() else 1
     tag = sys.argv[1] if len(sys.argv) > 1 else ''
+    if tag.startswith('hobokit-'):
+        identity = 'crates/versekit-core/hobokit_identity.rs'
+        with open(identity, encoding='utf-8') as f:
+            revision = re.search(r'^pub const HOBOKIT_REVISION: u32 = ([1-9][0-9]*);$', f.read(), re.M)
+        code = version_im_code()
+        if revision and code and tag == f'hobokit-{code}-r{revision.group(1)}':
+            return 0
+        print('::error::HoboKit tag does not match the workspace version and HOBOKIT_REVISION.')
+        return 1
     # A beta release is tagged `beta-v5.7.0-beta.1` and belongs to the version `5.7.0-beta.1`.
     tag = (tag[len('beta-'):] if tag.startswith('beta-v') else tag).lstrip('v')
     code = version_im_code()

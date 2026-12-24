@@ -86,7 +86,8 @@ def selbsttest(text):
         'AppImage nicht in der Herkunft': ('            dateien/linux/VerseKit-x86_64.AppImage\n            SHA256SUMS.txt\n\n      # A fault of GitHub',
                                            '            SHA256SUMS.txt\n\n      # A fault of GitHub'),
         'Herkunft mit continue-on-error': ('        id: herkunft\n', '        id: herkunft\n        continue-on-error: true\n'),
-        'Herkunft fehlt': ('        uses: actions/attest-build-provenance@', '        uses: actions/fremd@'),
+        'Herkunft fehlt': ('        id: herkunft\n        uses: actions/attest-build-provenance@',
+                           '        id: herkunft\n        uses: actions/fremd@'),
         'alte Warnung statt Abbruch': (
             '      # A fault of GitHub during the upload',
             '      - name: Build provenance failed\n'

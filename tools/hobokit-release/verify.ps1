@@ -1,0 +1,61 @@
+param(
+    [Parameter(Mandatory)][string]$Tag,
+    [Parameter(Mandatory)][string]$Directory,
+    [switch]$Unsigned
+)
+
+$ErrorActionPreference = 'Stop'
+if ($Tag -cnotmatch '^hobokit-(\d+\.\d+\.\d+)-r([1-9]\d*)$') { throw 'Invalid HoboKit tag' }
+$version = $Matches[1]
+$revision = [int]$Matches[2]
+$stem = "HoboKit-$version-r$revision"
+$files = @("$stem-windows-x64.zip", "$stem-Setup.exe", "$stem-linux-x86_64.AppImage")
+$directoryPath = (Resolve-Path -LiteralPath $Directory).Path
+if ($Tag -ceq 'hobokit-5.13.3-r2') {
+    $files += 'VerseKit-x86_64.AppImage'
+    $legacy = Get-FileHash -LiteralPath (Join-Path $directoryPath $files[-1])
+    if ($legacy.Hash -cne '0696AAE8A70359CF86C579F244D77E11F4CEE7F0679AE14445A511C64CCCD6E6') {
+        throw 'Wrong AUR AppImage'
+    }
+}
+$digests = foreach ($name in $files) {
+    $digest = Get-FileHash -LiteralPath (Join-Path $directoryPath $name) -Algorithm SHA256
+    "$($digest.Hash.ToLowerInvariant())  $name"
+}
+$sums = (Get-Content -LiteralPath (Join-Path $directoryPath 'SHA256SUMS.txt')) -creplace '^([a-f0-9]{64}) \*', '$1  '
+if (($sums -join "`n") -cne ($digests -join "`n")) { throw 'Release checksum list differs' }
+if ($Unsigned) { $digests; return }
+
+$publicFile = Join-Path $directoryPath 'hobokit-release-p256.pub'
+$public = [IO.File]::ReadAllBytes($publicFile)
+$expectedKey = 'C002B071EA24CE72F665CEEFF4C8EF18315AEB880A4B3C663D1252492475E258'
+if ($public.Length -ne 65 -or $public[0] -ne 4 -or (Get-FileHash -LiteralPath $publicFile).Hash -cne $expectedKey) {
+    throw 'Unexpected release public key'
+}
+$manifestBytes = [IO.File]::ReadAllBytes((Join-Path $directoryPath 'hobokit-update.json'))
+$signature = [IO.File]::ReadAllBytes((Join-Path $directoryPath 'hobokit-update.json.sig'))
+if ($manifestBytes.Length -gt 2048 -or $signature.Length -ne 64) { throw 'Invalid update metadata size' }
+$point = [Security.Cryptography.ECPoint]::new()
+$point.X = [byte[]]$public[1..32]
+$point.Y = [byte[]]$public[33..64]
+$parameters = [Security.Cryptography.ECParameters]::new()
+$parameters.Curve = [Security.Cryptography.ECCurve+NamedCurves]::nistP256
+$parameters.Q = $point
+$verifier = [Security.Cryptography.ECDsa]::Create($parameters)
+try {
+    if (!$verifier.VerifyData($manifestBytes, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)) {
+        throw 'Manifest signature did not verify with the public key'
+    }
+} finally {
+    $verifier.Dispose()
+}
+$manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
+$archive = Get-Item -LiteralPath (Join-Path $directoryPath $files[0])
+$archiveDigest = $digests[0].Split(' ')[0]
+if ($manifest.tag -cne $Tag -or $manifest.asset -cne $archive.Name -or $manifest.size -ne $archive.Length -or
+    $manifest.sha256 -cne $archiveDigest -or $manifest.version -cne $version -or $manifest.revision -ne $revision) {
+    throw 'Signed update metadata does not match the Windows ZIP and tag'
+}
+$digests
+'ECDSA P-256 SHA-256 manifest signature verified'

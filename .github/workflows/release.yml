@@ -15,13 +15,19 @@
 #
 # Rules of this file: actions pinned to a commit, the build jobs only read the repository, no ${{ }} inside
 # `run:` (values come through `env:`). p4kx is public and fetched over HTTPS, so no secret is needed.
+# HoboKit tags use the same build jobs and a draft. The update manifest is signed on the maintainer's Windows host.
 
 name: Release bauen
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'hobokit-*']
   workflow_dispatch:
+    inputs:
+      hobokit_candidate:
+        description: 'Build a HoboKit candidate from the selected ref without creating a draft, e.g. hobokit-5.13.3-r2'
+        type: string
+        required: false
   workflow_call:
     inputs:
       tag:
@@ -30,7 +36,7 @@ on:
         type: string
 
 env:
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ inputs.hobokit_candidate || inputs.tag || github.ref_name }}
   RUST_VERSION: '1.100.0'
   CARGO_TERM_COLOR: never
 
@@ -46,16 +52,17 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
       - name: Version against the tag
-        if: inputs.tag != '' || github.ref_type == 'tag'
+        if: inputs.hobokit_candidate != '' || inputs.tag != '' || github.ref_type == 'tag'
         run: python .github/scripts/version_pruefen.py "$env:TAG"
 
       - name: Rust
         run: |
-          rustup toolchain install "$env:RUST_VERSION" --profile minimal --component clippy
+          rustup toolchain install "$env:RUST_VERSION" --profile minimal --component clippy --component rustfmt
           rustup default "$env:RUST_VERSION"
           rustc --version
 
       - name: Checks
+        if: "!startsWith(env.TAG, 'hobokit-')"
         run: |
           # Every failing command ends the step, not only the last one.
           $ErrorActionPreference = 'Stop'
@@ -66,6 +73,30 @@ jobs:
           cargo test --locked -p versekit-core --lib -- updater update_run update_helper update_swap auto_update autostart backup provenance
           cargo test --locked -p versekit-streamdeck
           cargo test --locked -p versekit-touchportal
+
+      - name: HoboKit Windows release checks
+        if: startsWith(env.TAG, 'hobokit-')
+        env:
+          VERSEKIT_NO_NET: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:VERSEKIT_TESTUMGEBUNG = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/hobokit-checks").FullName
+          cargo fmt --all -- --check
+          python -B tools/privacy_scan.py
+          python -B tools/sprachen_pruefen.py
+          python -B tools/beta_workflow_pruefen.py
+          python -B tools/beta_workflow_pruefen.py --selbsttest
+          python -B tools/beta_masken_tests.py
+          python -B tools/release_workflow_pruefen.py
+          python -B tools/release_workflow_pruefen.py --selbsttest
+          python -B -m unittest discover -s tools/hobokit-issue-relay
+          cargo clippy --release --workspace --locked -- -D warnings
+          cargo test --locked --no-fail-fast -p versekit-core -p versekit-app -p versekit-orgserver -p versekit-streamdeck -p versekit-touchportal
+          cargo test --locked -p versekit-gamedata --test no_key
+          cargo test --locked --workspace --test standards
+          cargo test --locked -p versekit-ui -p versekit-overlay --lib -- --skip a_game_not_found_shows_where_it_was_looked_for --skip real_data_show_the_game_folder_that_is_there_and_say_when_it_is_not
+          cargo test --locked -p versekit-ui --test org_connect --test layout_guard
 
       - name: Build the program
         run: cargo build --release --locked -p versekit-app
@@ -99,19 +130,22 @@ jobs:
           $text = [System.Text.Encoding]::ASCII.GetString($bytes)
           if ($text -match '(?i)vcruntime140') { throw "$exe imports the Visual C++ runtime" }
           $info = (Get-Item $exe).VersionInfo
-          if ($info.ProductName -ne 'VerseKit') { throw "ProductName is '$($info.ProductName)'" }
+          $name = if ($env:TAG.StartsWith('hobokit-')) { 'HoboKit' } else { 'VerseKit' }
+          if ($info.ProductName -ne $name) { throw "ProductName is '$($info.ProductName)'" }
           Write-Host "versekit.exe $($info.ProductVersion), $((Get-Item $exe).Length) bytes"
 
       # Later, once a code signing certificate is there: sign target\release\versekit.exe here, before it goes
       # into the setup.
 
       - name: Hangar-Exporter (checked against its fixed checksum and its Mozilla signature)
+        if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: |
           pwsh packaging/hangar-exporter.ps1 -SelfTest
           pwsh packaging/hangar-exporter.ps1
 
       - name: Build the installer
+        if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -131,15 +165,37 @@ jobs:
 
       # The Touch Portal plugin is also a file of the release of its own.
       - name: The Touch Portal plugin beside the setup
+        if: "!startsWith(env.TAG, 'hobokit-')"
         shell: pwsh
         run: Copy-Item target\touchportal\VerseKit.tpp dist\VerseKit.tpp
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: "!startsWith(env.TAG, 'hobokit-')"
         with:
           name: windows
           path: |
             dist/VerseKit-Setup.exe
             dist/VerseKit.tpp
+          if-no-files-found: error
+
+      - name: Package and test the Russian HoboKit installer
+        if: startsWith(env.TAG, 'hobokit-')
+        run: ./.github/scripts/hobokit_windows.ps1 -Tag $env:TAG
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: always() && startsWith(env.TAG, 'hobokit-')
+        with:
+          name: hobokit-setup-logs
+          path: dist/hobokit-setup-logs/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: startsWith(env.TAG, 'hobokit-')
+        with:
+          name: hobokit-windows
+          path: |
+            dist/HoboKit-*-windows-x64.zip
+            dist/HoboKit-*-Setup.exe
           if-no-files-found: error
 
   # -------------------------------------------------------------------- Linux
@@ -159,7 +215,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
       - name: Version against the tag
-        if: inputs.tag != '' || github.ref_type == 'tag'
+        if: inputs.hobokit_candidate != '' || inputs.tag != '' || github.ref_type == 'tag'
         run: |
           apt-get install -y -qq --no-install-recommends python3
           python3 .github/scripts/version_pruefen.py "$TAG"
@@ -189,7 +245,11 @@ jobs:
           kill "$started"
 
       - name: Pack the AppImage
-        run: bash packaging/appimage.sh --pack
+        run: |
+          case "$TAG" in
+            hobokit-*) bash packaging/appimage.sh --pack-hobokit ;;
+            *)         bash packaging/appimage.sh --pack ;;
+          esac
 
       # The packed AppImage has to start where the keyboard libraries of the system are missing (the check of the
       # AppImage catalog runs so): they are removed here, after the build, and the AppImage brings its own.
@@ -212,15 +272,27 @@ jobs:
           kill "$started"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: "!startsWith(env.TAG, 'hobokit-')"
         with:
           name: linux
           path: dist/VerseKit-x86_64.AppImage
           if-no-files-found: error
 
+      - name: Name the tested HoboKit AppImage
+        if: startsWith(env.TAG, 'hobokit-')
+        run: mv -- dist/VerseKit-x86_64.AppImage "dist/HoboKit-${TAG#hobokit-}-linux-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: startsWith(env.TAG, 'hobokit-')
+        with:
+          name: hobokit-linux
+          path: dist/HoboKit-*-linux-x86_64.AppImage
+          if-no-files-found: error
+
   # ------------------------------------------------------------------ Release
   release:
     needs: [windows, linux]
-    if: inputs.tag != '' || github.ref_type == 'tag'
+    if: "!inputs.hobokit_candidate && !startsWith(inputs.tag || github.ref_name, 'hobokit-') && (inputs.tag != '' || github.ref_type == 'tag')"
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -344,3 +416,34 @@ jobs:
           python3 .github/scripts/virustotal.py "${TAG}"
           dateien/windows/VerseKit-Setup.exe
           dateien/linux/VerseKit-x86_64.AppImage
+
+  hobokit-draft:
+    needs: [windows, linux]
+    if: "!inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' && github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-')"
+    runs-on: ubuntu-latest
+    concurrency: hobokit-draft-${{ github.ref }}
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with: { name: hobokit-windows, path: candidate }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with: { name: hobokit-linux, path: candidate }
+      - name: Attest the Windows and Linux builds
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: |
+            candidate/HoboKit-*-windows-x64.zip
+            candidate/HoboKit-*-Setup.exe
+            candidate/HoboKit-*-linux-x86_64.AppImage
+      - name: Create or verify the HoboKit draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash .github/scripts/hobokit_draft.sh

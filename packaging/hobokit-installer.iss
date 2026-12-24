@@ -88,19 +88,19 @@ const
 
 function CreateFileForProbe(Name: String; Access, Share: Cardinal; Security: UINT_PTR;
   Creation, Flags: Cardinal; Template: UINT_PTR): INT_PTR;
-  external 'CreateFileW@kernel32.dll stdcall';
+  external 'CreateFileW@kernel32.dll stdcall'; // privacy-ok: Pascal Script DLL import
 function CloseProbeHandle(Handle: INT_PTR): BOOL;
-  external 'CloseHandle@kernel32.dll stdcall';
+  external 'CloseHandle@kernel32.dll stdcall'; // privacy-ok: Pascal Script DLL import
 
 #ifdef SmokeRoot
 // The isolated compiler invocation alone includes this code. Redirect even Inno's
 // uninstall registration into a file-backed, process-local registry hive.
 function LoadSmokeHive(Name: String; var Key: UINT_PTR; Access, Options, Reserved: Cardinal): LongInt;
-  external 'RegLoadAppKeyW@advapi32.dll stdcall';
+  external 'RegLoadAppKeyW@advapi32.dll stdcall'; // privacy-ok: Pascal Script DLL import
 function OverrideSmokeHive(Root, Key: UINT_PTR): LongInt;
-  external 'RegOverridePredefKey@advapi32.dll stdcall';
+  external 'RegOverridePredefKey@advapi32.dll stdcall'; // privacy-ok: Pascal Script DLL import
 function CloseSmokeHive(Key: UINT_PTR): LongInt;
-  external 'RegCloseKey@advapi32.dll stdcall';
+  external 'RegCloseKey@advapi32.dll stdcall'; // privacy-ok: Pascal Script DLL import
 
 function UseSmokeHive: Boolean;
 var
