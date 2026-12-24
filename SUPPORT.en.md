@@ -26,7 +26,7 @@ what went wrong.
 
 ## 3. You are on GitHub anyway → open an issue
 
-**[Open an issue](https://github.com/Xharig/VerseKit/issues)**. You need to be
+**[Open an issue](https://github.com/roadracer/VerseKit/issues)**. You need to be
 **signed in** to GitHub, otherwise the "New issue" button is greyed out — that
 looks like a restriction, but it is only the missing sign-in.
 

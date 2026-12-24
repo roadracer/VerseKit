@@ -473,6 +473,6 @@ scmdb damit tut, regelt seine eigene Datenschutzerklärung auf
 ## Kontakt
 
 Hilfe und Fragen zum Datenschutz über den [Discord-Server](https://xharig.com/discord)
-oder die [Issues](https://github.com/Xharig/VerseKit/issues),
+oder die [Issues](https://github.com/roadracer/VerseKit/issues),
 Sicherheitsprobleme vertraulich über das
 [Formular für Sicherheitshinweise](https://github.com/Xharig/VerseKit/security/advisories/new).

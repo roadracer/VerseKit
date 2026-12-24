@@ -25,7 +25,7 @@ ablesen, woran es liegt.
 
 ## 3. Du bist ohnehin auf GitHub → ein Issue
 
-**[Issue aufmachen](https://github.com/Xharig/VerseKit/issues)**. Dafür musst du
+**[Issue aufmachen](https://github.com/roadracer/VerseKit/issues)**. Dafür musst du
 bei GitHub **angemeldet** sein, sonst ist der Knopf „New issue" ausgegraut — das
 sieht nach einer Sperre aus, ist aber nur die fehlende Anmeldung.
 

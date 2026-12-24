@@ -117,7 +117,7 @@ Mehr dazu unter *Einzelheiten* und im [Handbuch](MANUAL.md). Anleitung zum **[St
 
 Starten, und ein Assistent richtet in etwa einer Minute alles ein. VerseKit ist kostenlos und quelloffen, braucht kein Konto und hält sich selbst aktuell: Es sieht alle zehn Minuten nach und spielt eine neue Version ein, sobald Star Citizen geschlossen ist, unter Windows auch beim Beenden von VerseKit. Die Warnung von Windows beim ersten Start ist kein Virenfund, mehr dazu unten unter *Installation im Einzelnen*.
 
-**[Rundgang auf der Webseite](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Fehler oder Wunsch melden](https://github.com/Xharig/VerseKit/issues)** · **[Was ist neu](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md)**
+**[Rundgang auf der Webseite](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Fehler oder Wunsch melden](https://github.com/roadracer/VerseKit/issues)** · **[Was ist neu](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md)**
 
 ## Für Orgas
 
@@ -586,7 +586,7 @@ Für dieses Projekt ist eine kostenlose Code-Signatur bei der [SignPath Foundati
 
 Gebaut wird ausschließlich über einen öffentlichen GitHub-Actions-Ablauf. [SECURITY.md](https://github.com/Xharig/VerseKit/blob/main/SECURITY.md) beschreibt, wie eine Version entsteht, und [PRIVACY.md](https://github.com/Xharig/VerseKit/blob/main/PRIVACY.md), was das Programm liest, holt und sendet.
 
-> ℹ️ Geprüft an einer echten Star-Citizen-Installation, mit **deutschem und englischem** Spiel-Client. Rückmeldungen von anderen Rechnern sind willkommen: andere Installationsorte, andere Bildschirmaufbauten, Windows. Gern als [Issue](https://github.com/Xharig/VerseKit/issues).
+> ℹ️ Geprüft an einer echten Star-Citizen-Installation, mit **deutschem und englischem** Spiel-Client. Rückmeldungen von anderen Rechnern sind willkommen: andere Installationsorte, andere Bildschirmaufbauten, Windows. Gern als [Issue](https://github.com/roadracer/VerseKit/issues).
 
 </details>
 
@@ -661,7 +661,7 @@ Vor jeder Veröffentlichung gibt es **Testversionen**, erkennbar am `rc` in der 
 
 Etwas gefunden? Der schnellste Weg ist die Seite **Fehler melden**: ein Feld „Was ist passiert?“ für einen Satz, darunter der fertige Bericht, und der rote Knopf **Fehlerbericht absenden**. Mit **Bild anhängen** gehen bis zu vier Bildschirmfotos mit. Der Bericht enthält keine persönlichen Angaben, und du siehst ihn vorher vollständig.
 
-Lieber selbst? Ein [Issue](https://github.com/Xharig/VerseKit/issues) geht genauso, der Knopf **GitHub Issue …** auf derselben Seite legt den Bericht schon hinein. Oder das Forum **Fehler-Melden** im [Discord](https://xharig.com/discord), wenn ein Bildschirmfoto schneller geht. Wünsche gern auf demselben Weg.
+Lieber selbst? Ein [Issue](https://github.com/roadracer/VerseKit/issues) geht genauso, der Knopf **GitHub Issue …** auf derselben Seite legt den Bericht schon hinein. Oder das Forum **Fehler-Melden** im [Discord](https://xharig.com/discord), wenn ein Bildschirmfoto schneller geht. Wünsche gern auf demselben Weg.
 
 Was eine Version gebracht hat, liest du im [`CHANGELOG.md`](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md) oder im Werkzeug unter **„Was ist neu“**. Was in einer Testfassung steckt, steht in ihrem Release-Text. Diese Seite zeigt immer die **veröffentlichte** Version.
 

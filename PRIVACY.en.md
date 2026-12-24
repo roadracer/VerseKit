@@ -455,6 +455,6 @@ details. What scmdb does with it is governed by its own privacy policy at
 ## Contact
 
 Help and privacy questions via the [Discord server](https://xharig.com/discord)
-or the [issues](https://github.com/Xharig/VerseKit/issues),
+or the [issues](https://github.com/roadracer/VerseKit/issues),
 security problems privately via the
 [security advisory form](https://github.com/Xharig/VerseKit/security/advisories/new).

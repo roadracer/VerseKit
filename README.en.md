@@ -117,7 +117,7 @@ More under *Details* and in the [manual](MANUAL.en.md). Instructions for the **[
 
 Run it, and a wizard sets everything up in about a minute. VerseKit is free and open source, needs no account and keeps itself up to date: it checks every ten minutes and installs a new version as soon as Star Citizen is closed, on Windows also when you quit VerseKit. The Windows warning on first start is not a virus detection, more on that below under *Installation in detail*.
 
-**[Tour on the website](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Report a bug or wish](https://github.com/Xharig/VerseKit/issues)** · **[What's new](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md)**
+**[Tour on the website](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Report a bug or wish](https://github.com/roadracer/VerseKit/issues)** · **[What's new](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md)**
 
 ## For orgs
 
@@ -586,7 +586,7 @@ This project has applied to the [SignPath Foundation](https://signpath.org/) for
 
 Builds are produced exclusively by a public GitHub Actions workflow. See [SECURITY.en.md](https://github.com/Xharig/VerseKit/blob/main/SECURITY.en.md) for how releases are built, and [PRIVACY.en.md](https://github.com/Xharig/VerseKit/blob/main/PRIVACY.en.md) for what the program reads, fetches and sends.
 
-> ℹ️ Verified against a real Star Citizen installation, with both a **German and an English** game client. Feedback from other machines is welcome: different install locations, different screen setups, Windows. As an [issue](https://github.com/Xharig/VerseKit/issues).
+> ℹ️ Verified against a real Star Citizen installation, with both a **German and an English** game client. Feedback from other machines is welcome: different install locations, different screen setups, Windows. As an [issue](https://github.com/roadracer/VerseKit/issues).
 
 </details>
 
@@ -661,7 +661,7 @@ Before every release there are **test versions**, recognisable by the `rc` in th
 
 Found something? The quickest way is the **Report a problem** page: a field “What happened?” for one sentence, the finished report below it, and the red **Send error report** button. **Attach image** adds up to four screenshots. The report holds no personal information, and you see all of it beforehand.
 
-Prefer to do it yourself? An [issue](https://github.com/Xharig/VerseKit/issues) works just as well, the **GitHub issue …** button on the same page fills the report in for you. Or the **Report a bug** forum on [Discord](https://xharig.com/discord), if a screenshot is quicker. Wishes are welcome the same way.
+Prefer to do it yourself? An [issue](https://github.com/roadracer/VerseKit/issues) works just as well, the **GitHub issue …** button on the same page fills the report in for you. Or the **Report a bug** forum on [Discord](https://xharig.com/discord), if a screenshot is quicker. Wishes are welcome the same way.
 
 What a version brought you can read in [`CHANGELOG.en.md`](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md) or right in the tool under **“What's new”**. What a test build contains is in its release notes. This page always shows the **released** version.
 
