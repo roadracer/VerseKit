@@ -6,7 +6,7 @@
 #   Stream Deck: no extra file; the plugin comes with the setup and brings its own profiles,
 #            streamdeck-plugin/profiles
 #   All:     SHA256SUMS.txt over exactly these three files
-#   All four files get a build provenance (Sigstore, `gh attestation verify <file> --repo Xharig/VerseKit`), kept by
+#   All four files get a build provenance (Sigstore, `gh attestation verify <file> --repo roadracer/VerseKit`), kept by
 #   GitHub apart from the release files; the program checks it after a download (`provenance.rs`) and installs
 #   nothing without it. Without the provenance the job stops and nothing is published.
 #
@@ -14,8 +14,7 @@
 # version or asked for them. Every update needs SHA256SUMS.txt; without it nobody installs anything.
 #
 # Rules of this file: actions pinned to a commit, the build jobs only read the repository, no ${{ }} inside
-# `run:` (values come through `env:`), the deploy key of the p4kx repository only in the build jobs and only
-# through ssh-agent, never printed and never part of an artifact.
+# `run:` (values come through `env:`). p4kx is public and fetched over HTTPS, so no secret is needed.
 
 name: Release bauen
 
@@ -49,13 +48,6 @@ jobs:
       - name: Version against the tag
         if: inputs.tag != '' || github.ref_type == 'tag'
         run: python .github/scripts/version_pruefen.py "$env:TAG"
-
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
 
       - name: Rust
         run: |
@@ -159,10 +151,10 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       TZ: Etc/UTC
     steps:
-      - name: Git and SSH for the checkout and for p4kx
+      - name: Git for the checkout
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends git openssh-client ca-certificates
+          apt-get install -y -qq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
@@ -172,17 +164,8 @@ jobs:
           apt-get install -y -qq --no-install-recommends python3
           python3 .github/scripts/version_pruefen.py "$TAG"
 
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
-          # The bare container knows no host keys; this is the ed25519 key GitHub publishes for github.com.
-          mkdir -p /etc/ssh
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> /etc/ssh/ssh_known_hosts
+      - name: Git trusts the checkout in the container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Tools and Rust
         run: bash packaging/appimage.sh --tools

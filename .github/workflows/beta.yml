@@ -13,7 +13,7 @@
 # it has opened a beta (`provenance.rs`, BETA_WORKFLOW).
 #
 # Same rules as release.yml: actions pinned to a commit, no ${{ }} inside `run:` (values come through `env:`), the
-# deploy key of the p4kx repository only in the build jobs and only through ssh-agent. The secrets of the beta
+# p4kx is public and fetched over HTTPS. The secrets of the beta
 # are written to a file of the runner, their codes masked, and never printed. `tools/beta_workflow_pruefen.py`
 # checks this file (no plain artifact, no plain attachment, the same Rust version as release.yml).
 
@@ -46,13 +46,6 @@ jobs:
 
       - name: Version against the tag
         run: python .github/scripts/version_pruefen.py "$env:TAG"
-
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
 
       - name: Rust
         run: |
@@ -165,10 +158,10 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       TZ: Etc/UTC
     steps:
-      - name: Git and SSH for the checkout and for p4kx
+      - name: Git for the checkout
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends git openssh-client ca-certificates
+          apt-get install -y -qq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
@@ -177,16 +170,8 @@ jobs:
           apt-get install -y -qq --no-install-recommends python3
           python3 .github/scripts/version_pruefen.py "$TAG"
 
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
-          mkdir -p /etc/ssh
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> /etc/ssh/ssh_known_hosts
+      - name: Git trusts the checkout in the container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Tools and Rust
         run: bash packaging/appimage.sh --tools

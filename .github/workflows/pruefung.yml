@@ -3,8 +3,7 @@
 # builds, this one checks.
 #
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
-# inside `run:` (values come through `env:`), the deploy key of the p4kx repository only through ssh-agent,
-# never printed and never part of an artifact.
+# inside `run:` (values come through `env:`). p4kx is public and fetched over HTTPS.
 
 name: Pruefung
 
@@ -24,13 +23,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
 
       - name: Rust
         run: |
