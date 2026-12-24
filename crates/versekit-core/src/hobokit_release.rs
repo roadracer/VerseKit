@@ -213,7 +213,8 @@ pub fn download(release: &Release) -> Result<Vec<u8>, ReleaseError> {
     Ok(bytes)
 }
 
-fn sha256(bytes: &[u8]) -> String {
+/// A lowercase SHA-256 digest for matching an installed executable to its rollback files.
+pub fn sha256(bytes: &[u8]) -> String {
     digest::digest(&digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

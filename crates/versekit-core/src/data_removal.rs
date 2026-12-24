@@ -74,7 +74,10 @@ const INNER_PARENT: &str = "Intern";
 /// the pictures of handles (`handle_query::pictures::file_name`) and the kept pictures of the refinery
 /// (`refinery_scan::screen::keep`).
 pub const INNER_FOLDERS: [(&str, &str); 7] = [
-    (crate::backup::BEFORE_UPDATE_FOLDER, r"^vor-update-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+\.zip(\.teil)?$"),
+    (
+        crate::backup::BEFORE_UPDATE_FOLDER,
+        r"^(vor-update-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+|hobokit-update-[0-9a-f]{40})\.zip(\.teil)?$",
+    ),
     (crate::backup_auto::FOLDER, r"^auto-\d{4}-\d{2}-\d{2}-\d{6}-(start|spielende|schreiben)-[^\\/]+\.zip(\.teil)?$"),
     (
         crate::backup::BEFORE_VERSION_CHANGE_FOLDER,

@@ -32,8 +32,8 @@
 //!
 //! ⚠ Everything is read and checked first, then written: a damaged entry must not leave half of the files replaced.
 
-use std::fs;
 use std::path::Path;
+use std::{fs, io};
 
 use crate::backup::{self, Binding, BindingsError, Change, PreviewItem};
 use crate::game_files::{self, WriteError};
@@ -73,40 +73,43 @@ pub fn channels(paths: &Paths) -> Vec<(String, String)> {
 
 /// The folders of the character templates in the channel `folder`, without the ones that are the same folder under
 /// another spelling.
-fn template_folders(flavor: Flavor, folder: &str) -> Vec<String> {
+fn template_folders(flavor: Flavor, folder: &str, strict: bool) -> io::Result<Vec<String>> {
     let mut found: Vec<((u64, u64), String)> = Vec::new();
     for top in TOPS {
         for middle in MIDDLES {
             let path = flavor.join_all(folder, &[top, middle, "0", TEMPLATES.trim_end_matches('/')]);
-            if !Path::new(&path).is_dir() {
+            if !joysticks::game_path_present(Path::new(&path), true, strict, true)? {
                 continue;
             }
             let id = paths::file_identity(&path);
+            if strict && id == (0, 0) {
+                return Err(io::Error::other(format!("cannot identify {path}")));
+            }
             if id == (0, 0) || found.iter().any(|(known, _)| *known == id) {
                 continue;
             }
             found.push((id, path));
         }
     }
-    found.into_iter().map(|(_, path)| path).collect()
+    Ok(found.into_iter().map(|(_, path)| path).collect())
 }
 
 /// The character templates of the channel `folder`: name in the archive after the channel, full path. Of two files of
 /// the same name (in two spellings of the folder) the newer one is taken.
-fn templates_in(flavor: Flavor, folder: &str) -> Vec<(String, String)> {
+fn templates_in(flavor: Flavor, folder: &str, strict: bool) -> io::Result<Vec<(String, String)>> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for dir in template_folders(flavor, folder) {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            if !name.to_lowercase().ends_with(TEMPLATE_SUFFIX) || !entry.path().is_file() {
+    for dir in template_folders(flavor, folder, strict)? {
+        for entry in backup::game_entries(Path::new(&dir), strict)? {
+            let full = entry.path();
+            let Some(name) = backup::game_entry_name(&full, TEMPLATE_SUFFIX, strict)? else { continue };
+            if !joysticks::game_path_present(&full, false, strict, false)? {
                 continue;
             }
-            let full = entry.path().to_string_lossy().into_owned();
             let key = format!("{TEMPLATES}{name}");
+            let full = full.to_string_lossy().into_owned();
             if let Some((_, previous)) = found.iter().find(|(known, _)| known.to_lowercase() == key.to_lowercase()) {
-                let time = |path: &str| paths::mtime_seconds(path).unwrap_or(0.0);
-                if time(previous) >= time(&full) {
+                let time = |path: &str| joysticks::game_file_time(Path::new(path), strict);
+                if time(previous)? >= time(&full)? {
                     continue;
                 }
             }
@@ -114,14 +117,18 @@ fn templates_in(flavor: Flavor, folder: &str) -> Vec<(String, String)> {
             found.push((key, full));
         }
     }
-    found
+    Ok(found)
 }
 
 /// The files of the game of one channel that go into a backup, named under [`CHANNELS_PREFIX`].
 pub fn channel_bindings(paths: &Paths, channel: &str, folder: &str) -> Vec<Binding> {
+    channel_bindings_checked(paths, channel, folder, false).unwrap_or_default()
+}
+
+fn channel_bindings_checked(paths: &Paths, channel: &str, folder: &str, strict: bool) -> io::Result<Vec<Binding>> {
     let flavor = paths.host.flavor;
     let prefix = format!("{CHANNELS_PREFIX}{channel}/");
-    let mut list: Vec<Binding> = backup::bindings(paths, Some(folder))
+    let mut list: Vec<Binding> = backup::bindings_checked(paths, Some(folder), strict)?
         .into_iter()
         .filter_map(|binding| {
             let rest = binding.name.strip_prefix(backup::CONTROLS)?.to_string();
@@ -129,24 +136,28 @@ pub fn channel_bindings(paths: &Paths, channel: &str, folder: &str) -> Vec<Bindi
         })
         .collect();
     let cfg = Path::new(folder).join(usercfg::FILE);
-    if cfg.is_file() {
+    if joysticks::game_path_present(&cfg, false, strict, true)? {
         list.push(Binding { full: cfg.to_string_lossy().into_owned(), name: format!("{prefix}{}", usercfg::FILE) });
     }
-    for (rest, full) in templates_in(flavor, folder) {
+    for (rest, full) in templates_in(flavor, folder, strict)? {
         list.push(Binding { full, name: format!("{prefix}{rest}") });
     }
     list.sort_by(|a, b| a.name.cmp(&b.name));
-    list
+    Ok(list)
 }
 
 /// Every file of the game that goes into a backup: the controls of the channel that is set up the old way (for older
 /// versions of the program), then the files of every installed channel.
 pub fn bindings_all(paths: &Paths) -> Vec<Binding> {
-    let mut list = backup::bindings(paths, None);
+    bindings_all_checked(paths, false).unwrap_or_default()
+}
+
+pub(crate) fn bindings_all_checked(paths: &Paths, strict: bool) -> io::Result<Vec<Binding>> {
+    let mut list = backup::bindings_checked(paths, None, strict)?;
     for (channel, folder) in channels(paths) {
-        list.extend(channel_bindings(paths, &channel, &folder));
+        list.extend(channel_bindings_checked(paths, &channel, &folder, strict)?);
     }
-    list
+    Ok(list)
 }
 
 /// What a file of the game is.
@@ -350,7 +361,8 @@ fn target_of(paths: &Paths, folder: &str, kind: &Kind, old_way: bool) -> Option<
         }
         Kind::UserCfg => Some(flavor.join_all(folder, &[usercfg::FILE])),
         Kind::Template(name) => {
-            let dir = template_folders(flavor, folder)
+            let dir = template_folders(flavor, folder, false)
+                .unwrap_or_default()
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| default_place(flavor, folder, &[TEMPLATES.trim_end_matches('/')]));

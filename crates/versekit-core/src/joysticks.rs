@@ -33,6 +33,8 @@
 //! it as not readable.
 
 use std::cmp::Ordering;
+use std::io;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -85,13 +87,16 @@ fn identity(path: &str) -> Option<(u64, u64)> {
 }
 
 /// The files and folders newest first. The sort is stable: with the same time the order of the search stays.
-fn newest_first(found: &mut [String]) {
-    let mut stamped: Vec<(f64, String)> =
-        found.iter().map(|path| (paths::mtime_seconds(path).unwrap_or(0.0), path.clone())).collect();
+fn newest_first(found: &mut [String], strict: bool) -> io::Result<()> {
+    let mut stamped = found
+        .iter()
+        .map(|path| Ok((game_file_time(Path::new(path), strict)?, path.clone())))
+        .collect::<io::Result<Vec<_>>>()?;
     stamped.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
     for (slot, (_, path)) in found.iter_mut().zip(stamped) {
         *slot = path;
     }
+    Ok(())
 }
 
 fn root(paths: &Paths, folder: Option<&str>) -> Option<String> {
@@ -104,24 +109,11 @@ fn root(paths: &Paths, folder: Option<&str>) -> Option<String> {
 /// **All** `actionmaps.xml` there are, newest first, without the ones that are the same file under another
 /// spelling (under Windows `USER` and `user` are one folder).
 pub fn all_actionmaps(paths: &Paths, folder: Option<&str>) -> Vec<String> {
-    let Some(base) = root(paths, folder) else { return Vec::new() };
-    let flavor = paths.host.flavor;
-    let mut found: Vec<((u64, u64), String)> = Vec::new();
-    for top in TOPS {
-        for middle in MIDDLES {
-            let path = flavor.join_all(&base, &[top, middle, "0", "Profiles", "default", "actionmaps.xml"]);
-            if !std::path::Path::new(&path).is_file() {
-                continue;
-            }
-            let Some(id) = identity(&path) else { continue };
-            if !found.iter().any(|(known, _)| *known == id) {
-                found.push((id, path));
-            }
-        }
-    }
-    let mut list: Vec<String> = found.into_iter().map(|(_, path)| path).collect();
-    newest_first(&mut list);
-    list
+    all_actionmaps_checked(paths, folder, false).unwrap_or_default()
+}
+
+pub(crate) fn all_actionmaps_checked(paths: &Paths, folder: Option<&str>, strict: bool) -> io::Result<Vec<String>> {
+    game_paths(paths, folder, &[["Profiles", "default", "actionmaps.xml"]], false, strict)
 }
 
 /// The `actionmaps.xml` the game really works with: the newest.
@@ -132,19 +124,43 @@ pub fn actionmaps_path(paths: &Paths, folder: Option<&str>) -> Option<String> {
 /// **All** folders of saved profiles there are, newest first. Which profiles exist is asked of all of them;
 /// where a new one goes is the first.
 pub fn all_mapping_folders(paths: &Paths, folder: Option<&str>) -> Vec<String> {
-    let Some(base) = root(paths, folder) else { return Vec::new() };
+    all_mapping_folders_checked(paths, folder, false).unwrap_or_default()
+}
+
+pub(crate) fn all_mapping_folders_checked(
+    paths: &Paths,
+    folder: Option<&str>,
+    strict: bool,
+) -> io::Result<Vec<String>> {
+    game_paths(paths, folder, &MAPPING_FOLDERS, true, strict)
+}
+
+fn game_paths<const N: usize>(
+    paths: &Paths,
+    folder: Option<&str>,
+    tails: &[[&str; N]],
+    directory: bool,
+    strict: bool,
+) -> io::Result<Vec<String>> {
+    let Some(base) = root(paths, folder) else { return Ok(Vec::new()) };
     let flavor = paths.host.flavor;
     let mut found: Vec<((u64, u64), String)> = Vec::new();
     for top in TOPS {
         for middle in MIDDLES {
-            for parts in MAPPING_FOLDERS {
-                let path = flavor.join_all(&base, &[top, middle, "0", parts[0], parts[1]]);
-                if !std::path::Path::new(&path).is_dir() {
+            let zero = flavor.join_all(&base, &[top, middle, "0"]);
+            for tail in tails {
+                let path = flavor.join_all(&zero, tail);
+                if !game_path_present(Path::new(&path), directory, strict, true)? {
                     continue;
                 }
                 // ⚠ 4.12 compared the spelling of the path only: where the file system does not tell the case
                 // apart, one folder came up sixteen times. The folder itself decides here.
-                let Some(id) = identity(&path) else { continue };
+                let Some(id) = identity(&path) else {
+                    if strict {
+                        return Err(io::Error::other(format!("cannot identify {path}")));
+                    }
+                    continue;
+                };
                 if !found.iter().any(|(known, _)| *known == id) {
                     found.push((id, path));
                 }
@@ -152,8 +168,30 @@ pub fn all_mapping_folders(paths: &Paths, folder: Option<&str>) -> Vec<String> {
         }
     }
     let mut list: Vec<String> = found.into_iter().map(|(_, path)| path).collect();
-    newest_first(&mut list);
-    list
+    newest_first(&mut list, strict)?;
+    Ok(list)
+}
+
+/// A path probed by spelling may be absent. A file already seen in a listing must still be readable.
+pub(crate) fn game_path_present(path: &Path, directory: bool, strict: bool, optional: bool) -> io::Result<bool> {
+    match path.metadata() {
+        Ok(metadata) => Ok(if directory { metadata.is_dir() } else { metadata.is_file() }),
+        Err(error) if !strict || (optional && error.kind() == io::ErrorKind::NotFound) => Ok(false),
+        Err(error) => Err(game_path_error(path, error)),
+    }
+}
+
+pub(crate) fn game_file_time(path: &Path, strict: bool) -> io::Result<f64> {
+    if !strict {
+        return Ok(paths::mtime_seconds(&path.to_string_lossy()).unwrap_or(0.0));
+    }
+    let time =
+        path.metadata().and_then(|metadata| metadata.modified()).map_err(|error| game_path_error(path, error))?;
+    Ok(paths::seconds_of(time))
+}
+
+pub(crate) fn game_path_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{} ({error})", path.display()))
 }
 
 /// The saved profiles, by name, without regard to case. ⚠ Star Citizen makes **two** files when it exports itself:
@@ -921,7 +959,7 @@ mod tests {
         age(&middle, 100);
         age(&new, 10);
         let mut list = vec![old.clone(), new.clone(), middle.clone()];
-        newest_first(&mut list);
+        newest_first(&mut list, false).unwrap();
         assert_eq!(list, vec![new, middle, old]);
     }
 

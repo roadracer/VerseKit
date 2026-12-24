@@ -307,7 +307,7 @@ struct Listed {
     unreadable: Vec<Unreadable>,
 }
 
-fn read_folder(folder: &Path) -> std::io::Result<fs::ReadDir> {
+pub(crate) fn read_folder(folder: &Path) -> std::io::Result<fs::ReadDir> {
     #[cfg(test)]
     if tests::denied(folder) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -619,8 +619,11 @@ pub fn write_before_update_counting(paths: &Paths, version: &str, progress: &Pro
 
 /// Keep a restorable backup before HoboKit switches executables. If any file in the backup set cannot be
 /// included, cancel the update and leave the previous archives in place.
-pub fn write_before_hobokit_update(paths: &Paths, version: &str) -> Result<String, WriteError> {
-    // Resolving paths can normally heal storage pointers. Allow only the new archive and its rotation here.
+pub fn write_before_hobokit_update(paths: &Paths, version: &str, id: &str) -> Result<String, WriteError> {
+    if id.len() != 40 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WriteError::Failed("invalid update snapshot ID".into()));
+    }
+    // Resolving paths can normally heal storage pointers. Allow only the new archive to be written here.
     let previous_guard = writeguard::state();
     writeguard::deny(true);
     writeguard::allow_under(None);
@@ -628,14 +631,25 @@ pub fn write_before_hobokit_update(paths: &Paths, version: &str) -> Result<Strin
         if paths.storage_lost().is_some() {
             return Err(WriteError::Failed("the data folder is unavailable".into()));
         }
+        let failed = |error: std::io::Error| WriteError::Failed(error.to_string());
+        let bindings = crate::backup_game::bindings_all_checked(paths, true).map_err(failed)?;
         let root = paths.app_folder();
-        if !Path::new(&root).try_exists().map_err(|error| WriteError::Failed(error.to_string()))? {
+        if !Path::new(&root).try_exists().map_err(failed)? && bindings.is_empty() {
             return Err(WriteError::Empty);
         }
         let folder = Path::new(&root).join(crate::paths::subfolder(BEFORE_UPDATE_FOLDER)).join(BEFORE_UPDATE_FOLDER);
         writeguard::allow_under(folder.to_str());
+        jsonio::make_dirs(&folder.to_string_lossy()).map_err(failed)?;
+        // The rollback executable records this exact archive. Regular backup rotation does not own it.
+        let target = folder.join(format!("hobokit-update-{id}.zip"));
+        if target.try_exists().map_err(failed)? {
+            return Err(WriteError::Failed("update snapshot already exists".into()));
+        }
+        let target = target.to_string_lossy().into_owned();
         let extras = Extras { require_complete: true, root: Some(&root), ..Extras::default() };
-        write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, extras)
+        write_marked_within(paths, &target, version, &bindings, legacy::BACKUP_MARKER, READER_LIMITS, extras)
+            .map_err(WriteError::from)?;
+        Ok(target)
     })();
     writeguard::adopt(&previous_guard);
     result
@@ -689,11 +703,7 @@ fn write_rotating(
     keep: usize,
     extras: Extras<'_>,
 ) -> Result<String, WriteError> {
-    let folder = if let Some(root) = extras.root {
-        Path::new(root).join(crate::paths::subfolder(folder)).join(folder).to_string_lossy().into_owned()
-    } else {
-        paths.app_file(folder)
-    };
+    let folder = paths.app_file(folder);
     jsonio::make_dirs(&folder).map_err(|e| WriteError::Failed(e.to_string()))?;
     let (year, month, day, hour, minute, second) = jsonio::local_time();
     let version = if version.is_empty() { "unbekannt" } else { version };
@@ -858,7 +868,9 @@ fn write_marked_within(
     };
     // Files of the data folder handed in by name (the copy of before a restore) are something to keep on their own;
     // the controls are not.
-    if files.is_empty() && bindings.iter().all(|b| b.name.starts_with(CONTROLS)) {
+    if files.is_empty()
+        && (bindings.is_empty() || (!require_complete && bindings.iter().all(|b| b.name.starts_with(CONTROLS))))
+    {
         if let Some(first) = unreadable.first() {
             let reason = first.text();
             errors::record("backup.write", &reason);
@@ -873,6 +885,7 @@ fn write_marked_within(
     // ⚠ First next to the target, then rename. If the writing breaks off (stick pulled, disk full), a half
     // backup would stand there that looks like a whole one.
     let temp = format!("{target}.teil");
+    let mut owns_temp = !require_complete;
     let result = (|| -> Result<Written, Refusal> {
         let mut archive = zip::Builder::new(jsonio::local_time());
         let mut count = 0;
@@ -944,7 +957,19 @@ fn write_marked_within(
         if bytes.len() as u64 > limits.total {
             return Err(Refusal::TooLarge);
         }
-        jsonio::write_new(&temp, &bytes).map_err(|e| Refusal::failed(e.to_string()))?;
+        if require_complete {
+            let mut write = || -> std::io::Result<()> {
+                use std::io::Write;
+                writeguard::check("open-w", &temp)?;
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+                owns_temp = true;
+                file.write_all(&bytes)?;
+                file.sync_all()
+            };
+            write().map_err(|e| Refusal::failed(e.to_string()))?;
+        } else {
+            jsonio::write_new(&temp, &bytes).map_err(|e| Refusal::failed(e.to_string()))?;
+        }
         jsonio::replace_file(&temp, target).map_err(|e| Refusal::failed(e.to_string()))?;
         Ok(Written { count, left_out })
     })();
@@ -952,7 +977,9 @@ fn write_marked_within(
         Ok(written) => Ok(written),
         Err(refusal) => {
             errors::record("backup.write", &refusal.reason());
-            let _ = jsonio::remove_file(&temp);
+            if owns_temp {
+                let _ = jsonio::remove_file(&temp);
+            }
             Err(refusal)
         }
     }
@@ -1083,13 +1110,43 @@ const PROFILES_FOLDER: &str = "mappings/";
 /// same name are told apart by the time: the newer one wins, so that the same binding does not lie twice in the
 /// archive and chance decides on the way back.
 pub fn bindings(paths: &Paths, folder: Option<&str>) -> Vec<Binding> {
-    let active = joysticks::actionmaps_path(paths, folder).filter(|path| Path::new(path).is_file());
+    bindings_checked(paths, folder, false).unwrap_or_default()
+}
+
+pub(crate) fn bindings_checked(paths: &Paths, folder: Option<&str>, strict: bool) -> std::io::Result<Vec<Binding>> {
+    let active = joysticks::all_actionmaps_checked(paths, folder, strict)?.into_iter().next();
     // ⚠ Over **all** spellings of the folder, not only the one that would be written to.
-    collect_bindings(active, &joysticks::all_mapping_folders(paths, folder), paths.host.flavor)
+    let mapping_folders = joysticks::all_mapping_folders_checked(paths, folder, strict)?;
+    collect_bindings(active, &mapping_folders, paths.host.flavor, strict)
+}
+
+pub(crate) fn game_entries(dir: &Path, strict: bool) -> std::io::Result<Vec<fs::DirEntry>> {
+    let error = |error| joysticks::game_path_error(dir, error);
+    match read_folder(dir) {
+        Ok(entries) if strict => entries.collect::<std::io::Result<_>>().map_err(error),
+        Ok(entries) => Ok(entries.flatten().collect()),
+        Err(e) if strict => Err(error(e)),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+pub(crate) fn game_entry_name<'a>(path: &'a Path, suffix: &str, strict: bool) -> std::io::Result<Option<&'a str>> {
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        return Ok(name.to_ascii_lowercase().ends_with(suffix).then_some(name));
+    }
+    if strict && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(suffix.trim_start_matches('.'))) {
+        return Err(std::io::Error::other(format!("cannot archive game filename {}", path.display())));
+    }
+    Ok(None)
 }
 
 /// [`bindings`] with the active binding and the folders of the profiles given (newest folder first).
-fn collect_bindings(active: Option<String>, mapping_folders: &[String], flavor: Flavor) -> Vec<Binding> {
+fn collect_bindings(
+    active: Option<String>,
+    mapping_folders: &[String],
+    flavor: Flavor,
+    strict: bool,
+) -> std::io::Result<Vec<Binding>> {
     // The name after `Steuerung/`, and the full path.
     let mut found: Vec<(String, String)> = Vec::new();
     if let Some(active) = active {
@@ -1097,26 +1154,22 @@ fn collect_bindings(active: Option<String>, mapping_folders: &[String], flavor: 
         // `USER` or `user`, `Client` or `client` is right.
         let neighbour = flavor.join_all(&flavor.dirname(&active), &[GAME_SETTINGS_NAME]);
         found.push((ACTIVE_NAME.to_string(), active));
-        if Path::new(&neighbour).is_file() {
+        if joysticks::game_path_present(Path::new(&neighbour), false, strict, true)? {
             found.push((GAME_SETTINGS_NAME.to_string(), neighbour));
         }
     }
     for dir in mapping_folders {
-        let Ok(entries) = fs::read_dir(dir) else { continue };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            if !name.to_lowercase().ends_with(".xml") {
-                continue;
-            }
+        for entry in game_entries(Path::new(dir), strict)? {
             let full = entry.path();
-            if !full.is_file() {
+            let Some(name) = game_entry_name(&full, ".xml", strict)? else { continue };
+            if !joysticks::game_path_present(&full, false, strict, false)? {
                 continue;
             }
-            let full = full.to_string_lossy().into_owned();
             let key = format!("{PROFILES_FOLDER}{name}");
+            let full = full.to_string_lossy().into_owned();
             if let Some((_, previous)) = found.iter().find(|(known, _)| *known == key) {
-                let time = |path: &str| crate::paths::mtime_seconds(path).unwrap_or(0.0);
-                if time(previous) >= time(&full) {
+                let time = |path: &str| joysticks::game_file_time(Path::new(path), strict);
+                if time(previous)? >= time(&full)? {
                     continue;
                 }
             }
@@ -1127,7 +1180,7 @@ fn collect_bindings(active: Option<String>, mapping_folders: &[String], flavor: 
     let mut list: Vec<Binding> =
         found.into_iter().map(|(rel, full)| Binding { full, name: format!("{CONTROLS}{rel}") }).collect();
     list.sort_by(|a, b| a.name.cmp(&b.name));
-    list
+    Ok(list)
 }
 
 /// Why the controls of a backup were not put back.
@@ -2789,14 +2842,14 @@ pub(crate) mod tests {
         let (paths, dir) = paths_in("hobokit-strict");
         put(&paths, "Bauplaene/bestand.json", "{}");
         put(&paths, "Intern/lager.json", "{}");
-        let archive = write_before_hobokit_update(&paths, "5.13.2 r1").unwrap();
+        let archive = write_before_hobokit_update(&paths, "5.13.2 r1", &"1".repeat(40)).unwrap();
         let previous = fs::read(&archive).unwrap();
         assert_eq!(names_in(&archive), ["Bauplaene/bestand.json", "Intern/lager.json"]);
 
         let file = Path::new(&paths.app_folder()).join("Intern/lager.json");
         let handle = fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
         handle.try_lock().unwrap();
-        let write = || write_before_hobokit_update(&paths, "5.13.3 r1");
+        let write = || write_before_hobokit_update(&paths, "5.13.3 r1", &"2".repeat(40));
         assert!(matches!(write(), Err(WriteError::Failed(reason)) if reason.contains("Intern/lager.json")));
         drop(handle);
         fs::OpenOptions::new().write(true).open(file).unwrap().set_len(READER_LIMITS.entry + 1).unwrap();
@@ -2804,6 +2857,41 @@ pub(crate) mod tests {
 
         assert_eq!(fs::read(&archive).unwrap(), previous);
         assert_eq!(fs::read_dir(Path::new(&archive).parent().unwrap()).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hobokit_refuses_unlistable_game_folders_and_keeps_its_snapshot_out_of_rotation() {
+        let (paths, dir, game) = game_world("hobokit-game-strict", 7200, "strict");
+        let zero = zero_of(&game);
+        let templates = zero.join("CustomCharacters");
+        fs::create_dir(&templates).unwrap();
+        fs::write(templates.join("captain.chf"), b"template").unwrap();
+
+        let write = |id: &str| write_before_hobokit_update(&paths, "5.13.2 r1", &id.repeat(40));
+        let archive = write("1").unwrap();
+        let names = names_in(&archive);
+        assert!(names.iter().any(|name| name.ends_with("/mappings/Kampf.xml")));
+        assert!(names.iter().any(|name| name.ends_with("/CustomCharacters/captain.chf")));
+
+        let mappings = zero.join("controls/mappings");
+        deny_listing(mappings);
+        assert!(matches!(write("2"), Err(WriteError::Failed(reason)) if reason.contains("mappings")));
+        DENIED.with_borrow_mut(Vec::clear);
+        deny_listing(templates);
+        assert!(matches!(write("3"), Err(WriteError::Failed(reason)) if reason.contains("CustomCharacters")));
+        DENIED.with_borrow_mut(Vec::clear);
+
+        let folder = Path::new(&archive).parent().unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1, "failed snapshots publish no ZIP");
+        put(&paths, "Bauplaene/bestand.json", "{}");
+        for day in 1..=4 {
+            let old = folder.join(format!("vor-update-2020-01-0{day}-000000-5.0.0.zip"));
+            fs::write(old, "regular backup").unwrap();
+        }
+        write_before_update(&paths, "5.13.2").unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), BEFORE_UPDATE_KEEP + 1);
+        assert_eq!(names_in(&archive), names);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2932,7 +3020,7 @@ pub(crate) mod tests {
         at(1_000_000, &old.join("Kampf.xml"));
         at(2_000_000, &new.join("Kampf.xml"));
         let folders = [old.to_string_lossy().into_owned(), new.to_string_lossy().into_owned()];
-        let found = collect_bindings(None, &folders, Flavor::native());
+        let found = collect_bindings(None, &folders, Flavor::native(), false).unwrap();
         let by_name: Vec<(&str, String)> = found.iter().map(|b| (b.name.as_str(), read(Path::new(&b.full)))).collect();
         assert_eq!(
             by_name,
@@ -2943,11 +3031,11 @@ pub(crate) mod tests {
             "the newer file wins, the other name stays, the text file stays out"
         );
         // The other way round (the newer file lies in the first folder): the same file wins.
-        let found = collect_bindings(None, &[folders[1].clone(), folders[0].clone()], Flavor::native());
+        let found = collect_bindings(None, &[folders[1].clone(), folders[0].clone()], Flavor::native(), false).unwrap();
         assert_eq!(read(Path::new(&found[0].full)), "neu");
         // The same time: the folder that comes first keeps its file.
         at(2_000_000, &old.join("Kampf.xml"));
-        let found = collect_bindings(None, &folders, Flavor::native());
+        let found = collect_bindings(None, &folders, Flavor::native(), false).unwrap();
         assert_eq!(read(Path::new(&found[0].full)), "alt");
         let _ = fs::remove_dir_all(dir);
     }

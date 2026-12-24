@@ -4909,6 +4909,7 @@ dependencies = [
  "versekit-core",
  "versekit-overlay",
  "versekit-ui",
+ "windows-sys 0.101.0",
  "winit",
  "winresource",
 ]

@@ -29,6 +29,9 @@ versekit-core.workspace = true
 versekit-overlay = { path = "../versekit-overlay" }
 versekit-ui = { path = "../versekit-ui" }
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows-sys.workspace = true
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # X11 asked for by name for the windows of the program: the version eframe already brings in.
 winit = { version = "0.30", default-features = false, features = ["x11"] }
