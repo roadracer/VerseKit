@@ -50,8 +50,8 @@ $env:VERSEKIT_NO_NET = '1'
 try {
     & $compiler @options "/O$stage" '/FSetupSmoke' "/DInstallationId=$testId" "/DSmokeRoot=$stage" $installerSource *> "$logs/smoke-build.log"
     python -B -I -X utf8 tools/hobokit-release/smoke-setup.py "$stage/SetupSmoke.exe" $testId $payload $stage $logs $fileVersion
-    $profileRoot = (New-Item -ItemType Directory -Path "$stage/check-profile").FullName
     $checkStage = (New-Item -ItemType Directory -Path "$stage/.hobokit-update-$([Guid]::NewGuid().ToString('N'))00000000").FullName
+    $profileRoot = (New-Item -ItemType Directory -Path "$checkStage/check-profile").FullName
     $candidate = Join-Path $checkStage 'next.exe'
     Copy-Item -LiteralPath $payloadExe -Destination $candidate
     $env:VERSEKIT_TESTUMGEBUNG = $profileRoot
