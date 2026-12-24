@@ -556,6 +556,8 @@ pub struct SamplePage {
     error_count: u32,
     /// The error report page; only with own data (it needs a data folder).
     diagnose: Option<diagnose_page::DiagnoseState>,
+    public_report: crate::public_report_page::State,
+    hobokit_update: crate::hobokit_update_page::State,
     /// The thanks page.
     thanks: thanks_page::ThanksState,
     /// All sidebar groups folded by the button next to the menu filter.
@@ -1732,6 +1734,8 @@ impl SamplePage {
             stats: statistics_page::StatsState::sample(),
             error_count: 0,
             diagnose: None,
+            public_report: crate::public_report_page::State::default(),
+            hobokit_update: crate::hobokit_update_page::State::default(),
             thanks: thanks_page::ThanksState::new(versekit_core::edition::VERSION),
             nav_folded: false,
             folders: FOLDERS.map(str::to_string),
@@ -4237,6 +4241,10 @@ impl SamplePage {
         }
     }
 
+    pub fn enable_public_reports(&mut self, enabled: bool) {
+        self.public_report.enabled = enabled;
+    }
+
     /// The key of the open page; empty for the overview.
     pub fn current_page(&self) -> &str {
         &self.page
@@ -5453,10 +5461,24 @@ impl SamplePage {
         self.updates = update_page::UpdateUi::manual(versekit_core::edition::VERSION, url);
     }
 
+    pub fn use_hobokit_updates(
+        &mut self,
+        install: fn(
+            &versekit_core::hobokit_release::Release,
+        ) -> Result<(), versekit_core::hobokit_release::ReleaseError>,
+        notice: Option<String>,
+    ) {
+        self.hobokit_update.install = Some(install);
+        if notice.is_some() {
+            self.page = "hf_ueber".into();
+            self.hobokit_update.notice = notice;
+        }
+    }
+
     /// An update was handed over: the program has to end now. Asked once; the main program closes the window and
     /// the overlay.
     pub fn take_update_quit(&mut self) -> bool {
-        std::mem::take(&mut self.update_quit)
+        self.hobokit_update.take_close() || std::mem::take(&mut self.update_quit)
     }
 
     /// The click on „update“ in the bar on real data: the question before it is installed. A build of the source
@@ -5598,21 +5620,20 @@ impl SamplePage {
         };
         let mut open = None;
         let _ = widgets::foot_bar(ui, scheme, &idle, activity.as_ref(), |bar| {
-            if !self.hobosec {
-                // Pale red while nothing is written down, strong red with the count once there is.
-                let (word, alarm) = if self.error_count == 0 {
-                    (t("hf_diagnose"), widgets::Alarm::Quiet)
-                } else {
-                    (format!("{} ({})", t("hf_diagnose"), self.error_count), widgets::Alarm::Loud)
-                };
-                if widgets::bar_action(bar, scheme, "bug", &word, &t("hf_diagnose"), alarm).clicked() {
-                    open = Some("hf_diagnose");
-                }
-                if widgets::bar_action(bar, scheme, "sparkles", &t("hf_wasistneu"), &t("hf_hinweis_neu"), false)
+            // Pale red while nothing is written down, strong red with the count once there is.
+            let (word, alarm) = if self.error_count == 0 {
+                (t("hf_diagnose"), widgets::Alarm::Quiet)
+            } else {
+                (format!("{} ({})", t("hf_diagnose"), self.error_count), widgets::Alarm::Loud)
+            };
+            if widgets::bar_action(bar, scheme, "bug", &word, &t("hf_diagnose"), alarm).clicked() {
+                open = Some("hf_diagnose");
+            }
+            if !self.hobosec
+                && widgets::bar_action(bar, scheme, "sparkles", &t("hf_wasistneu"), &t("hf_hinweis_neu"), false)
                     .clicked()
-                {
-                    open = Some("hf_wasistneu");
-                }
+            {
+                open = Some("hf_wasistneu");
             }
             if widgets::bar_action(bar, scheme, "archive-restore", &t("hf_sicherung"), &t("hf_hinweis_sich"), false)
                 .clicked()
@@ -6589,6 +6610,15 @@ impl SamplePage {
                                 self.pin_notice = Some((page.input(|i| i.time), said.text));
                             }
                         }
+                        "hf_ueber" if self.hobosec => {
+                            crate::hobokit_update_page::show(page, scheme, &mut self.hobokit_update);
+                            if page
+                                .add(widgets::Button::new(&t("s_ub_einrichtung"), ButtonKind::Normal, scheme))
+                                .clicked()
+                            {
+                                self.open_setup();
+                            }
+                        }
                         "hf_ueber" if self.real() => {
                             if let Some(out) = self.show_about(page, scheme) {
                                 if out.copy {
@@ -7304,6 +7334,10 @@ impl SamplePage {
                         // The page of the real program, on the made-up trading posts of the preview.
                         "hf_routen" => routes_page::show_page(page, scheme, &mut self.routes),
                         "hf_danke" => thanks_page::show(page, scheme, &mut self.thanks),
+                        "hf_diagnose" if self.hobosec => {
+                            self.mark_errors_seen();
+                            crate::public_report_page::show(page, scheme, &mut self.public_report);
+                        }
                         "hf_diagnose" if self.real() => {
                             self.mark_errors_seen();
                             if let Some(state) = &mut self.diagnose {

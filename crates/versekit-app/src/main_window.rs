@@ -25,7 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use versekit_core::autostart;
 use versekit_core::language::{self, Lang};
 use versekit_core::paths::{Host, Paths};
-use versekit_core::report_send::Target;
 use versekit_core::trail::{self, PageTrail};
 use versekit_core::window_signal::{self, Role};
 use versekit_core::{font_size, screen, theme, writeguard};
@@ -494,27 +493,16 @@ fn data_folder(args: &[String]) -> Option<String> {
 }
 
 /// The window title in `lang`: the product name; a copy of the data says so in brackets behind it.
-fn title(lang: Lang, copy: bool) -> String {
-    if copy {
-        format!("VerseKit ({})", versekit_core::language::t_in(lang, "hf_titel_kopie"))
-    } else {
-        "VerseKit".into()
-    }
-}
-
-/// The title with the version of the program after the product name; a copy keeps its word behind it.
 fn versioned_title(lang: Lang, copy: bool, version: &str) -> String {
-    let title = title(lang, copy);
-    match title.strip_prefix("VerseKit") {
-        Some(rest) => format!("VerseKit {version}{rest}"),
-        None => title,
-    }
+    let name = versekit_core::edition::HOBOKIT_NAME;
+    let product = if version.is_empty() { name.to_owned() } else { format!("{name} {version}") };
+    if copy { format!("{product} ({})", versekit_core::language::t_in(lang, "hf_titel_kopie")) } else { product }
 }
 
 /// The title as it stands in the bar: the version of the program, and the test build says so.
 fn shown_title(copy: bool, host: &Host) -> String {
     let lang = versekit_core::language::current();
-    let text = versioned_title(lang, copy, versekit_core::edition::VERSION);
+    let text = versioned_title(lang, copy, &versekit_core::edition::hobokit_version());
     versekit_core::language::window_title_in(lang, &text, host)
 }
 
@@ -566,10 +554,10 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     theme::set_current(theme::DEFAULT);
     let copy = root.is_some();
     let mut page = SamplePage::hobosec_window(paths);
-    let wiring = wiring(args, crate::custom_home(), &Host::current());
+    let own = uses_own_profile(args, crate::custom_home());
     // On the user's own data the switch for the start with the system writes the real entry; on a copy it
     // writes into the copy, with a command that starts the program on the copy; elsewhere there is none.
-    if wiring.own {
+    if own {
         page.use_autostart(autostart::real(), crate::autostart_command(&[]));
     } else if !page
         .use_copy_autostart(&std::env::current_exe().unwrap_or_default(), std::env::var("APPIMAGE").ok().as_deref())
@@ -578,14 +566,20 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     }
     if let Some(url) = versekit_core::edition::MANUAL_RELEASE_PAGE {
         page.use_manual_releases(url);
-    } else if wiring.own {
+    } else if own {
         // Only the player's own program updates itself, when the build supports upstream updates.
         page.use_updates(crate::updates::window_env(versekit_core::edition::VERSION));
     } else {
         // A copy of the data or a test run reads the real list of releases and nothing else: no download, no install.
         page.use_reading_updates(crate::updates::reading_env(versekit_core::edition::VERSION));
     }
-    page.use_report_target(wiring.report);
+    page.enable_public_reports(
+        own && cfg!(all(windows, target_arch = "x86_64")) && !versekit_core::edition::IS_TEST_BUILD,
+    );
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if own && !versekit_core::edition::IS_TEST_BUILD && crate::hobokit_install::available() {
+        page.use_hobokit_updates(crate::hobokit_install::prepare, crate::hobokit_install::take_notice());
+    }
     // After a restored backup the program starts itself anew (see `restart`).
     page.offer_restart(true);
     page.use_own_frame(own_frame());
@@ -669,22 +663,9 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     ended
 }
 
-/// Where the report page sends to: the built-in target on the player's own data only; a copy of the data (`copy`)
-/// and a data folder named from outside (`custom_home`) send nothing.
-fn report_target(_copy: bool, _custom_home: bool, _host: &Host) -> Target {
-    Target::off()
-}
-
-/// What the main window of a start with `args` is wired to: `own` when it runs on the player's own data (the
-/// real start with the system, the updates), and where its report goes ([`report_target`]).
-struct Wiring {
-    own: bool,
-    report: Target,
-}
-
-fn wiring(args: &[String], custom_home: bool, host: &Host) -> Wiring {
-    let copy = data_folder(args).is_some();
-    Wiring { own: !copy && !custom_home, report: report_target(copy, custom_home, host) }
+/// A copy or an externally selected profile cannot send reports or update the installed program.
+fn uses_own_profile(args: &[String], custom_home: bool) -> bool {
+    data_folder(args).is_none() && !custom_home
 }
 
 #[cfg(test)]
@@ -965,46 +946,31 @@ mod tests {
         assert_eq!(*events.borrow(), ["close 7", "start after 4 looks"], "closed, waited until gone, then started");
     }
 
-    #[test]
-    fn the_report_is_sent_only_from_the_players_own_data() {
-        let host = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
-        assert!(!report_target(false, false, &host).available(), "own data: reports are disabled");
-        assert_eq!(report_target(false, false, &host), Target::off());
-        assert!(!report_target(true, false, &host).available(), "a copy of the data sends nothing");
-        assert!(!report_target(false, true, &host).available(), "a data folder named from outside sends nothing");
-        assert!(!report_target(true, true, &host).available());
-    }
-
     /// The window's own start line by line: the copy of the data comes from its switches, as `run` reads them.
     #[test]
     fn the_window_of_a_copy_sends_no_report_and_touches_nothing_of_the_player() {
-        let host = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
-        let own = wiring(&["--hauptfenster".to_string()], false, &host);
-        assert!(own.own && !own.report.available(), "own data keeps restart wiring, reports are disabled");
-        let copy = wiring(&crate::main_window_args(Some("C:/kopie")), false, &host);
-        assert!(!copy.own && !copy.report.available(), "a copy of the data");
-        let named = wiring(&["--hauptfenster".to_string()], true, &host);
-        assert!(!named.own && !named.report.available(), "a data folder named from outside");
+        assert!(uses_own_profile(&["--hauptfenster".to_string()], false));
+        assert!(!uses_own_profile(&crate::main_window_args(Some("C:/kopie")), false));
+        assert!(!uses_own_profile(&["--hauptfenster".to_string()], true));
     }
 
     #[test]
     fn the_title_is_the_product_name_and_a_copy_says_so_in_the_language_of_the_window() {
-        assert_eq!(title(Lang::De, false), "VerseKit");
-        assert_eq!(title(Lang::En, false), "VerseKit");
-        assert_eq!(title(Lang::De, true), "VerseKit (Testkopie)");
-        assert_eq!(title(Lang::En, true), "VerseKit (test copy)");
-        assert!(!title(Lang::De, false).to_lowercase().contains("watcher"), "the old name is gone");
+        assert_eq!(versioned_title(Lang::De, false, ""), "HoboKit");
+        assert_eq!(versioned_title(Lang::En, false, ""), "HoboKit");
+        assert_eq!(versioned_title(Lang::De, true, ""), "HoboKit (Testkopie)");
+        assert_eq!(versioned_title(Lang::En, true, ""), "HoboKit (test copy)");
     }
 
     #[test]
     fn the_main_window_shows_the_version_of_the_program_in_its_title() {
-        assert_eq!(versioned_title(Lang::De, false, "5.0.0-dev"), "VerseKit 5.0.0-dev");
-        assert_eq!(versioned_title(Lang::De, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (Testkopie)");
-        assert_eq!(versioned_title(Lang::En, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (test copy)");
-        assert_eq!(versioned_title(Lang::Ru, true, "5.0.0-dev"), "VerseKit 5.0.0-dev (тестовая копия)");
+        assert_eq!(versioned_title(Lang::De, false, "5.0.0-dev"), "HoboKit 5.0.0-dev");
+        assert_eq!(versioned_title(Lang::De, true, "5.0.0-dev"), "HoboKit 5.0.0-dev (Testkopie)");
+        assert_eq!(versioned_title(Lang::En, true, "5.0.0-dev"), "HoboKit 5.0.0-dev (test copy)");
+        assert_eq!(versioned_title(Lang::Ru, true, "5.0.0-dev"), "HoboKit 5.0.0-dev (тестовая копия)");
         let plain = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
         // The test build does not mark the title either: its shield stands next to the version in the window.
-        let named = format!("VerseKit {}", versekit_core::edition::VERSION);
+        let named = format!("HoboKit {}", versekit_core::edition::hobokit_version());
         assert_eq!(shown_title(false, &plain), named);
         let viewport = base_viewport(false, (880.0, 380.0));
         assert_eq!(viewport.title.as_deref(), Some(named.as_str()));
@@ -1024,7 +990,7 @@ mod tests {
     #[test]
     fn the_title_stays_the_same_in_the_test_build_and_the_mark_stands_next_to_the_version() {
         let flavor = versekit_core::pypath::Flavor::native();
-        let named = format!("VerseKit {}", versekit_core::edition::VERSION);
+        let named = format!("HoboKit {}", versekit_core::edition::hobokit_version());
         let host = Host::new(flavor, &[], "/");
         // The test build marks itself with the yellow shield next to the version (the head bar asks
         // `language::test_run`), never in the title: a recording reads the title of a window.

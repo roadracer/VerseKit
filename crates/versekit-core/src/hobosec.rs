@@ -17,11 +17,47 @@
 
 //! Destinations allowed in the HoboSec client.
 
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
 pub const ORG: &str = "https://orga.hobosec.space";
 pub const DISCORD: &str = "https://discord.gg/K8ECyhf4";
 pub const REPOSITORY: &str = "https://github.com/roadracer/VerseKit";
 pub const RELEASES: &str = "https://github.com/roadracer/VerseKit/releases";
 pub const NAME: &str = "Hobo Security";
+
+pub(crate) fn network_disabled(host: &crate::paths::Host) -> bool {
+    host.var(crate::envvars::ENV_NO_NET).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+/// Use bundled roots and leave redirects to the service's own destination checks.
+pub(crate) fn webpki_agent(timeout: Duration, https_only: bool) -> ureq::Agent {
+    static ROOTS: OnceLock<ureq::tls::RootCerts> = OnceLock::new();
+    let roots = ROOTS.get_or_init(|| {
+        let certs: Vec<_> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()))
+            .collect();
+        ureq::tls::RootCerts::new_with_certs(&certs)
+    });
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(roots.clone())
+        .unversioned_rustls_crypto_provider(Arc::new(crate::net::tls_provider()))
+        .build();
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .https_only(https_only)
+        .max_redirects(0)
+        .proxy(None)
+        .accept(ureq::config::AutoHeaderValue::None)
+        .user_agent(ureq::config::AutoHeaderValue::None)
+        .accept_encoding(ureq::config::AutoHeaderValue::None)
+        .timeout_global(Some(timeout))
+        .tls_config(tls)
+        .build()
+        .new_agent()
+}
 
 fn suffix<'a>(url: &'a str, root: &str) -> Option<&'a str> {
     if url.bytes().any(|byte| !matches!(byte, b'!'..=b'~') || byte == b'\\') {

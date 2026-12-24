@@ -288,8 +288,13 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState) {
             );
             row.vertical(|col| {
                 if state.local_only {
-                    col.strong("Xharig");
-                    small(col, &format!("{} {} · GPL-3.0-only", t("hf_titel"), state.version), color(scheme.sub));
+                    col.strong("HoboKit · Hobo Security");
+                    small(col, &t("h_credits_upstream"), color(scheme.sub));
+                    small(
+                        col,
+                        &format!("{} · GPL-3.0-only", versekit_core::edition::hobokit_version()),
+                        color(scheme.sub),
+                    );
                     let repository = versekit_core::hobosec::REPOSITORY;
                     link(col, scheme, state, "GitHub", repository);
                 } else {

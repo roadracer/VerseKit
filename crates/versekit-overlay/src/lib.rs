@@ -343,7 +343,7 @@ fn tell_instance_unavailable(log_to: LogTo<'_>) {
     {
         language::set_language(language::choice_of(&paths.settings()));
     }
-    tell_with_title("VerseKit", &language::t("zweitstart_nicht_erreichbar"));
+    tell_with_title(versekit_core::edition::HOBOKIT_NAME, &language::t("zweitstart_nicht_erreichbar"));
 }
 
 /// Brings the window `hwnd` of a running start up and gives it the front and the keyboard.

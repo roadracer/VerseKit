@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>HoboKit · Hobo Security</title>
+  <meta name="description" content="Русскоязычный помощник для Star Citizen от Hobo Security. Чертежи, производство, ангар и общий склад организации.">
+  <style>
+    :root{color-scheme:dark;--a:#62ebff;--line:#294253;--muted:#bad0db}
+    *{box-sizing:border-box}
+    body{margin:0;background:#08121b;color:#eff8ff;font:17px/1.55 "Segoe UI",sans-serif}
+    main{max-width:1080px;padding:0 clamp(20px,5vw,64px);margin:auto}
+    nav,footer,.links{display:flex;align-items:center;gap:1.2rem;flex-wrap:wrap}
+    nav,footer{padding:1.4rem 0;font-size:.95rem}
+    nav{border-bottom:1px solid var(--line)}
+    nav strong{margin-right:auto;letter-spacing:.08em}
+    a{color:var(--a);text-underline-offset:.2em}
+    a:hover{color:white}
+    a:focus-visible{outline:3px solid #ffc558;outline-offset:6px}
+    header{padding:clamp(2rem,7vw,5rem) 0}
+    h1{font-size:clamp(3.2rem,11vw,7.3rem);line-height:1;margin:.3rem 0 1.5rem;letter-spacing:-.05em}
+    h1 span{color:var(--a)}
+    header p{max-width:38rem;font-size:clamp(1.15rem,2vw,1.35rem)}
+    p,li,footer{color:var(--muted)}
+    .links{margin-top:2rem}
+    .cta{display:inline-block;background:var(--a);color:#071524;padding:.8rem 1.15rem;border-radius:.45rem;text-decoration:none;font-weight:650}
+    .cta:hover{background:#a6f5ff;color:#071524}
+    .steps{border-block:1px solid var(--line);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:2rem;padding:2rem 0}
+    h2{margin:0;font-size:1.25rem}
+    .steps p{margin-bottom:0}
+    footer{font-size:.875rem;padding-bottom:3rem}
+  </style>
+</head>
+<body>
+<main>
+  <nav aria-label="Ссылки проекта">
+    <strong>HOBO SECURITY</strong>
+    <a href="https://github.com/roadracer/VerseKit">GitHub</a>
+    <a href="https://discord.gg/K8ECyhf4">Discord</a>
+  </nav>
+  <header>
+    <h1>Hobo<span>Kit</span></h1>
+    <p>Помощник для Star Citizen на русском языке. Найдите чертёж, проверьте материалы для производства и посмотрите, что уже есть на складе Hobo Security.</p>
+    <div class="links">
+      <a class="cta" href="https://github.com/roadracer/VerseKit/releases/latest">Скачать для Windows x64</a>
+      <a href="https://github.com/roadracer/VerseKit#первый-запуск">Первый запуск</a>
+    </div>
+  </header>
+  <section class="steps" aria-label="Как начать">
+    <article>
+      <h2>Установка</h2>
+      <p>Выберите ZIP с пометкой <b>windows-x64</b> в разделе Assets. Распакуйте архив целиком и запустите HoboKit. В мастере настройки выберите «Русский».</p>
+    </article>
+    <article>
+      <h2>Склад организации</h2>
+      <p>Откройте подключение Hobo Security. Вводите персональный ключ только на <a href="https://orga.hobosec.space">orga.hobosec.space</a>. Для работы с локальными данными ключ не нужен.</p>
+    </article>
+    <article>
+      <h2>Обратная связь</h2>
+      <p>Откройте «Сообщить об ошибке» в HoboKit и подтвердите отправку после предпросмотра. Обсуждение доступно в <a href="https://discord.gg/K8ECyhf4">Discord HoboSec</a>, опубликованные отчёты — в <a href="https://github.com/roadracer/VerseKit/issues">GitHub Issues</a>.</p>
+    </article>
+  </section>
+  <footer>
+    HoboKit · Hobo Security. Основан на VerseKit от Xharig. Неофициальный проект сообщества Star Citizen.
+    <a href="https://github.com/roadracer/VerseKit/blob/main/LICENSE">GPL-3.0</a>
+  </footer>
+</main>
+</body>
+</html>

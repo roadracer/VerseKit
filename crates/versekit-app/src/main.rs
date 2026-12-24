@@ -33,6 +33,8 @@
 
 mod first_backup_window;
 mod hang_window;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod hobokit_install;
 mod learn_window;
 mod main_window;
 mod updates;
@@ -211,10 +213,20 @@ fn take_in_after_backup(failed: Option<String>, take_in: impl FnOnce() -> Option
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let args = {
+        let mut args = args;
+        if hobokit_install::run_helper(&args) {
+            return Ok(());
+        }
+        if on_own_data(&args) {
+            hobokit_install::cleanup_after_start(&mut args);
+        }
+        args
+    };
     // A start after a lost graphics device waits for the program before it to be gone (`renderer::take_switch`).
-    let args = versekit_ui::renderer::take_switch(std::env::args().skip(1).collect(), |pid| {
-        versekit_core::update_run::pid_alive(i64::from(pid))
-    });
+    let args = versekit_ui::renderer::take_switch(args, |pid| versekit_core::update_run::pid_alive(i64::from(pid)));
     // ⚠ A `--daten` that does not arrive (misspelled, no value) must not turn into a run on the player's own
     // data: the start with the system and the real files would be touched by a test run.
     if refuses(&args) {

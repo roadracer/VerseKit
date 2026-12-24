@@ -2527,7 +2527,7 @@ mod tests {
             w.state.step = w.steps.iter().position(|s| *s == Step::Storage).unwrap();
         }
         let texts = bench.settle();
-        assert!(shows(&texts, "VerseKit darf hier nicht speichern"), "the reason is said: {texts:?}");
+        assert!(shows(&texts, "HoboKit darf hier nicht speichern"), "the reason is said: {texts:?}");
         assert!(!shows(&texts, &language::t("ablage_ok")), "a blocked folder is not called good: {texts:?}");
         bench.click(&language::t("s_mlg_bestaetigen"));
         bench.settle();

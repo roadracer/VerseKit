@@ -4,6 +4,8 @@
 # reads this file: a new key with the same text in both languages must be translated or listed here,
 # and a key that no longer reads the same must leave.
 
+h_update_version
+
 # The patch page: the kind of change "Text" and the source "Erkul" (a name) read the same in both languages.
 s_pv_art_text
 # Names of factions of the game.

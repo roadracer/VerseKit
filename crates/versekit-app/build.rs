@@ -51,23 +51,30 @@ fn stripped_symbols_arg() -> Option<String> {
 }
 
 #[cfg(windows)]
+mod identity {
+    include!("../versekit-core/hobokit_identity.rs");
+}
+
+#[cfg(windows)]
 fn windows_resources() {
-    let version = env!("CARGO_PKG_VERSION");
+    use identity::{HOBOKIT_NAME, HOBOKIT_REVISION};
+    let version = format!("{} r{HOBOKIT_REVISION}", env!("CARGO_PKG_VERSION"));
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let packed = number("CARGO_PKG_VERSION_MAJOR") << 48
         | number("CARGO_PKG_VERSION_MINOR") << 32
-        | number("CARGO_PKG_VERSION_PATCH") << 16;
+        | number("CARGO_PKG_VERSION_PATCH") << 16
+        | u64::from(HOBOKIT_REVISION);
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../../icon.ico")
-        .set("FileDescription", "VerseKit")
-        .set("ProductName", "VerseKit")
-        .set("CompanyName", "Xharig")
-        .set("LegalCopyright", "Copyright (C) 2026 Xharig. GPL-3.0-only")
-        .set("OriginalFilename", "versekit.exe")
-        .set("InternalName", "versekit")
-        .set("ProductVersion", version)
-        .set("FileVersion", version)
+        .set("FileDescription", "HoboKit · Hobo Security")
+        .set("ProductName", HOBOKIT_NAME)
+        .set("CompanyName", "Hobo Security")
+        .set("LegalCopyright", "Copyright (C) 2026 Xharig and HoboKit contributors. GPL-3.0-only")
+        .set("OriginalFilename", "HoboKit.exe")
+        .set("InternalName", HOBOKIT_NAME)
+        .set("ProductVersion", &version)
+        .set("FileVersion", &version)
         .set_version_info(winresource::VersionInfo::FILEVERSION, packed)
         .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed);
     if let Err(error) = resource.compile() {

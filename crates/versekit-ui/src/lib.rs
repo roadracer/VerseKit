@@ -74,6 +74,7 @@ mod hangar_loaners;
 pub mod hangar_page;
 pub mod head_sync;
 pub mod highlight;
+mod hobokit_update_page;
 pub mod icons;
 pub mod import_page;
 pub mod info_bar;
@@ -103,6 +104,7 @@ pub mod org_share;
 pub mod org_stock_page;
 pub mod overlay;
 pub mod patch_changes_page;
+mod public_report_page;
 #[cfg(test)]
 mod question_check;
 pub mod refineries_page;

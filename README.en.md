@@ -1,3 +1,5 @@
+> This page documents the upstream project. See the [HoboKit guide](README.md) and [Windows releases](https://github.com/roadracer/VerseKit/releases) for the Hobo Security fork.
+
 <div align="center">
 
 <img src="assets/icon.png" alt="VerseKit icon" width="128">
@@ -12,7 +14,7 @@
 [![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FXharig%2FVerseKit%2Fzaehler%2Fdownloads.json&label=Downloads&color=9ce430&labelColor=161c28)](https://github.com/Xharig/VerseKit/releases)
 [![Website](https://img.shields.io/badge/Website-take%20the%20tour-9ce430?labelColor=161c28)](https://versekit.xharig.com/)
 [![License](https://img.shields.io/badge/License-GPL--3.0-9ce430?labelColor=161c28)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-join-9ce430?labelColor=161c28&logo=discord&logoColor=9ce430)](https://xharig.com/discord)
+[![Discord](https://img.shields.io/badge/Discord-join-9ce430?labelColor=161c28&logo=discord&logoColor=9ce430)](https://discord.gg/K8ECyhf4)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-9ce430?labelColor=161c28&logo=kofi&logoColor=9ce430)](https://ko-fi.com/xharig)
 <br>
 [![Rust](https://img.shields.io/badge/Rust-1.100-34415a?labelColor=161c28&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -117,7 +119,7 @@ More under *Details* and in the [manual](MANUAL.en.md). Instructions for the **[
 
 Run it, and a wizard sets everything up in about a minute. VerseKit is free and open source, needs no account and keeps itself up to date: it checks every ten minutes and installs a new version as soon as Star Citizen is closed, on Windows also when you quit VerseKit. The Windows warning on first start is not a virus detection, more on that below under *Installation in detail*.
 
-**[Tour on the website](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Report a bug or wish](https://github.com/roadracer/VerseKit/issues)** · **[What's new](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md)**
+**[Tour on the website](https://versekit.xharig.com/)** · **[Discord](https://discord.gg/K8ECyhf4)** · **[Report a bug or wish](https://github.com/roadracer/VerseKit/issues)** · **[What's new](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md)**
 
 ## For orgs
 
@@ -661,7 +663,7 @@ Before every release there are **test versions**, recognisable by the `rc` in th
 
 Found something? The quickest way is the **Report a problem** page: a field “What happened?” for one sentence, the finished report below it, and the red **Send error report** button. **Attach image** adds up to four screenshots. The report holds no personal information, and you see all of it beforehand.
 
-Prefer to do it yourself? An [issue](https://github.com/roadracer/VerseKit/issues) works just as well, the **GitHub issue …** button on the same page fills the report in for you. Or the **Report a bug** forum on [Discord](https://xharig.com/discord), if a screenshot is quicker. Wishes are welcome the same way.
+Prefer to do it yourself? An [issue](https://github.com/roadracer/VerseKit/issues) works just as well, the **GitHub issue …** button on the same page fills the report in for you. Or the **Report a bug** forum on [Discord](https://discord.gg/K8ECyhf4), if a screenshot is quicker. Wishes are welcome the same way.
 
 What a version brought you can read in [`CHANGELOG.en.md`](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.en.md) or right in the tool under **“What's new”**. What a test build contains is in its release notes. This page always shows the **released** version.
 

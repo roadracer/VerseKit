@@ -1,3 +1,5 @@
+> Diese Seite beschreibt das Originalprojekt. Hier geht es zur [HoboKit-Anleitung](README.md) und zu den [Windows-Versionen](https://github.com/roadracer/VerseKit/releases) des Hobo-Security-Forks.
+
 <div align="center">
 
 <img src="assets/icon.png" alt="VerseKit Symbol" width="128">
@@ -12,7 +14,7 @@
 [![Heruntergeladen](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FXharig%2FVerseKit%2Fzaehler%2Fdownloads.json&label=Heruntergeladen&color=9ce430&labelColor=161c28)](https://github.com/Xharig/VerseKit/releases)
 [![Webseite](https://img.shields.io/badge/Webseite-Rundgang%20ansehen-9ce430?labelColor=161c28)](https://versekit.xharig.com/)
 [![Lizenz](https://img.shields.io/badge/Lizenz-GPL--3.0-9ce430?labelColor=161c28)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-beitreten-9ce430?labelColor=161c28&logo=discord&logoColor=9ce430)](https://xharig.com/discord)
+[![Discord](https://img.shields.io/badge/Discord-beitreten-9ce430?labelColor=161c28&logo=discord&logoColor=9ce430)](https://discord.gg/K8ECyhf4)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Kaffee%20spendieren-9ce430?labelColor=161c28&logo=kofi&logoColor=9ce430)](https://ko-fi.com/xharig)
 <br>
 [![Rust](https://img.shields.io/badge/Rust-1.100-34415a?labelColor=161c28&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -117,7 +119,7 @@ Mehr dazu unter *Einzelheiten* und im [Handbuch](MANUAL.md). Anleitung zum **[St
 
 Starten, und ein Assistent richtet in etwa einer Minute alles ein. VerseKit ist kostenlos und quelloffen, braucht kein Konto und hält sich selbst aktuell: Es sieht alle zehn Minuten nach und spielt eine neue Version ein, sobald Star Citizen geschlossen ist, unter Windows auch beim Beenden von VerseKit. Die Warnung von Windows beim ersten Start ist kein Virenfund, mehr dazu unten unter *Installation im Einzelnen*.
 
-**[Rundgang auf der Webseite](https://versekit.xharig.com/)** · **[Discord](https://xharig.com/discord)** · **[Fehler oder Wunsch melden](https://github.com/roadracer/VerseKit/issues)** · **[Was ist neu](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md)**
+**[Rundgang auf der Webseite](https://versekit.xharig.com/)** · **[Discord](https://discord.gg/K8ECyhf4)** · **[Fehler oder Wunsch melden](https://github.com/roadracer/VerseKit/issues)** · **[Was ist neu](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md)**
 
 ## Für Orgas
 
@@ -661,7 +663,7 @@ Vor jeder Veröffentlichung gibt es **Testversionen**, erkennbar am `rc` in der 
 
 Etwas gefunden? Der schnellste Weg ist die Seite **Fehler melden**: ein Feld „Was ist passiert?“ für einen Satz, darunter der fertige Bericht, und der rote Knopf **Fehlerbericht absenden**. Mit **Bild anhängen** gehen bis zu vier Bildschirmfotos mit. Der Bericht enthält keine persönlichen Angaben, und du siehst ihn vorher vollständig.
 
-Lieber selbst? Ein [Issue](https://github.com/roadracer/VerseKit/issues) geht genauso, der Knopf **GitHub Issue …** auf derselben Seite legt den Bericht schon hinein. Oder das Forum **Fehler-Melden** im [Discord](https://xharig.com/discord), wenn ein Bildschirmfoto schneller geht. Wünsche gern auf demselben Weg.
+Lieber selbst? Ein [Issue](https://github.com/roadracer/VerseKit/issues) geht genauso, der Knopf **GitHub Issue …** auf derselben Seite legt den Bericht schon hinein. Oder das Forum **Fehler-Melden** im [Discord](https://discord.gg/K8ECyhf4), wenn ein Bildschirmfoto schneller geht. Wünsche gern auf demselben Weg.
 
 Was eine Version gebracht hat, liest du im [`CHANGELOG.md`](https://github.com/Xharig/VerseKit/blob/main/CHANGELOG.md) oder im Werkzeug unter **„Was ist neu“**. Was in einer Testfassung steckt, steht in ihrem Release-Text. Diese Seite zeigt immer die **veröffentlichte** Version.
 
