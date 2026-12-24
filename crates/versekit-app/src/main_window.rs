@@ -535,7 +535,12 @@ fn base_viewport(copy: bool, (width, height): (f32, f32)) -> egui::ViewportBuild
         .with_min_inner_size([width, height])
 }
 
-pub fn run(args: &[String]) -> eframe::Result {
+pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
+    #[cfg(windows)]
+    let Some(_instance) = versekit_overlay::claim_main_window() else { return Ok(()) };
+    if !ready() {
+        return Ok(());
+    }
     let root = data_folder(args);
     // The paths of the run: a copy of the data (then writing is locked to it), or the user's own.
     let paths = match root.as_deref() {

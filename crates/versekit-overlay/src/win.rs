@@ -46,11 +46,14 @@
 //! DirectComposition lies the window's own surface, white until painted;
 //! `WM_ERASEBKGND` paints it black, which DWM takes as transparent.
 
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use versekit_core::overlay::{Hotkey, Pointer, Rect};
+use versekit_core::window_signal::{self, Role, Signal};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -649,12 +652,10 @@ fn desktop_name() -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
-/// The name of the single-instance mutex of the run `key` (`window_signal::key`) on the desktop `desktop`:
-/// windows are found per desktop and per run, so the single instance is too. The user's own data on the
-/// player's own desktop keeps the plain name, so every build of the program on it shares it; a copy of the data
-/// and a desktop of a check get their own.
-fn instance_name(desktop: &str, key: &str) -> String {
-    let mut name = "Local\\VerseKit.Overlay".to_string();
+/// A separate single-instance mutex for each `role`, run `key` (`window_signal::key`) and desktop. The user's
+/// own data on the player's own desktop keeps the plain name, so every build of the program on it shares it.
+fn instance_name(role: &str, desktop: &str, key: &str) -> String {
+    let mut name = format!("Local\\VerseKit.{role}");
     if !key.is_empty() {
         name.push('.');
         name.push_str(key);
@@ -672,11 +673,35 @@ pub fn first_instance() -> bool {
     if INSTANCE.load(Ordering::SeqCst) != 0 {
         return true;
     }
-    let Some(handle) = create_instance(&instance_name(&desktop_name(), &versekit_core::window_signal::key())) else {
+    let Some(handle) = create_instance(&instance_name("Overlay", &desktop_name(), &window_signal::key())) else {
         return false;
     };
     INSTANCE.store(handle as isize, Ordering::SeqCst);
     true
+}
+
+/// Claims the main window independently of the overlay. Another start raises the existing window or waits
+/// briefly for one starting or closing. Keep the handle until the entire main-window run has ended.
+pub fn claim_main_window() -> Option<OwnedHandle> {
+    let name = instance_name("Main", &desktop_name(), &window_signal::key());
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(handle) = create_instance(&name) {
+            // SAFETY: this is an owned handle returned by CreateMutexW and is closed by OwnedHandle.
+            return Some(unsafe { OwnedHandle::from_raw_handle(handle) });
+        }
+        if let Some(hwnd) = window_signal::find(Role::Main)
+            && window_signal::send(hwnd, Signal::Show)
+        {
+            window_signal::bring_to_front(hwnd);
+            give_front(hwnd);
+            return None;
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Keeps only the handle that created the object. A contender must not keep the mutex alive after the owner ends.
@@ -1093,11 +1118,12 @@ mod tests {
 
     #[test]
     fn the_single_instance_is_per_desktop_and_the_players_own_desktop_keeps_the_plain_name() {
-        assert_eq!(instance_name("Default", ""), "Local\\VerseKit.Overlay");
-        assert_eq!(instance_name("default", ""), "Local\\VerseKit.Overlay");
-        assert_eq!(instance_name("", ""), "Local\\VerseKit.Overlay");
-        assert_eq!(instance_name("VerseKit-Pruefung-1", ""), "Local\\VerseKit.Overlay.VerseKit-Pruefung-1");
-        assert_ne!(instance_name("A", ""), instance_name("B", ""));
+        assert_eq!(instance_name("Overlay", "Default", ""), "Local\\VerseKit.Overlay");
+        assert_eq!(instance_name("Overlay", "default", ""), "Local\\VerseKit.Overlay");
+        assert_eq!(instance_name("Overlay", "", ""), "Local\\VerseKit.Overlay");
+        assert_eq!(instance_name("Overlay", "VerseKit-Pruefung-1", ""), "Local\\VerseKit.Overlay.VerseKit-Pruefung-1");
+        assert_ne!(instance_name("Overlay", "A", ""), instance_name("Overlay", "B", ""));
+        assert_eq!(instance_name("Main", "Default", ""), "Local\\VerseKit.Main");
         // This thread runs on a desktop that has a name.
         assert!(!desktop_name().is_empty());
     }
@@ -1328,16 +1354,17 @@ mod tests {
     fn the_single_instance_is_per_data_folder_and_one_folder_is_one_instance() {
         use versekit_core::window_signal::folder_key;
         let (a, b) = (folder_key("C:/Kopie-A"), folder_key("C:/Kopie-B"));
-        assert_eq!(instance_name("Default", &a), format!("Local\\VerseKit.Overlay.{a}"));
-        assert_ne!(instance_name("Default", &a), instance_name("Default", &b), "two copies, two programs");
-        assert_ne!(instance_name("Default", &a), instance_name("Default", ""), "a copy is not the user's own data");
-        assert_eq!(instance_name("D", &a), format!("Local\\VerseKit.Overlay.{a}.D"));
+        assert_eq!(instance_name("Overlay", "Default", &a), format!("Local\\VerseKit.Overlay.{a}"));
+        assert_ne!(instance_name("Overlay", "Default", &a), instance_name("Overlay", "Default", &b));
+        assert_ne!(instance_name("Overlay", "Default", &a), instance_name("Overlay", "Default", ""));
+        assert_eq!(instance_name("Overlay", "D", &a), format!("Local\\VerseKit.Overlay.{a}.D"));
+        assert_eq!(instance_name("Main", "D", &a), format!("Local\\VerseKit.Main.{a}.D"));
         // The names of this test alone: the mutex of a running program is never touched.
         let run = std::process::id();
-        let name = instance_name("Default", &format!("pruefung-{run}-a"));
+        let name = instance_name("Overlay", "Default", &format!("pruefung-{run}-a"));
         let first = create_instance(&name).expect("first start takes the mutex");
         assert!(create_instance(&name).is_none(), "a second start on the same data finds it taken");
-        let other = create_instance(&instance_name("Default", &format!("pruefung-{run}-b")))
+        let other = create_instance(&instance_name("Overlay", "Default", &format!("pruefung-{run}-b")))
             .expect("a start on another copy takes another mutex");
         // SAFETY: handles made above, each closed once.
         unsafe { CloseHandle(first) };

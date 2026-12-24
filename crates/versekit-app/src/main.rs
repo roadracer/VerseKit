@@ -250,24 +250,21 @@ fn main() -> eframe::Result {
     let home = versekit_core::envvars::process_var(versekit_core::envvars::ENV_HOME);
     versekit_core::window_signal::bind(&run_key(&args, home.as_deref()));
     // The windows the overlay starts come after its backup of the first start; one started by hand gets it too.
-    let windows = [MAIN_WINDOW, LEARN_WINDOW];
-    if args.iter().any(|a| windows.contains(&a.as_str())) {
+    let window_ready = || {
         let gate = || first_backup_window::gate(data_folder(&args), versekit_core::edition::VERSION);
         let diagnose = || {
             if let Some(role) = role_of(&args) {
                 start_diagnostics(role, data_folder(&args));
             }
         };
-        if window_start(gate, diagnose) == Gate::Quit {
-            return Ok(());
-        }
-    }
+        window_start(gate, diagnose) != Gate::Quit
+    };
     if args.iter().any(|a| a == MAIN_WINDOW) {
-        return main_window::run(&args);
+        return main_window::run(&args, window_ready);
     }
     // The small window for teaching the digits, which the overlay opens above the game.
     if args.iter().any(|a| a == LEARN_WINDOW) {
-        return learn_window::run(&args);
+        return if window_ready() { learn_window::run(&args) } else { Ok(()) };
     }
     let by_main_window = args.iter().any(|a| a == BY_MAIN_WINDOW);
     let reopen_main = reopens_main_window(&args);
@@ -330,7 +327,7 @@ fn main() -> eframe::Result {
         OverlayStart::Assistant => {
             let mut own = main_window_args(overlay.data.as_deref());
             own.push(FIRST_START.to_string());
-            return main_window::run(&own);
+            return main_window::run(&own, || true);
         }
         OverlayStart::Overlay { backed_up } => backed_up,
     };

@@ -88,6 +88,8 @@ mod tray_look;
 mod watcher;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use win::claim_main_window;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
