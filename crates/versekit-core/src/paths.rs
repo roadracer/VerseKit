@@ -201,12 +201,25 @@ fn channel_directory(folder: &str, strict: bool) -> io::Result<bool> {
     if !strict {
         return Ok(is_dir(folder));
     }
-    let path = Path::new(folder);
+    game_directory(Path::new(folder), strict)
+}
+
+pub(crate) fn game_directory(path: &Path, strict: bool) -> io::Result<bool> {
     #[cfg(test)]
-    if crate::backup::tests::denied_channel_probe(path) {
+    if strict && crate::backup::tests::denied_channel_probe(path) {
         return Err(crate::joysticks::game_path_error(path, io::ErrorKind::PermissionDenied.into()));
     }
-    crate::joysticks::game_path_present(path, true, true, true)
+    crate::joysticks::game_path_present(path, true, strict, true)
+}
+
+pub(crate) fn optional_dir_entries(folder: &Path, strict: bool) -> io::Result<Vec<fs::DirEntry>> {
+    let failed = |error| crate::joysticks::game_path_error(folder, error);
+    match fs::read_dir(folder) {
+        Ok(entries) if strict => entries.collect::<io::Result<_>>().map_err(failed),
+        Ok(entries) => Ok(entries.flatten().collect()),
+        Err(error) if !strict || error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(failed(error)),
+    }
 }
 
 /// Whether `root` is a folder with a file system on it: under Unix one that lies on another device than its parent
@@ -880,6 +893,23 @@ pub type SyncGate = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A game channel with a Game.log: name, folder, modification time of the Game.log.
 pub type Channel = (String, String, f64);
+
+struct GameLocations {
+    chosen: Vec<(String, String)>,
+    launched: Vec<(String, String)>,
+    auto_bases: Vec<String>,
+}
+
+impl GameLocations {
+    fn chosen_channel(&self, name: &str) -> bool {
+        self.chosen.iter().any(|(channel, _)| channel == name)
+    }
+}
+
+pub(crate) struct BackupGameLocations {
+    pub active: Option<String>,
+    pub candidates: Vec<(String, String)>,
+}
 
 /// All path queries in one place, with the caches of the Python version.
 pub struct Paths {
@@ -1988,7 +2018,22 @@ impl Paths {
     /// Possible Wine prefixes: lug-helper first, then Lutris, Bottles, Games; behind them the places 4.12 did not
     /// know: Bottles as a Flatpak, Heroic, and Steam with Proton.
     pub fn wine_prefixes(&self) -> Vec<String> {
+        self.wine_prefixes_checked(false).unwrap_or_default()
+    }
+
+    pub(crate) fn wine_prefixes_checked(&self, strict: bool) -> io::Result<Vec<String>> {
         let home = self.host.home();
+        let glob = |parts: &[&str]| -> io::Result<Vec<String>> {
+            let folder = self.join_all(&home, parts);
+            let mut hits = optional_dir_entries(Path::new(&folder), strict)?
+                .into_iter()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| !name.starts_with('.'))
+                .map(|name| self.join(&folder, &name))
+                .collect::<Vec<_>>();
+            hits.sort();
+            Ok(hits)
+        };
         let mut found = vec![
             self.join_all(&home, &["Games", "star-citizen"]),
             self.join(&home, ".wine"),
@@ -2001,9 +2046,7 @@ impl Paths {
             &["Games"],
             &[".var", "app", "com.usebottles.bottles", "data", "bottles", "bottles"],
         ] {
-            let mut hits = self.glob_star(&self.join_all(&home, parts));
-            hits.sort();
-            found.extend(hits);
+            found.extend(glob(parts)?);
         }
         // Heroic gives each game a prefix of its own, also as a Flatpak; with Proton the Wine folder is `pfx`
         // inside it. Steam keeps one prefix per game in `compatdata`, always in `pfx`.
@@ -2012,25 +2055,39 @@ impl Paths {
             (&[".local", "share", "Steam", "steamapps", "compatdata"], true),
             (&[".var", "app", "com.valvesoftware.Steam", "data", "Steam", "steamapps", "compatdata"], true),
         ] {
-            let mut hits = self.glob_star(&self.join_all(&home, parts));
-            hits.sort();
-            for hit in hits {
+            for hit in glob(parts)? {
+                if strict && !channel_directory(&hit, strict)? {
+                    continue;
+                }
                 let inner = self.join(&hit, "pfx");
                 if !inner_only {
                     found.push(hit);
                 }
-                if is_dir(&inner) {
+                if channel_directory(&inner, strict)? {
                     found.push(inner);
                 }
             }
         }
         let mut seen = HashSet::new();
         found.retain(|p| seen.insert(p.clone()));
-        found
+        if strict {
+            let mut folders = Vec::new();
+            for prefix in found {
+                if channel_directory(&prefix, strict)? {
+                    folders.push(prefix);
+                }
+            }
+            return Ok(folders);
+        }
+        Ok(found)
     }
 
     /// Directories under which `Roberts Space Industries/StarCitizen` can be located.
     pub fn game_roots(&self) -> Vec<String> {
+        self.game_roots_checked(false).unwrap_or_default()
+    }
+
+    fn game_roots_checked(&self, strict: bool) -> io::Result<Vec<String>> {
         if self.host.flavor == Flavor::Windows {
             let mut roots = Vec::new();
             for drive in self.host.drive_roots() {
@@ -2038,19 +2095,19 @@ impl Paths {
                     roots.push(self.join(&drive, programs));
                 }
             }
-            return roots;
+            return Ok(roots);
         }
         let mut roots = Vec::new();
-        for prefix in self.wine_prefixes() {
+        for prefix in self.wine_prefixes_checked(strict)? {
             let c = self.join(&prefix, "drive_c");
-            if !is_dir(&c) {
+            if !channel_directory(&c, strict)? {
                 continue;
             }
             roots.push(self.join(&c, "Program Files"));
             roots.push(self.join(&c, "Program Files (x86)"));
             roots.push(c);
         }
-        roots
+        Ok(roots)
     }
 
     /// Folder of the game channel or `None`: one that holds the `Game.log`, else one that is installed without
@@ -2072,47 +2129,55 @@ impl Paths {
     }
 
     fn found_game_folder(&self) -> Option<String> {
+        self.find_game_folder(None, false).unwrap_or_default()
+    }
+
+    fn find_game_folder(&self, checked: Option<&GameLocations>, strict: bool) -> io::Result<Option<String>> {
         let f = self.host.flavor;
+        let has_log = |folder: &str| {
+            crate::joysticks::game_path_present(Path::new(&self.join(folder, "Game.log")), false, strict, true)
+        };
         let given = self.given_game_folder();
         let only_given = given.is_some();
         let customs = if only_given { [given, None] } else { [None, self.setting("spiel_ordner")] };
         // The first installed channel without a log, kept while a log is looked for.
         let mut unlogged: Option<String> = None;
         let mut note = |folder: &str| {
-            if unlogged.is_none() && self.is_installed_channel(folder) {
+            if unlogged.is_none() && self.is_installed_channel_checked(folder, strict)? {
                 unlogged = Some(folder.to_string());
             }
+            Ok::<_, io::Error>(())
         };
         for custom in customs.into_iter().flatten() {
             let custom = self.host.expanduser(&custom);
-            if is_file(&self.join(&custom, "Game.log")) {
-                return Some(custom);
+            if has_log(&custom)? {
+                return Ok(Some(custom));
             }
-            note(&custom);
+            note(&custom)?;
             for k in CHANNELS {
                 let p = self.join(&custom, k);
-                if is_file(&self.join(&p, "Game.log")) {
-                    return Some(p);
+                if has_log(&p)? {
+                    return Ok(Some(p));
                 }
-                note(&p);
+                note(&p)?;
             }
             // ⚠ And next to it: LIVE may have been renamed to HOTFIX.
             let parent = f.dirname(custom.trim_end_matches(f.sep()));
-            if !parent.is_empty() && is_dir(&parent) {
+            if !parent.is_empty() && channel_directory(&parent, strict)? {
                 let mut siblings: Vec<(f64, String)> = Vec::new();
                 for k in CHANNELS {
                     let p = self.join(&parent, k);
-                    let log = self.join(&p, "Game.log");
-                    if is_file(&log) {
-                        siblings.push((mtime_seconds(&log).unwrap_or(0.0), p));
+                    if has_log(&p)? {
+                        let log = self.join(&p, "Game.log");
+                        siblings.push((crate::joysticks::game_file_time(Path::new(&log), strict)?, p));
                     } else {
-                        note(&p);
+                        note(&p)?;
                     }
                 }
                 // The most recently played channel wins.
                 if let Some(best) = siblings.into_iter().max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
                 {
-                    return Some(best.1);
+                    return Ok(Some(best.1));
                 }
             }
         }
@@ -2121,49 +2186,76 @@ impl Paths {
             // usual places costs a probe each: what the last look found stands for a moment, when it was only
             // a game without a log. A log that appears is seen at once where the player set the folder; in the
             // usual places after the pause.
-            let kept = self.state().auto_scan.clone().filter(|(at, _)| at.elapsed() < GAME_SCAN_MEMO);
-            if let Some((_, installed)) = kept
+            if checked.is_none()
+                && let Some((_, installed)) =
+                    self.state().auto_scan.clone().filter(|(at, _)| at.elapsed() < GAME_SCAN_MEMO)
                 && installed.as_deref().is_none_or(|folder| self.is_installed_channel(folder))
             {
-                return unlogged.or(installed);
+                return Ok(unlogged.or(installed));
             }
             // The folder the launcher starts the game from, as its log says: before the usual places, which may
             // hold an old copy, and without a log of the game being there yet (a first installation). A folder
             // that is set and holds the game stays: the program does not switch by itself, the page offers it.
             if unlogged.is_none() {
-                let near = self.setting("spiel_ordner");
-                let launched = launcher_log::launched_folders(self, near.as_deref().map(Path::new));
-                let pick = launched.iter().find(|(_, folder)| is_file(&self.join(folder, "Game.log")));
-                if let Some((_, folder)) = pick.or(launched.first()) {
-                    if !is_file(&self.join(folder, "Game.log")) {
+                let discovered;
+                let launched = if let Some(checked) = checked {
+                    &checked.launched
+                } else {
+                    let near = self.setting("spiel_ordner");
+                    discovered = launcher_log::launched_folders(self, near.as_deref().map(Path::new));
+                    &discovered
+                };
+                let mut first = None;
+                for (name, folder) in launched {
+                    if let Some(checked) = checked {
+                        // Even a superseded launcher path can still be active. Probe its player data if selected.
+                        let required = strict && !checked.chosen_channel(name);
+                        if !self.is_installed_channel_checked(folder, required)? {
+                            continue;
+                        }
+                    }
+                    if has_log(folder)? {
+                        return Ok(Some(folder.clone()));
+                    }
+                    first.get_or_insert(folder);
+                }
+                if let Some(folder) = first {
+                    if checked.is_none() {
                         self.state().auto_scan = Some((Instant::now(), Some(folder.clone())));
                     }
-                    return Some(folder.clone());
+                    return Ok(Some(folder.clone()));
                 }
             }
             let mut first: Option<String> = None;
-            for base in self.auto_bases() {
-                if !is_dir(&base) {
+            let discovered;
+            let bases = if let Some(checked) = checked {
+                &checked.auto_bases
+            } else {
+                discovered = self.auto_bases();
+                &discovered
+            };
+            for base in bases {
+                if !channel_directory(base, strict)? {
                     continue;
                 }
                 for k in CHANNELS {
-                    let p = self.join(&base, k);
-                    if is_file(&self.join(&p, "Game.log")) {
-                        return Some(p);
+                    let p = self.join(base, k);
+                    if has_log(&p)? {
+                        return Ok(Some(p));
                     }
-                    if first.is_none() && self.is_installed_channel(&p) {
+                    if first.is_none() && self.is_installed_channel_checked(&p, strict)? {
                         first = Some(p);
                     }
                 }
             }
             // Only the state "a game without a log" is kept; nothing found at all is looked for each time, as
             // before, so that a game just installed is found at once.
-            if unlogged.is_some() || first.is_some() {
+            if checked.is_none() && (unlogged.is_some() || first.is_some()) {
                 self.state().auto_scan = Some((Instant::now(), first.clone()));
             }
-            return unlogged.or(first);
+            return Ok(unlogged.or(first));
         }
-        unlogged
+        Ok(unlogged)
     }
 
     /// Is this the folder of a game channel that is installed, whether or not the game ever ran there: does it
@@ -2208,8 +2300,12 @@ impl Paths {
     /// launcher in the program folders, and (Windows) on every fixed drive the ones a player picks in the
     /// launcher or makes by hand ([`Self::drive_bases`]). Only looked at, nothing read below them.
     fn auto_bases(&self) -> Vec<String> {
+        self.auto_bases_checked(false).unwrap_or_default()
+    }
+
+    fn auto_bases_checked(&self, strict: bool) -> io::Result<Vec<String>> {
         let mut bases: Vec<String> = Vec::new();
-        for root in self.game_roots() {
+        for root in self.game_roots_checked(strict)? {
             bases.push(self.join(&root, &self.sc_subpath()));
         }
         for drive in self.host.drive_roots() {
@@ -2217,7 +2313,7 @@ impl Paths {
         }
         let mut seen = HashSet::new();
         bases.retain(|b| seen.insert(self.host.flavor.normcase(b)));
-        bases
+        Ok(bases)
     }
 
     /// Where the channels can sit on one drive (the root of it is given): directly in `StarCitizen`, in
@@ -2285,10 +2381,6 @@ impl Paths {
     /// places, which 4.12 searches too. Otherwise a test run would show and
     /// write the real game.
     fn channel_bases(&self) -> Vec<String> {
-        self.channel_bases_checked(false, &[]).unwrap_or_default()
-    }
-
-    fn channel_bases_checked(&self, strict: bool, chosen: &[(String, String)]) -> io::Result<Vec<String>> {
         let f = self.host.flavor;
         let mut bases: Vec<String> = Vec::new();
         let given = self.given_game_folder();
@@ -2304,11 +2396,10 @@ impl Paths {
             }
         }
         if only_given {
-            return Ok(bases);
+            return bases;
         }
         // Where the launcher puts the channels it starts, before the usual places.
-        let strict_launcher_channel = |name: &str| strict && !chosen.iter().any(|(channel, _)| channel == name);
-        for (_, folder) in launcher_log::launched_folders_checked(self, None, strict_launcher_channel)? {
+        for (_, folder) in launcher_log::launched_folders(self, None) {
             let base = f.dirname(&folder);
             if !base.is_empty() && !bases.contains(&base) {
                 bases.push(base);
@@ -2319,7 +2410,7 @@ impl Paths {
                 bases.push(base);
             }
         }
-        Ok(bases)
+        bases
     }
 
     /// The game folder given from outside (by a tool, or `SC_INSTALL_DIR`), as given.
@@ -2360,25 +2451,18 @@ impl Paths {
     /// also without a Game.log, as (name, folder, `Data.p4k` there), in the
     /// order of [`CHANNELS`]. A folder chosen for a channel comes first.
     pub fn installed_channels(&self) -> Vec<(String, String, bool)> {
-        self.installed_channels_checked(false).unwrap_or_default()
-    }
-
-    pub(crate) fn installed_channels_checked(&self, strict: bool) -> io::Result<Vec<(String, String, bool)>> {
-        let chosen = self.chosen_channel_folders_checked(strict)?;
+        let chosen = self.chosen_channel_folders();
         let mut found: Vec<(String, String, bool)> = chosen
             .iter()
             .map(|(k, folder)| (k.clone(), folder.clone(), is_file(&self.join(folder, "Data.p4k"))))
             .collect();
-        for base in self.channel_bases_checked(strict, &chosen)? {
-            if !channel_directory(&base, strict)? {
+        for base in self.channel_bases() {
+            if !is_dir(&base) {
                 continue;
             }
             for k in CHANNELS {
                 let folder = self.join(&base, k);
-                if found.iter().any(|c| c.1 == folder)
-                    || chosen.iter().any(|c| c.0 == k)
-                    || !channel_directory(&folder, strict)?
-                {
+                if found.iter().any(|c| c.1 == folder) || chosen.iter().any(|c| c.0 == k) || !is_dir(&folder) {
                     continue;
                 }
                 let p4k = is_file(&self.join(&folder, "Data.p4k"));
@@ -2387,7 +2471,84 @@ impl Paths {
         }
         found.sort_by_key(|c| CHANNELS.iter().position(|k| *k == c.0).unwrap_or(99));
         // One real folder is one channel: HOTFIX as a link to LIVE is LIVE.
-        Ok(without_linked(found, |c| (c.0.as_str(), c.1.as_str())))
+        without_linked(found, |c| (c.0.as_str(), c.1.as_str()))
+    }
+
+    /// Ordered sources for game backups and their restore destinations. A chosen channel retains priority.
+    /// Then come the active path and the exact launcher paths, ahead of any merely existing sibling or drive folder.
+    pub(crate) fn backup_game_locations(&self, strict: bool) -> io::Result<BackupGameLocations> {
+        let f = self.host.flavor;
+        let given = self.given_game_folder();
+        let isolated = given.is_some();
+        let custom = given.or_else(|| self.setting("spiel_ordner")).map(|folder| self.host.expanduser(&folder));
+        let near = custom.as_deref().map(Path::new);
+        let chosen = self.chosen_channel_folders_checked(strict)?;
+        let locations = if isolated {
+            GameLocations { chosen, launched: Vec::new(), auto_bases: Vec::new() }
+        } else {
+            let launched = launcher_log::named_game_folders(self, near, strict)?;
+            GameLocations { chosen, launched, auto_bases: self.auto_bases_checked(strict)? }
+        };
+        let active = self.find_game_folder(Some(&locations), strict)?;
+        let channel_of = |folder: &str| {
+            locations
+                .chosen
+                .iter()
+                .chain(&locations.launched)
+                .find(|(_, candidate)| same_place(candidate, folder))
+                .map(|(name, _)| name.clone())
+                .unwrap_or_else(|| {
+                    let name = f.basename(folder.trim_end_matches(f.sep())).to_ascii_uppercase();
+                    CHANNELS.iter().find(|&&known| known == name).unwrap_or(&CHANNELS[0]).to_string()
+                })
+        };
+        let mut candidates = locations.chosen.clone();
+        if let Some(folder) = &active {
+            if strict && !channel_directory(folder, strict)? {
+                return Err(crate::joysticks::game_path_error(Path::new(folder), io::ErrorKind::NotFound.into()));
+            }
+            candidates.push((channel_of(folder), folder.clone()));
+        }
+        let mut bases = Vec::new();
+        if let Some(custom) = &custom {
+            let custom = custom.trim_end_matches(f.sep());
+            if !custom.is_empty()
+                && (crate::joysticks::game_path_present(
+                    Path::new(&self.join(custom, "Game.log")),
+                    false,
+                    strict,
+                    true,
+                )? || self.is_installed_channel_checked(custom, strict)?)
+            {
+                candidates.push((channel_of(custom), custom.to_string()));
+            }
+            bases.extend([f.dirname(custom), custom.to_string()]);
+        }
+        for (channel, folder) in &locations.launched {
+            if !locations.chosen_channel(channel) && channel_directory(folder, strict)? {
+                candidates.push((channel.clone(), folder.clone()));
+                bases.push(f.dirname(folder));
+            }
+        }
+        bases.extend(locations.auto_bases.iter().cloned());
+        let mut seen = HashSet::new();
+        for base in bases {
+            if base.is_empty() || !seen.insert(f.normcase(&base)) || !channel_directory(&base, strict)? {
+                continue;
+            }
+            for name in CHANNELS {
+                // The explicit folder replaces the other paths for that channel.
+                if locations.chosen_channel(name) {
+                    continue;
+                }
+                let folder = self.join(&base, name);
+                if channel_directory(&folder, strict)? {
+                    candidates.push((name.to_string(), folder));
+                }
+            }
+        }
+        candidates.sort_by_key(|(name, _)| channel_rank(name));
+        Ok(BackupGameLocations { active, candidates: without_linked(candidates, |(name, folder)| (name, folder)) })
     }
 
     /// The folders of the channel `name` that are there, also one this build does not know ([`CHANNELS`]): a folder

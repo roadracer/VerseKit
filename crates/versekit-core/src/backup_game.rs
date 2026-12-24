@@ -66,13 +66,17 @@ pub fn channels(paths: &Paths) -> Vec<(String, String)> {
 }
 
 fn channels_checked(paths: &Paths, strict: bool) -> io::Result<Vec<(String, String)>> {
+    Ok(preferred_channels(paths.backup_game_locations(strict)?.candidates))
+}
+
+fn preferred_channels(candidates: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for (name, folder, _) in paths.installed_channels_checked(strict)? {
+    for (name, folder) in candidates {
         if !found.iter().any(|(known, _)| *known == name) {
             found.push((name, folder));
         }
     }
-    Ok(found)
+    found
 }
 
 /// The folders of the character templates in the channel `folder`, without the ones that are the same folder under
@@ -157,12 +161,49 @@ pub fn bindings_all(paths: &Paths) -> Vec<Binding> {
 }
 
 pub(crate) fn bindings_all_checked(paths: &Paths, strict: bool) -> io::Result<Vec<Binding>> {
-    let channels = channels_checked(paths, strict)?;
-    let mut list = backup::bindings_checked(paths, None, strict)?;
-    for (channel, folder) in channels {
-        list.extend(channel_bindings_checked(paths, &channel, &folder, strict)?);
+    let locations = paths.backup_game_locations(strict)?;
+    let mut covered = Vec::<(String, String)>::new();
+    let mut legacy = Vec::new();
+    let mut list = Vec::new();
+    for (channel, folder) in locations.candidates {
+        let earlier = covered.iter().find(|(name, _)| *name == channel);
+        if !strict && earlier.is_some() {
+            continue;
+        }
+        let bindings = channel_bindings_checked(paths, &channel, &folder, strict)?;
+        if let Some((_, preferred)) = earlier {
+            if !bindings.is_empty() {
+                return Err(ambiguous_channel(&channel, preferred, &folder));
+            }
+            continue;
+        }
+        if !bindings.is_empty() && !valid_channel(&channel) {
+            if strict {
+                return Err(io::Error::other(format!("invalid channel name for {folder}")));
+            }
+            continue;
+        }
+        if locations.active.as_deref().is_some_and(|active| paths::same_place(active, &folder)) {
+            let prefix = format!("{CHANNELS_PREFIX}{channel}/");
+            legacy.extend(bindings.iter().filter_map(|binding| {
+                let name = binding.name.strip_prefix(&prefix)?;
+                (name == ACTIVE || name == GAME_SETTINGS || name.starts_with(PROFILES))
+                    .then(|| Binding { full: binding.full.clone(), name: format!("{}{name}", backup::CONTROLS) })
+            }));
+        }
+        covered.push((channel, folder));
+        list.extend(bindings);
     }
-    Ok(list)
+    legacy.extend(list);
+    Ok(legacy)
+}
+
+fn valid_channel(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn ambiguous_channel(channel: &str, preferred: &str, other: &str) -> io::Error {
+    io::Error::other(format!("channel {channel} resolves to {preferred}, but {other} contains player data"))
 }
 
 /// What a file of the game is.
@@ -387,18 +428,18 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
     let flavor = paths.host.flavor;
     let (members, mut skipped) = members(entries, flavor);
     let old_way = members.iter().all(|m| m.channel.is_none());
-    let installed = channels(paths);
-    let set_up = paths.game_folder();
+    let installed = if old_way {
+        Vec::new()
+    } else {
+        restore_channels(paths, &members).map_err(|error| BindingsError::Failed(error.to_string()))?
+    };
+    let set_up = if old_way { paths.game_folder() } else { None };
     let mut planned = Vec::new();
     for member in members {
         let (channel, folder) = match &member.channel {
             Some(name) => (name.clone(), installed.iter().find(|(known, _)| known == name).map(|(_, f)| f.clone())),
             None => {
-                let name = set_up
-                    .as_deref()
-                    .and_then(|folder| installed.iter().find(|(_, f)| same_folder(f, folder)).map(|(n, _)| n.clone()))
-                    .or_else(|| set_up.as_deref().map(|folder| flavor.basename(folder)))
-                    .unwrap_or_default();
+                let name = set_up.as_deref().map(|folder| flavor.basename(folder)).unwrap_or_default();
                 (name, set_up.clone())
             }
         };
@@ -427,10 +468,21 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
     Ok((planned, skipped, old_way))
 }
 
-/// Are the two folders the same (also under another spelling or as a link)?
-fn same_folder(a: &str, b: &str) -> bool {
-    let (x, y) = (paths::file_identity(a), paths::file_identity(b));
-    (x != (0, 0) && x == y) || a == b
+fn restore_channels(paths: &Paths, members: &[Member<'_>]) -> io::Result<Vec<(String, String)>> {
+    let mut installed = Vec::<(String, String)>::new();
+    for (name, folder) in paths.backup_game_locations(true)?.candidates {
+        if !members.iter().any(|member| member.channel.as_ref() == Some(&name)) {
+            continue;
+        }
+        if let Some((_, preferred)) = installed.iter().find(|(known, _)| *known == name) {
+            if !channel_bindings_checked(paths, &name, &folder, true)?.is_empty() {
+                return Err(ambiguous_channel(&name, preferred, &folder));
+            }
+        } else {
+            installed.push((name, folder));
+        }
+    }
+    Ok(installed)
 }
 
 /// The look before the files of the game of one channel are put back.

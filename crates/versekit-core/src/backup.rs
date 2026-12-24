@@ -2865,6 +2865,42 @@ pub(crate) mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn hobokit_refuses_unreadable_launcher_logs_even_if_cached() {
+        let (paths, dir) = paths_in("hobokit-locked-launcher-logs");
+        put(&paths, "Bauplaene/bestand.json", "{}");
+        let write = |id: &str| write_before_hobokit_update(&paths, "5.13.2 r1", &id.repeat(40));
+        let without_logs = write("1").unwrap();
+        let archives = without_logs.path().parent().unwrap().to_path_buf();
+        without_logs.keep();
+        let game = dir.join("nonstandard-install");
+        let logs = dir.join("rsilauncher").join("logs");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(game.join("Data.p4k"), b"installation marker").unwrap();
+        fs::write(game.join("user.cfg"), b"r_DisplayInfo = 2").unwrap();
+        for name in [crate::launcher_log::OLD_LOG_FILE, crate::launcher_log::LOG_FILE[2]] {
+            let file = logs.join(name);
+            fs::write(&file, format!("[Launcher::launch] Launching Star Citizen LIVE from ({})", game.display()))
+                .unwrap();
+            assert_eq!(crate::launcher_log::launched_folders(&paths, None).len(), 1);
+            let locked = fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
+            locked.try_lock().unwrap();
+            let result = write("2");
+            assert!(matches!(result, Err(WriteError::Failed(reason)) if reason.contains(file.to_str().unwrap())));
+            assert_eq!(fs::read_dir(&archives).unwrap().count(), 1);
+            drop(locked);
+            fs::remove_file(file).unwrap();
+        }
+        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(logs.clone()));
+        let result = write("3");
+        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
+        assert!(matches!(result, Err(WriteError::Failed(reason)) if reason.contains(logs.to_str().unwrap())));
+        assert_eq!(fs::read_dir(&archives).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn hobokit_checks_auto_detected_and_chosen_channels_before_packing() {
         let (_, dir) = paths_in("hobokit-channels");
         let home = dir.to_str().unwrap();
@@ -2915,7 +2951,7 @@ pub(crate) mod tests {
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         }
 
-        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(prior_ptu));
+        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(prior_ptu.clone()));
         let archive = write("6");
         DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
         let archive = archive.unwrap();
@@ -2925,6 +2961,11 @@ pub(crate) mod tests {
         }
         archive.verify().unwrap();
         archive.keep();
+        fs::write(prior_ptu.join("Game.log"), b"the game was played in the old PTU").unwrap();
+        fs::write(prior_ptu.join("user.cfg"), b"r_DisplayInfo = 3").unwrap();
+        assert_eq!(paths.game_folder().as_deref(), prior_ptu.to_str());
+        assert!(matches!(write("7"), Err(WriteError::Failed(reason)) if reason.contains("channel PTU")));
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 

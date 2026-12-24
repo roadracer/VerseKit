@@ -117,6 +117,110 @@ fn names_in(archive: &str) -> Vec<String> {
     zip::entries(&data).expect("zip").into_iter().map(|e| e.name).collect()
 }
 
+#[cfg(windows)]
+#[test]
+fn updater_backs_up_and_restores_exact_game_folders() {
+    for (from_launcher, name) in [(false, "PU-special"), (true, "LIVE"), (true, "PU-special")] {
+        let home = crate::testdir::fresh(&format!("backupgame-directory-{from_launcher}-{name}"));
+        let root = home.to_str().unwrap();
+        let data = home.join("data");
+        let dir = home.join("New").join(name);
+        let ptu = dir.with_file_name("PTU");
+        let stale = home.join("Old").join("LIVE");
+        for folder in [&data, &dir, &ptu, &stale] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let paths = Paths::new(
+            Host::new(
+                Flavor::Windows,
+                &[
+                    ("HOME", root),
+                    ("USERPROFILE", root),
+                    ("APPDATA", root),
+                    ("VERSEKIT_HOME", data.to_str().unwrap()),
+                    (game_start::ENV_NO_PROCESS, "1"),
+                ],
+                root,
+            )
+            .with_drives(&[]),
+        );
+        let setup = if from_launcher { &stale } else { &dir };
+        assert!(paths.set_setting("spiel_ordner", crate::jsonio::Value::str(setup.to_str().unwrap())));
+        put(&dir.join("Data.p4k").to_string_lossy(), b"fake installation");
+        let log = dir.join("Game.log");
+        put(&log.to_string_lossy(), b"fake game log");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+        if from_launcher {
+            let launcher_log = home.join("rsilauncher").join("logs").join(crate::launcher_log::OLD_LOG_FILE);
+            put(
+                &launcher_log.to_string_lossy(),
+                format!("[Launcher::launch] Launching Star Citizen LIVE from ({})", dir.display()).as_bytes(),
+            );
+        }
+        assert_eq!(paths.game_folder().as_deref(), dir.to_str());
+        let active = active(dir.to_str().unwrap());
+        let profile = profile(dir.to_str().unwrap(), "profile_a.xml");
+        let template = template(dir.to_str().unwrap(), "Pilotin.chf");
+        let cfg = dir.join("user.cfg");
+        let ptu_cfg = ptu.join("user.cfg");
+        for (path, bytes) in [
+            (active.as_str(), ACTIONMAPS.as_bytes()),
+            (profile.as_str(), PROFILE.as_bytes()),
+            (template.as_str(), TEMPLATE),
+            (cfg.to_str().unwrap(), b"sys_maxfps = 90"),
+            (ptu_cfg.to_str().unwrap(), b"sys_maxfps = 120"),
+        ] {
+            put(path, bytes);
+        }
+        let snapshot = backup::write_before_hobokit_update(&paths, "5.13.2 r1", &"1".repeat(40)).unwrap();
+        snapshot.verify().unwrap();
+        let archive = snapshot.path().to_str().unwrap().to_string();
+        snapshot.keep();
+        let names = names_in(&archive);
+        for name in [
+            "Steuerung/actionmaps.xml",
+            "Steuerung/mappings/profile_a.xml",
+            "Steuerung/Kanaele/LIVE/actionmaps.xml",
+            "Steuerung/Kanaele/LIVE/mappings/profile_a.xml",
+            "Steuerung/Kanaele/LIVE/CustomCharacters/Pilotin.chf",
+            "Steuerung/Kanaele/LIVE/user.cfg",
+            "Steuerung/Kanaele/PTU/user.cfg",
+        ] {
+            assert!(names.iter().any(|entry| entry == name), "{name} missing in {names:?}");
+        }
+        for path in [active.as_str(), profile.as_str(), template.as_str(), cfg.to_str().unwrap()] {
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_file(&ptu_cfg).unwrap();
+        if from_launcher {
+            // A second LIVE with player data cannot safely share one archive label or destination.
+            put(&stale.join("user.cfg").to_string_lossy(), b"sys_maxfps = 60");
+            let attempt = backup::write_before_hobokit_update(&paths, "5.13.2 r1", &"2".repeat(40));
+            assert!(matches!(attempt, Err(backup::WriteError::Failed(reason)) if reason.contains("channel LIVE")));
+            assert!(
+                matches!(restore(&paths, &archive, true), Err(BindingsError::Failed(reason)) if reason.contains("channel LIVE"))
+            );
+            assert!(!Path::new(&profile).exists());
+            std::fs::remove_file(stale.join("user.cfg")).unwrap();
+        }
+        let restored = restore(&paths, &archive, true).unwrap();
+        assert_eq!(restored.count, 5, "{restored:?}");
+        assert_eq!(restored.skipped, 0);
+        assert_eq!(read(&active), ACTIONMAPS);
+        assert_eq!(read(&profile), PROFILE);
+        assert_eq!(std::fs::read(&template).unwrap(), TEMPLATE);
+        assert!(read(cfg.to_str().unwrap()).contains("sys_maxfps = 90"));
+        assert!(read(ptu_cfg.to_str().unwrap()).contains("sys_maxfps = 120"));
+        assert_eq!(std::fs::read_dir(&stale).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 /// Every installed channel brings its `user.cfg`, its character templates and its controls along under its own name;
 /// the channel that is set up stands the old way too, so that older versions still find its controls.
 #[test]

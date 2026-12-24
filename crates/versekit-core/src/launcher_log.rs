@@ -36,6 +36,7 @@
 //! exists). [`launched_folders`] gives the folder of each channel named last, [`offer`] the one the game folder set
 //! should be changed to; the program never changes the setting by itself for it.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -171,13 +172,27 @@ pub const OLD_LOG_FILE: &str = "log.old.log";
 /// machine), and in the Wine prefix the archive lies in (Linux: `<prefix>/drive_c/users/<user>/AppData/Roaming/
 /// rsilauncher/logs`, the prefix found by going up from the archive to `drive_c`). Only folders that exist, each once.
 pub fn log_folders(paths: &Paths, archive: Option<&Path>) -> Vec<PathBuf> {
+    log_folders_checked(paths, archive, false).unwrap_or_default()
+}
+
+fn log_folders_checked(paths: &Paths, archive: Option<&Path>, strict: bool) -> io::Result<Vec<PathBuf>> {
     // A host with given drives looks at nothing of this computer, not at the launcher logs of its user either.
     let machine = if paths.host.drives_given() { None } else { crate::paths::global().host.var_set("APPDATA") };
-    log_folders_with(paths, archive, machine)
+    log_folders_with_checked(paths, archive, machine, strict)
 }
 
 /// [`log_folders`] with the `APPDATA` of the machine given.
+#[cfg(test)]
 fn log_folders_with(paths: &Paths, archive: Option<&Path>, machine: Option<&str>) -> Vec<PathBuf> {
+    log_folders_with_checked(paths, archive, machine, false).unwrap()
+}
+
+fn log_folders_with_checked(
+    paths: &Paths,
+    archive: Option<&Path>,
+    machine: Option<&str>,
+    strict: bool,
+) -> io::Result<Vec<PathBuf>> {
     let logs = |roaming: PathBuf| LOG_FILE[..2].iter().fold(roaming, |path, part| path.join(part));
     let mut found: Vec<PathBuf> = Vec::new();
     for base in paths.host.var_set("APPDATA").into_iter().chain(machine) {
@@ -186,20 +201,46 @@ fn log_folders_with(paths: &Paths, archive: Option<&Path>, machine: Option<&str>
     let drive_c = archive.and_then(|archive| {
         archive.ancestors().find(|folder| folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("drive_c")))
     });
-    if let Some(users) = drive_c.map(|drive| drive.join("users"))
-        && let Ok(entries) = std::fs::read_dir(&users)
-    {
-        let mut users: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
-        users.sort();
-        found.extend(users.into_iter().map(|user| logs(user.join("AppData").join("Roaming"))));
+    if let Some(drive) = drive_c {
+        found.extend(wine_log_folders(drive, strict)?);
     }
     let mut kept: Vec<PathBuf> = Vec::new();
     for folder in found {
-        if folder.is_dir() && !kept.contains(&folder) {
+        if !kept.contains(&folder) && log_directory_present(&folder, strict)? {
             kept.push(folder);
         }
     }
-    kept
+    Ok(kept)
+}
+
+fn log_directory_present(folder: &Path, strict: bool) -> io::Result<bool> {
+    if !strict {
+        return Ok(folder.is_dir());
+    }
+    let failed = |error| crate::joysticks::game_path_error(folder, error);
+    #[cfg(test)]
+    if crate::backup::tests::denied_channel_probe(folder) {
+        return Err(failed(io::ErrorKind::PermissionDenied.into()));
+    }
+    match std::fs::read_dir(folder) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(failed(error)),
+    }
+}
+
+fn wine_log_folders(drive: &Path, strict: bool) -> io::Result<Vec<PathBuf>> {
+    let users = drive.join("users");
+    let mut found = Vec::new();
+    for user in crate::paths::optional_dir_entries(&users, strict)? {
+        if !crate::joysticks::game_path_present(&user.path(), true, strict, true)? {
+            continue;
+        }
+        let roaming = user.path().join("AppData").join("Roaming");
+        found.push(LOG_FILE[..2].iter().fold(roaming, |path, part| path.join(part)));
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// The launcher's current log for `archive` ([`log_folders`]); `None` where there is none.
@@ -339,23 +380,22 @@ fn wine_folder(prefix: &Path, folder: &str) -> Option<String> {
 
 /// The folders the launcher's log may lie in: those of [`log_folders`], and (under Linux) in each Wine prefix of the
 /// usual places, since the folder of the game that tells the prefix may not be known yet (a first installation).
-fn log_places(paths: &Paths, near: Option<&Path>) -> Vec<PathBuf> {
-    let mut found = log_folders(paths, near);
+fn log_places(paths: &Paths, near: Option<&Path>, strict: bool) -> io::Result<Vec<PathBuf>> {
+    let mut found = log_folders_checked(paths, near, strict)?;
     if paths.host.flavor == Flavor::Posix {
-        for prefix in paths.wine_prefixes() {
-            let Ok(entries) = std::fs::read_dir(Path::new(&prefix).join("drive_c").join("users")) else { continue };
-            let mut users: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
-            users.sort();
-            for user in users {
-                let logs =
-                    LOG_FILE[..2].iter().fold(user.join("AppData").join("Roaming"), |path, part| path.join(part));
-                if logs.is_dir() && !found.contains(&logs) {
+        for prefix in paths.wine_prefixes_checked(strict)? {
+            let drive = Path::new(&prefix).join("drive_c");
+            if !crate::paths::game_directory(&drive, strict)? {
+                continue;
+            }
+            for logs in wine_log_folders(&drive, strict)? {
+                if !found.contains(&logs) && log_directory_present(&logs, strict)? {
                     found.push(logs);
                 }
             }
         }
     }
-    found
+    Ok(found)
 }
 
 /// The channel folders of a log file, read again only when the file changed.
@@ -375,6 +415,23 @@ fn read_named(file: &Path) -> Option<Vec<Named>> {
     Some(found)
 }
 
+fn read_named_checked(file: &Path, strict: bool) -> io::Result<Option<Vec<Named>>> {
+    if !strict {
+        return Ok(read_named(file));
+    }
+    // Open even on a cache hit: the backup must detect files that became unreadable.
+    let failed = |error| crate::joysticks::game_path_error(file, error);
+    match std::fs::metadata(file) {
+        Ok(meta) if meta.is_file() => {
+            let bytes = std::fs::read(file).map_err(failed)?;
+            Ok(Some(named_folders(&String::from_utf8_lossy(&bytes))))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(_) => Err(failed(io::ErrorKind::InvalidData.into())),
+        Err(error) => Err(failed(error)),
+    }
+}
+
 /// The folder of each channel the launcher named last, as a folder of this machine and installed there
 /// (`Data.p4k` or `StarCitizen.exe`), as (channel in capitals, folder), in the order of the channels. The newest line
 /// of a channel counts, whichever log it stands in (the moved one and the current one are both read); if that folder
@@ -383,26 +440,31 @@ fn read_named(file: &Path) -> Option<Vec<Named>> {
 ///
 /// `near` is a folder of the game when one is known: under Linux it tells the Wine prefix to look in first.
 pub fn launched_folders(paths: &Paths, near: Option<&Path>) -> Vec<(String, String)> {
-    launched_folders_checked(paths, near, |_| false).unwrap_or_default()
+    named_game_folders(paths, near, false)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, folder)| paths.is_installed_channel(folder))
+        .collect()
 }
 
-pub(crate) fn launched_folders_checked(
+/// The latest path named for each channel, including paths that still hold player data after uninstalling.
+pub(crate) fn named_game_folders(
     paths: &Paths,
     near: Option<&Path>,
-    strict: impl Fn(&str) -> bool,
-) -> std::io::Result<Vec<(String, String)>> {
+    strict_logs: bool,
+) -> io::Result<Vec<(String, String)>> {
     let mut lines: Vec<(Named, Option<PathBuf>)> = Vec::new();
-    for logs in log_places(paths, near) {
+    for logs in log_places(paths, near, strict_logs)? {
         let prefix = logs
             .ancestors()
             .find(|folder| folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("drive_c")))
             .and_then(Path::parent)
             .map(Path::to_path_buf);
-        for name in [OLD_LOG_FILE, LOG_FILE[2]] {
-            if let Some(found) = read_named(&logs.join(name)) {
-                lines.extend(found.into_iter().map(|line| (line, prefix.clone())));
-            }
-        }
+        // Read the current log first so a rotation cannot move it behind the scan.
+        // Keep the rotated log first when ordering records with equal timestamps.
+        let current = read_named_checked(&logs.join(LOG_FILE[2]), strict_logs)?;
+        let old = read_named_checked(&logs.join(OLD_LOG_FILE), strict_logs)?;
+        lines.extend(old.into_iter().chain(current).flatten().map(|line| (line, prefix.clone())));
     }
     // Oldest first (a stable sort: lines of one time keep the order of the logs).
     lines.sort_by(|a, b| a.0.when.cmp(&b.0.when));
@@ -418,9 +480,10 @@ pub(crate) fn launched_folders_checked(
             Flavor::Windows => Some(folder),
             Flavor::Posix => prefix.and_then(|prefix| wine_folder(&prefix, &folder)),
         };
-        if let Some(here) = here
-            && paths.is_installed_channel_checked(&here, strict(&channel))?
-        {
+        if let Some(here) = here {
+            if strict_logs && !paths.host.flavor.isabs(&here) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid launcher path {here}")));
+            }
             found.push((channel, here));
         }
     }
@@ -743,6 +806,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    #[test]
+    fn a_failed_wine_user_listing_is_distinct_from_a_missing_log() {
+        let home = crate::testdir::fresh("launcher-wine-user-listing");
+        let text = home.to_string_lossy().replace('\\', "/");
+        let paths = Paths::new(crate::paths::Host::new(Flavor::Posix, &[("HOME", &text)], &text).with_drives(&[]));
+        let drive = home.join("Games").join("star-citizen").join("drive_c");
+        std::fs::create_dir_all(&drive).unwrap();
+        assert!(named_game_folders(&paths, None, true).unwrap().is_empty());
+        let users = drive.join("users");
+        std::fs::write(&users, "file instead of a users directory").unwrap();
+        assert!(named_game_folders(&paths, None, true).unwrap_err().to_string().contains("users"));
+        assert!(launched_folders(&paths, None).is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     /// Reads the launcher log of the computer it runs on (reads only, nothing is written) and says in numbers and
     /// yes or no whether the lines were understood; it prints no folder. By hand:
     /// `cargo test -p versekit-core --lib the_real_log -- --ignored --nocapture`.
@@ -757,7 +835,7 @@ mod tests {
             &appdata,
         ));
         let mut lines = 0;
-        for folder in log_places(&paths, None) {
+        for folder in log_places(&paths, None, false).unwrap() {
             for name in [OLD_LOG_FILE, LOG_FILE[2]] {
                 lines += read_named(&folder.join(name)).map_or(0, |found| found.len());
             }
