@@ -14,7 +14,7 @@ conflicts=('versekit-bin' 'versekit-git')
 makedepends=('git' 'cargo' 'rust' 'pkgconf' 'cmake')
 depends=('glibc' 'gcc-libs' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'wayland')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('24eec9ef23925b7e186c3910ec48fc3059074561491caf2c7ec544f5d63aaaab')
 
 prepare() {
   cd "${pkgname}-${pkgver}"

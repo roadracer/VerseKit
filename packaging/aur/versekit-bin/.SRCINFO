@@ -1,0 +1,26 @@
+pkgbase = versekit-bin
+	pkgdesc = Companion for Star Citizen (prebuilt AppImage)
+	pkgver = 5.13.3
+	pkgrel = 1
+	url = https://github.com/roadracer/VerseKit
+	arch = x86_64
+	license = GPL-3.0-only
+	provides = versekit=5.13.3
+	conflicts = versekit
+	conflicts = versekit-git
+	depends = glibc
+	depends = gcc-libs
+	depends = libx11
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = libxcursor
+	depends = libxi
+	depends = libxrandr
+	depends = libxcb
+	depends = wayland
+	options = !strip
+	noextract = versekit-bin-5.13.3.AppImage
+	source = versekit-bin-5.13.3.AppImage::https://github.com/roadracer/VerseKit/releases/download/v5.13.3/VerseKit-x86_64.AppImage
+	sha256sums = 0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6
+
+pkgname = versekit-bin
