@@ -60,8 +60,15 @@ def digests(folder):
 
 def run(executable, log, environment, *args, succeeds=True, message=None):
     code = starten([str(executable), *quiet_flags, f"/LOG={log}", *args], env=environment)
-    lines = log.read_text(encoding="utf-8-sig", errors="replace")
     assert (code == 0) == succeeds, f"{log}: unexpected exit {code}"
+    # Inno's first uninstall process exits before the copy runs usPostUninstall.
+    deadline = time.monotonic() + 600
+    while True:
+        lines = log.read_text(encoding="utf-8-sig", errors="replace")
+        if lines.rstrip().endswith("Log closed."):
+            break
+        assert time.monotonic() < deadline, f"{log}: Inno Setup did not close the log after exit {code}"
+        time.sleep(0.5)
     if message:
         assert message in lines, f"{log}: expected {message!r}"
     return lines
