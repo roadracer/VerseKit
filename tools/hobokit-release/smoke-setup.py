@@ -77,6 +77,7 @@ def interactive_install(executable, log, settings, environment):
     user.EnumDesktopWindows.argtypes = [w.HANDLE, callback, w.LPARAM]
     user.EnumChildWindows.argtypes = [w.HWND, callback, w.LPARAM]
     user.IsWindowVisible.argtypes = [w.HWND]
+    user.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
     user.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM,
                                          w.UINT, w.UINT, ctypes.POINTER(ctypes.c_size_t)]
     user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -98,7 +99,7 @@ def interactive_install(executable, log, settings, environment):
         result = ctypes.c_size_t()
         user.SendMessageTimeoutW(window, 0x000D, len(value), ctypes.addressof(value),
                                  0x0002, 200, ctypes.byref(result))  # WM_GETTEXT, SMTO_ABORTIFHUNG
-        return value.value.replace("&", "")
+        return value.value.replace("&", "").strip()
 
     name = eindeutiger_name()
     codes = []
@@ -108,19 +109,26 @@ def interactive_install(executable, log, settings, environment):
     desktop = None
     try:
         pages = [
-            ("Вас приветствует Мастер установки HoboKit", "Далее >", "для текущего пользователя."),
-            ("Выбор папки установки", "Далее >", ""),
+            ("Вас приветствует Мастер установки HoboKit", "Далее", "для текущего пользователя."),
+            ("Выбор папки установки", "Далее", ""),
             ("Всё готово к установке", "Установить", ""),
             ("Завершение Мастера установки HoboKit", "Завершить", ""),
         ]
         for heading, button, detail in pages:
             deadline = time.monotonic() + 600
+            seen = set()
             while time.monotonic() < deadline and worker.is_alive():
                 if not desktop:
                     desktop = user.OpenDesktopW(name, 0, False, 0x0041)  # ENUMERATE | READOBJECTS
                 if desktop:
                     for window in controls(user.EnumDesktopWindows, desktop):
-                        visible = {caption(child): child for child in controls(user.EnumChildWindows, window)}
+                        name_buffer = ctypes.create_unicode_buffer(256)
+                        user.GetClassNameW(window, name_buffer, len(name_buffer))
+                        if name_buffer.value != "TWizardForm":
+                            continue
+                        visible = {label: child for child in controls(user.EnumChildWindows, window)
+                                   if (label := caption(child))}
+                        seen.update(visible)
                         if heading in visible and button in visible and any(detail in label for label in visible):
                             assert user.PostMessageW(visible[button], 0x00F5, 0, 0), button  # BM_CLICK
                             break
@@ -130,7 +138,7 @@ def interactive_install(executable, log, settings, environment):
                     break
                 time.sleep(0.25)
             else:
-                raise AssertionError(f"Wizard page missing: {heading!r}. Visible control text: {locals().get('visible')}")
+                raise AssertionError(f"Wizard page missing: {heading!r}. Visible control text: {sorted(seen)}")
         worker.join(timeout=60)
         assert codes == [0], codes
     finally:
