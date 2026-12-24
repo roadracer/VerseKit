@@ -58,22 +58,26 @@ impl ChannelPages {
     /// Reads every page from the data of the channel `paths` follow. The catalog of the blueprints is read once for
     /// the storage and the crafting page; the start of a running session is looked up here, so the head bar does not
     /// read the game log in the window.
-    fn read(paths: Paths, catalog_supply: Option<std::sync::Arc<dyn versekit_gamedata::list::Supply>>) -> ChannelPages {
+    fn read(
+        paths: Paths,
+        catalog_supply: Option<std::sync::Arc<dyn versekit_gamedata::list::Supply>>,
+        hobosec: bool,
+    ) -> ChannelPages {
         // The settings were written a moment ago: one look for every question of the pages.
         let read = paths.snapshot();
         let _catalog = versekit_core::catalog_cache::load_current_shared(&read);
-        let supply = SamplePage::values_supply(&read);
+        let supply = SamplePage::values_supply(&read, hobosec);
         let contracts = contract_log::LogData::load(&read);
         contracts.rescan(None);
         let _ = versekit_core::playtime::running_span(&read);
         ChannelPages {
             stock: stock_page::StockState::with_files(&read),
-            crafting: crafting_page::CraftingState::with_files(&read, supply.clone()),
+            crafting: crafting_page::CraftingState::with_sources(&read, supply.clone(), hobosec),
             farm: farm_page::FarmState::with_files(&read),
-            mining: mining_page::MiningState::with_files(&read).with_supply(supply),
+            mining: mining_page::MiningState::with_files(&read).with_supply(supply).with_local_only(hobosec),
             salvage: salvage_page::SalvageState::with_files(&read),
-            shopping: shopping_page::ShoppingState::with_files(&read),
-            telemetry: crate::telemetry_board::TelemetryBoard::with_files(&read),
+            shopping: shopping_page::ShoppingState::with_sources(&read, hobosec),
+            telemetry: crate::telemetry_board::TelemetryBoard::with_files(&read).with_local_only(hobosec),
             finance: finance_page::FinanceState::of(&read),
             contracts,
             stats: crate::statistics_page::StatsState::of(&read),
@@ -151,10 +155,11 @@ impl SamplePage {
         let supply = self.blueprints.catalog_supply();
         let (sender, receiver) = mpsc::channel();
         let job_paths = paths.working_copy();
+        let hobosec = self.hobosec;
         #[cfg(test)]
         let gate = self.channel_gate.take();
         let started = std::thread::Builder::new().name("kanalwechsel".into()).spawn_with_language(move || {
-            let pages = ChannelPages::read(job_paths, supply);
+            let pages = ChannelPages::read(job_paths, supply, hobosec);
             #[cfg(test)]
             if let Some(gate) = gate {
                 let _ = gate.recv();
@@ -165,7 +170,7 @@ impl SamplePage {
             // No thread to be had: read here, the window waits as before.
             versekit_core::errors::record("channel.thread", &error);
             let supply = self.blueprints.catalog_supply();
-            self.take_pages(ChannelPages::read(paths, supply));
+            self.take_pages(ChannelPages::read(paths, supply, hobosec));
             return;
         }
         self.channel_job = Some(ChannelJob { channel, receiver, again: false });

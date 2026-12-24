@@ -872,7 +872,7 @@ pub(crate) mod tests {
 
         page.apply_commands(&egui::Context::default(), vec![Command::SetUpdateVersion("5.0.1".into())]);
         let texts = look(&mut page);
-        assert!(shows(&texts, "VerseKit 5.0.1 ist da."), "the named version shows");
+        assert!(shows(&texts, "HoboKit 5.0.1 ist da."), "the named version shows");
         assert!(shows(&texts, "Update 5.0.1"));
         page.apply_commands(&egui::Context::default(), vec![Command::ShowUpdateBar(false)]);
         assert!(!shows(&look(&mut page), "ist da."), "the switch still takes the bar away");

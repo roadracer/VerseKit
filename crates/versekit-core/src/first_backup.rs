@@ -842,12 +842,13 @@ mod tests {
                 let text = language::with_language(lang, || failure.text());
                 assert!(text.contains("D:/x") && text.contains("kaputt") && !text.contains("ordnerschutz"), "{text}");
             }
-            assert!(!language::with_language(lang, || failed.text()).contains("VerseKit"), "no hint without reason");
+            let product = crate::edition::HOBOKIT_NAME;
+            assert!(!language::with_language(lang, || failed.text()).contains(product), "no hint without reason");
             let other = if lang == Lang::De { "anderen Ordner" } else { "another folder" };
             assert!(language::with_language(lang, || guarded.text()).contains(other));
             for failure in [&blocked, &locked] {
                 let text = language::with_language(lang, || failure.text());
-                assert!(!text.contains(other) && text.contains("VerseKit"), "{text}");
+                assert!(!text.contains(other) && text.contains(product), "{text}");
             }
         }
     }

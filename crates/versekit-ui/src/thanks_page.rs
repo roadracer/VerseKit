@@ -288,7 +288,7 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState) {
             );
             row.vertical(|col| {
                 if state.local_only {
-                    col.strong("HoboKit · Hobo Security");
+                    col.strong(t("h_credits_title"));
                     small(col, &t("h_credits_upstream"), color(scheme.sub));
                     small(
                         col,

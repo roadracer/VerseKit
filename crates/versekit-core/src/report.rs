@@ -1069,7 +1069,7 @@ mod tests {
             error("2026-10-19 09:00:00", "4.12.0", "alt", "alt kaputt", ""),
         ];
         let expected = "\
-VerseKit 5.0.0 · Bericht vom 21.10.2026, 09:05
+HoboKit 5.0.0 · Bericht vom 21.10.2026, 09:05
 
 Von                     Tester
 

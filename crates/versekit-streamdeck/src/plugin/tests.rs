@@ -420,7 +420,7 @@ fn without_verse_kit_every_key_says_so_and_a_press_gives_a_warning() {
     assert_eq!(events(&out, "setImage").len(), 1);
     let look = plugin.look(&plugin.keys["K1"].clone());
     assert_eq!(look.icon, "unplug");
-    assert_eq!(look.badge.expect("badge").word, "Kein VerseKit");
+    assert_eq!(look.badge.expect("badge").word, "Kein HoboKit");
     let out = plugin.on_event(&json!({"event": "keyDown", "context": "K1"}), &mut verse);
     assert_eq!(events(&out, "showAlert").len(), 1);
     // Back again: the key shows the state.
@@ -484,7 +484,7 @@ fn without_verse_kit_the_game_actions_press_the_kept_keys_and_show_their_german_
     let commands_before = verse.commands.len();
     let look = plugin.look(&plugin.keys["G"].clone());
     assert_eq!(look.label, "Waffenmodus umschalten", "the German name of the game, kept");
-    assert!(look.badge.is_none() && look.icon_tone != Tone::Warning, "no „Kein VerseKit“ on a game action: {look:?}");
+    assert!(look.badge.is_none() && look.icon_tone != Tone::Warning, "no „Kein HoboKit“ on a game action: {look:?}");
     let out = plugin.on_event(&json!({"event": "keyDown", "context": "G"}), &mut verse);
     assert!(events(&out, "showAlert").is_empty(), "{out:?}");
     plugin.on_event(&json!({"event": "keyUp", "context": "G"}), &mut verse);
@@ -492,7 +492,7 @@ fn without_verse_kit_the_game_actions_press_the_kept_keys_and_show_their_german_
     assert_eq!(keys.downs(), ["rctrl", "np_4", "lalt", "z", "lalt", "z"], "pressed by the plugin itself");
     assert_eq!(verse.commands.len(), commands_before, "nothing went to VerseKit");
     // A key of VerseKit itself says it needs VerseKit.
-    assert_eq!(plugin.look(&plugin.keys["O"].clone()).badge.expect("badge").word, "Kein VerseKit");
+    assert_eq!(plugin.look(&plugin.keys["O"].clone()).badge.expect("badge").word, "Kein HoboKit");
     // A plugin started anew without VerseKit has the kept keys and their language.
     let mut again = Plugin::new("PLUGIN", Vec::new());
     again.table = crate::table::Table::load(Some(&file), None);
@@ -669,7 +669,7 @@ fn without_any_kept_keys_a_game_action_presses_its_factory_key_with_its_short_na
     assert_eq!(keys.downs(), ["p", "lalt", "f6"], "the factory keys, Alt before F6");
     // An action the factory gives no key and nothing was kept for: it needs VerseKit once, and says so.
     plugin.on_event(&appear("N", Action::GameAction, json!({"aktion": "v_toggle_guns_mode"})), &mut verse);
-    assert_eq!(plugin.look(&plugin.keys["N"].clone()).badge.expect("badge").word, "Kein VerseKit");
+    assert_eq!(plugin.look(&plugin.keys["N"].clone()).badge.expect("badge").word, "Kein HoboKit");
 }
 
 /// 5.0 takes the mode keys only tapped (LIVE pressed): the plugin, not knowing the channel, taps the factory key of
@@ -1214,7 +1214,7 @@ fn a_game_action_the_game_takes_through_its_telemetry_needs_no_rights_and_no_bin
     // An action the game does not take stays as it was: blocked by the rights.
     plugin.on_event(&appear("K3", Action::GameAction, json!({"aktion": "v_shield_up"})), &mut verse);
     let blocked = plugin.look(&plugin.keys["K3"].clone());
-    assert_eq!(blocked.badge.expect("badge").word, "VerseKit als Admin");
+    assert_eq!(blocked.badge.expect("badge").word, "HoboKit als Admin");
 }
 
 #[test]
@@ -1282,7 +1282,7 @@ fn a_game_action_is_blocked_while_verse_kit_runs_as_admin_and_the_key_says_why()
     plugin.poll(&mut verse);
     plugin.on_event(&appear("K1", Action::GameAction, json!({"aktion": "v_lights"})), &mut verse);
     let look = plugin.look(&plugin.keys["K1"].clone());
-    assert_eq!((look.icon, look.badge.expect("badge").word.as_str()), ("shield-alert", "VerseKit als Admin"));
+    assert_eq!((look.icon, look.badge.expect("badge").word.as_str()), ("shield-alert", "HoboKit als Admin"));
     let out = plugin.on_event(&json!({"event": "keyDown", "context": "K1"}), &mut verse);
     assert_eq!(events(&out, "showAlert").len(), 1);
     assert!(without(&verse.commands).is_empty(), "the rights block it: no page of the keys");
@@ -1303,9 +1303,9 @@ fn a_game_action_without_the_right_to_send_keys_on_linux_says_so() {
 fn the_inspector_of_a_game_key_tells_the_way_out_where_the_rights_block_the_keys() {
     for (lang, blocked, word) in [
         ("de", "spiel_admin", "ohne „Als Administrator ausführen“"),
-        ("de", "admin", "Starte VerseKit ohne"),
+        ("de", "admin", "Starte HoboKit ohne"),
         ("en", "spiel_admin", "without \"Run as administrator\""),
-        ("en", "admin", "start VerseKit without"),
+        ("en", "admin", "start HoboKit without"),
         ("de", "linux_rechte", "sudo usermod -aG input $USER"),
         ("en", "linux_rechte", "/etc/udev/rules.d/60-versekit-uinput.rules"),
     ] {
@@ -3205,7 +3205,7 @@ fn the_version_key_shows_the_version_of_verse_kit_also_without_it_and_a_press_do
     plugin.on_event(&appear("V", Action::Version, json!({})), &mut verse);
     let word = versekit_core::streamdeck::version_word(env!("CARGO_PKG_VERSION"));
     let look = plugin.look(&plugin.keys["V"].clone());
-    assert_eq!((look.label.as_str(), look.badge.expect("badge").word), ("VerseKit", word.clone()));
+    assert_eq!((look.label.as_str(), look.badge.expect("badge").word), ("HoboKit", word.clone()));
     let out = plugin.on_event(&json!({"event": "keyDown", "context": "V"}), &mut verse);
     assert!(events(&out, "showAlert").is_empty() && without(&verse.commands).is_empty(), "nothing happens");
     verse.away = true;

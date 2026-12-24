@@ -109,9 +109,13 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
             ui.label(t("h_report_public_preview"));
             ui.strong(TITLE);
             let preview = report.preview();
-            egui::ScrollArea::vertical().id_salt("hobokit_public_report").max_height(240.0).show(ui, |ui| {
-                ui.add(TextEdit::multiline(&mut preview.as_str()).desired_width(f32::INFINITY));
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("hobokit_public_report")
+                .max_height(240.0)
+                .min_scrolled_height(80.0)
+                .show(ui, |ui| {
+                    ui.add(TextEdit::multiline(&mut preview.as_str()).desired_width(f32::INFINITY));
+                });
             ui.checkbox(&mut state.consent, t("h_report_consent"));
             if ui.add_enabled(state.consent, Button::new(&t("h_report_send"), ButtonKind::Strong, scheme)).clicked() {
                 state.send(ui.ctx());

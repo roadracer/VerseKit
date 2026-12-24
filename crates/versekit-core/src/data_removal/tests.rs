@@ -583,7 +583,7 @@ fn a_known_name_goes_only_in_the_subfolder_the_program_puts_it_in() {
 #[test]
 fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
     // Names that are no data of the program in its own subfolders, each with where it lies.
-    const NO_DATA: [&str; 15] = [
+    const NO_DATA: [&str; 17] = [
         // The build a test channel had, in its folder `Kanaele/<channel>`, which is cleared whole.
         "stand.txt",
         // The admin password of the org server: in the data folder of that server, which an org hosts on its own
@@ -603,6 +603,9 @@ fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
         legacy::UPDATE_SETUP_LOG,
         // The checksums beside a release.
         "SHA256SUMS.txt",
+        // The signed release manifest and ZIP are kept beside the program during an update.
+        "hobokit-update.json",
+        "release.zip",
         // Shipped with the program, read from its own folder.
         "signatur-ziffern.json",
         // The note of the original texts beside a translated file in the game folder.

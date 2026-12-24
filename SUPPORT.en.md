@@ -4,7 +4,7 @@
 
 ## Report from the app
 
-Open **Report a bug** at the bottom of the window. Describe the problem, review the preview, and confirm public publication. The report includes your description, HoboKit version, platform, and language. Remove personal details, keys, and codes. A GitHub account is unnecessary.
+Open **Report a problem** at the bottom of the window. Describe the problem, review the preview, and confirm public publication. The report includes your description, HoboKit version, platform, and language. Remove personal details, keys, and codes. A GitHub account is unnecessary.
 
 Once Hobo Security enables the relay, HoboKit displays the public issue number after publication. [Relay administration](tools/hobokit-issue-relay/README.md)
 

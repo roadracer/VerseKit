@@ -172,7 +172,12 @@ mod tests {
         for lang in [Lang::De, Lang::En] {
             let text = language::with_language(lang, || error.to_string());
             assert_eq!(text, language::t_in(lang, LOCKED_KEY), "{lang:?}");
-            assert!(text.contains("VerseKit") && !text.contains("makedirs") && !text.contains("gesperrt:"), "{text}");
+            assert!(
+                text.contains(crate::edition::HOBOKIT_NAME)
+                    && !text.contains("makedirs")
+                    && !text.contains("gesperrt:"),
+                "{text}"
+            );
         }
         // Counter-check: an error with the same kind that this lock did not make is no refused write.
         assert!(!refused(&io::Error::new(io::ErrorKind::PermissionDenied, "Zugriff verweigert")));

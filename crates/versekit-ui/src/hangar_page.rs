@@ -319,9 +319,12 @@ impl Default for HangarState {
 
 /// The ship list of UEX with the ships of the game data added that UEX does not know, and the slots of the game data
 /// with erkul's where those lack ([`ErkulShips::merged`]), as the equipment reads them.
-fn ship_lists(paths: &Paths) -> (UexShips, ErkulShips) {
+fn ship_lists(paths: &Paths, local_only: bool) -> (UexShips, ErkulShips) {
     let [game_file, _, erkul_file, _] = versekit_core::erkul_slots::ErkulData::files(paths);
     let game = ErkulShips::load(&game_file);
+    if local_only {
+        return (UexShips::default().with_ships_of(&game), game);
+    }
     let uex = UexShips::load(&paths.app_file(ships::UEX_FILE)).with_ships_of(&game);
     (uex, ErkulShips::merged(game, ErkulShips::load(&erkul_file)))
 }
@@ -334,14 +337,6 @@ fn modified(file: &str) -> Option<SystemTime> {
 pub const PAIRING_SETTINGS: [&str; 3] = ["s_hgl_an", "s_hgl_code", "s_hgl_erneuern"];
 
 impl HangarState {
-    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
-        self.local_only = local_only;
-        if local_only && self.way == Way::Browser {
-            self.way = Way::File;
-        }
-        self
-    }
-
     /// Unfolds the pairing settings: the way from the menu filter to a setting that lies in
     /// the fold "Kopplung verwalten".
     pub fn point_to_pairing(&mut self) {
@@ -374,9 +369,15 @@ impl HangarState {
     /// With own data: the ships of `hangar.json`, the UEX list and the
     /// stored slots of the same folder.
     pub fn with_file(paths: &Paths) -> HangarState {
+        Self::with_sources(paths, false)
+    }
+
+    pub(crate) fn with_sources(paths: &Paths, local_only: bool) -> HangarState {
         let file = paths.app_file(hangar::FILE);
-        versekit_core::fleet_analysis::remote::use_stored_once(paths);
-        let (uex, erkul) = ship_lists(paths);
+        if !local_only {
+            versekit_core::fleet_analysis::remote::use_stored_once(paths);
+        }
+        let (uex, erkul) = ship_lists(paths, local_only);
         let all_names = uex.choice_names();
         let names = ShipNames::with_paths(paths);
         let mut state = HangarState {
@@ -386,11 +387,16 @@ impl HangarState {
             all_names,
             names,
             paths: Some(Paths::new(paths.host.clone())),
-            stores: Arc::new(Stores::load(paths)),
+            stores: Arc::new(Stores::load_for(paths, local_only)),
+            local_only,
+            lookup: PriceLookup::with_local_only(local_only),
             ..HangarState::default()
         };
         let stored = paths.setting(SETTING_WAY);
         state.way = Way::ALL.into_iter().find(|way| stored.as_deref() == Some(way.stored())).unwrap_or_default();
+        if local_only && state.way == Way::Browser {
+            state.way = Way::File;
+        }
         state.reload();
         state
     }
@@ -574,9 +580,9 @@ impl HangarState {
             if let Some(paths) = &self.paths
                 && self.stores.changed(paths)
             {
-                self.stores = Arc::new(Stores::load(paths));
+                self.stores = Arc::new(Stores::load_for(paths, self.local_only));
                 // Slots fetched in the background show on the cards too.
-                (self.uex, self.erkul) = ship_lists(paths);
+                (self.uex, self.erkul) = ship_lists(paths, self.local_only);
                 self.all_names = self.uex.choice_names();
                 self.slots.clear();
                 self.stores.erkul.tidy_plans(&mut self.held.data);

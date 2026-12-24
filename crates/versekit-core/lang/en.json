@@ -1,6 +1,8 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
+  "h_credits_title": "HoboKit · Hobo Security",
+  "h_fit_missing": "The local game data does not include these slots.",
   "h_credits_upstream": "HoboKit is based on VerseKit, originally developed by Xharig.",
   "h_update_version": "HoboKit {version} · Hobo Security",
   "h_update_about": "Updates come from signed HoboKit releases.",
@@ -1416,7 +1418,7 @@
   "e_deckkraft": "Overlay opacity",
   "e_deckkraft_hilfe": "100 = solid, 30 = strongly see-through. With a single screen this lets you see the game underneath. Takes effect immediately.",
   "umzug_fertig": "{0} files copied to the new folder: {1}",
-  "nu_fertig": "Your data folder is now called HoboKit: {0}",
+  "nu_fertig": "Your data folder is now called VerseKit: {0}",
   "nu_bleibt_onedrive": "Your data folder {0} is in OneDrive and keeps its old name. You can move it with Browse.",
   "nu_bleibt_ziel": "Your data folder {0} keeps its old name because {1} already exists. Rename {1}, then it works.",
   "nu_bleibt_belegt": "Your data folder {0} is in use right now and keeps its old name for now.",

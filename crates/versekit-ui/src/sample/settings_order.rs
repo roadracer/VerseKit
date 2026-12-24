@@ -172,7 +172,7 @@ fn the_tabs_of_the_pages_hold_their_parts_and_old_keys_open_them() {
         ("hf_sichern", "hf_spieldaten", 1, 2, "s_si_sicherung", "s_pg_kopf"),
         ("hf_ordner", "hf_spieldaten", 1, 0, "s_ei_spielordner", "s_pg_kopf"),
         ("hf_tastenkuerzel", "hf_streamdeck", 0, 0, "s_hk_bild", "sd_s_gruppe"),
-        ("s_os_seite", "hf_verbindungen", 2, 1, "s_os_neu", "s_uex_token"),
+        ("s_os_seite", "hf_verbindungen", 2, 1, "s_os_verbinden", "s_uex_token"),
         ("k_basetool_verbindung", "hf_verbindungen", 2, 0, "k_basetool_verbindung", "s_os_neu"),
         // The old page of the game values: the tab Inhalt with the card of the telemetry displays.
         ("hf_spielwerte", "hf_overlay", 3, 0, "s_ov_zeige_dashboard", "s_ov_bei_bauplan"),

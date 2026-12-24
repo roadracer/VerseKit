@@ -5275,10 +5275,9 @@ mod tests {
         assert_eq!(bench.app.hangar_line(now), None);
     }
 
-    /// The hotkey of the handle search asks the info bar for the cursor while the bar is on the screen; without the
-    /// bar a hint row says where the search is.
+    /// Old handle-search shortcuts are ignored with and without the info bar.
     #[test]
-    fn the_hotkey_of_the_search_asks_the_bar_or_says_where_the_search_is() {
+    fn the_retired_handle_search_hotkey_is_ignored() {
         let mut bench = bench(Args::default(), false, None);
         let hint = language::t("ov_hk_suche_ohne_leiste");
         let hints = |app: &OverlayApp| {
@@ -5289,13 +5288,13 @@ mod tests {
         bench.search_key.send(()).unwrap();
         bench.app.take_news();
         assert!(!bench.app.info.key_asked(), "the bar is off: nothing to ask");
-        assert_eq!(hints(&bench.app), 1, "the hint row");
+        assert_eq!(hints(&bench.app), 0);
         (bench.app.settings.info_bar, bench.app.settings.info_bar_always) = (true, true);
         bench.search_key.send(()).unwrap();
         bench.search_key.send(()).unwrap();
         bench.app.take_news();
-        assert!(bench.app.info.key_asked(), "the bar is asked for the cursor");
-        assert_eq!(hints(&bench.app), 1, "no second hint");
+        assert!(!bench.app.info.key_asked(), "the bar is never asked to open the retired search");
+        assert_eq!(hints(&bench.app), 0);
     }
 
     /// The hotkey of the main window starts it where none runs, without a page to hand on (the started window shows
@@ -5552,7 +5551,7 @@ mod tests {
 
     /// A stock scan sounds by the stock it went to: a taken one in the own stock has its sound and a taken one in the
     /// stock of the unit another; a refused one sounds as any failure. The notice names the stock either way, and the
-    /// two keys are two scans that never run at once.
+    /// retired unit-stock hotkey is ignored.
     #[test]
     fn a_stock_scan_sounds_and_looks_by_its_stock() {
         use versekit_core::scan_notice::Target;
@@ -5586,7 +5585,7 @@ mod tests {
         assert_eq!(heard(Outcome::NoPlace(Target::Own)), (Some(Target::Own), vec![Cue::Failed]));
         assert_eq!(heard(Outcome::NotLogistician), (Some(Target::Unit), vec![Cue::Failed]));
         assert_eq!(heard(Outcome::Asked { target: Target::Own, candidates: 2 }), (Some(Target::Own), vec![Cue::Ask]));
-        // Each key clicks and, without a pointer to read at, says the game was not in front.
+        // The own-stock key reports that the game was not in front.
         bench.app.played.clear();
         bench.stock_own_key.send(()).unwrap();
         bench.app.take_news();
@@ -5594,7 +5593,7 @@ mod tests {
         bench.app.played.clear();
         bench.stock_unit_key.send(()).unwrap();
         bench.app.take_news();
-        assert_eq!(bench.app.played, [Cue::Press, Cue::Failed]);
+        assert!(bench.app.played.is_empty());
     }
 
     /// The jobs of the fabricator come to the open overlay while their switch is on, and the switch takes them away.
@@ -6656,6 +6655,7 @@ mod tests {
     fn a_control_request_changes_what_the_running_overlay_does() {
         let mut bench = bench(Args { game: true, ..Args::default() }, false, None);
         let app = &mut bench.app;
+        let initial = app.settings.clone();
         assert!(app.vis.game(), "started with the game counted as running");
         assert_eq!(app.update, None);
         app.apply_control(Control {
@@ -6681,7 +6681,7 @@ mod tests {
         bench.app.apply_control(Control::default());
         assert!(bench.app.vis.game(), "the real game state is back");
         assert_eq!(bench.app.update, None);
-        assert_eq!(bench.app.settings, Settings::default());
+        assert_eq!(bench.app.settings, initial);
     }
 
     #[test]

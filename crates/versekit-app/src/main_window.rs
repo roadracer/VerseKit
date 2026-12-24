@@ -997,7 +997,8 @@ mod tests {
         assert_eq!(versekit_core::language::test_run(&host), versekit_core::edition::IS_TEST_BUILD);
         assert_eq!(shown_title(false, &host), named);
         assert!(!shown_title(false, &host).contains(&versekit_core::language::t("s_testfassung")));
-        let copy = versioned_title(versekit_core::language::current(), true, versekit_core::edition::VERSION);
+        let copy =
+            versioned_title(versekit_core::language::current(), true, &versekit_core::edition::hobokit_version());
         assert!(shown_title(true, &host).starts_with(&copy), "the copy keeps its word");
     }
 }

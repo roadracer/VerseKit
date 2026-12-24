@@ -423,7 +423,7 @@ fn on_a_copy_of_the_data_the_background_only_looks_and_no_inner_name_reaches_the
         } else {
             "not placed in test mode"
         };
-        assert!(state.contains(calm) && said.contains("VerseKit"), "{state} / {said}");
+        assert!(state.contains(calm) && said.contains(crate::edition::HOBOKIT_NAME), "{state} / {said}");
         assert!(!state.contains("gesperrt") && !state.contains("locked"), "{state}");
         for text in [&state, &said] {
             for inner in ["makedirs", "replace", "copy2", "Schreiben gesperrt", "wird geholt", "being fetched"] {

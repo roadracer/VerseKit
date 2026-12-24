@@ -594,11 +594,15 @@ fn a_fetch_refused_on_a_copy_of_the_data_says_locked_and_writes_nothing_into_the
         let locked = if lang == Lang::De { "gesperrt: Im Testbetrieb" } else { "locked: In test mode" };
         assert!(state.contains(locked), "{state}");
         for text in [&said, &state] {
-            assert!(text.contains("VerseKit") && !text.contains("wird geholt") && !text.contains("being fetched"));
+            assert!(
+                text.contains(crate::edition::HOBOKIT_NAME)
+                    && !text.contains("wird geholt")
+                    && !text.contains("being fetched")
+            );
             assert!(INNER_NAMES.iter().all(|name| !text.contains(name)), "{text}");
         }
     }
-    assert!(state_de(&game, "luftwerft_de", None).contains("gesperrt: Im Testbetrieb schreibt VerseKit nicht"));
+    assert!(state_de(&game, "luftwerft_de", None).contains("gesperrt: Im Testbetrieb schreibt HoboKit nicht"));
 }
 
 #[test]

@@ -1169,7 +1169,7 @@ mod tests {
         versekit_core::writeguard::allow_under(None);
         assert_eq!(refused.err(), Some(translation::Problem::TestRun));
         let locked = tile(&page);
-        assert!(locked.contains("gesperrt: Im Testbetrieb schreibt VerseKit nicht in den Spielordner"), "{locked}");
+        assert!(locked.contains("gesperrt: Im Testbetrieb schreibt HoboKit nicht in den Spielordner"), "{locked}");
         assert!(!locked.contains("wird geholt") && !locked.contains("makedirs"), "{locked}");
 
         // Counter-check: while a fetch really runs, the tile says it is being fetched.

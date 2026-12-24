@@ -624,6 +624,12 @@ impl ErkulData {
         }
     }
 
+    /// Read only the slot and part data derived from the installed game.
+    pub fn load_local(paths: &Paths) -> ErkulData {
+        let [game_ships, game_parts, _, _] = ErkulData::files(paths);
+        ErkulData { ships: ErkulShips::load(&game_ships), parts: ErkulParts::load(&game_parts) }
+    }
+
     /// The name of a part for the plan (the identifier where erkul does not know it).
     pub fn part_name(&self, reference: &str) -> String {
         self.parts.get(reference).map_or_else(|| reference.to_string(), |p| p.name.clone())

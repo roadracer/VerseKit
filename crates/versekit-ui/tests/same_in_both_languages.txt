@@ -123,7 +123,6 @@ Rust · egui 0.37
 S{size} · {grade}
 UHD 125 %
 UHD 150 %
-VerseKit {version}
 VerseKit {} · {}
 
 # The phrase of the German game in its log, listed in the error report as it is.

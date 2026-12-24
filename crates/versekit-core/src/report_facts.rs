@@ -1518,7 +1518,7 @@ mod tests {
         );
         assert_eq!(
             scmdb_line_with(&paths, Lang::De, true, Some("versekit".into())),
-            format!("an, VerseKit lauscht auf {address}")
+            format!("an, HoboKit lauscht auf {address}")
         );
         // Through the real port: a bridge that listens is named, and after it stops nobody answers.
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
@@ -1553,7 +1553,7 @@ mod tests {
             }
         };
         assert!(bridge.start(setup));
-        let listening = format!("an, VerseKit lauscht auf {address}");
+        let listening = format!("an, HoboKit lauscht auf {address}");
         assert_eq!(line_becomes(&|line| line == listening), listening);
         bridge.stop();
         let after = line_becomes(&|line| line.starts_with("an, aber niemand lauscht"));

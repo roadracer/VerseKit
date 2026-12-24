@@ -1182,8 +1182,8 @@ pub(in crate::sample) mod tests {
     fn the_github_button_leads_to_the_project_in_both_languages() {
         let _language = crate::language_lock();
         for (choice, tip) in [
-            (language::Choice::De, "VerseKit auf GitHub: ein Stern hilft, dass mehr Spieler es finden"),
-            (language::Choice::En, "VerseKit on GitHub: a star helps more players find it"),
+            (language::Choice::De, "HoboKit auf GitHub: ein Stern hilft, dass mehr Spieler es finden"),
+            (language::Choice::En, "HoboKit on GitHub: a star helps more players find it"),
         ] {
             let mut bench = preview();
             language::set_thread_language(choice);
@@ -1191,7 +1191,7 @@ pub(in crate::sample) mod tests {
             bench.page.open_url = opens;
             let before = opened().len();
             bench.click(&language::t("hf_github"));
-            assert_eq!(opened()[before..], ["https://github.com/Xharig/VerseKit"]);
+            assert_eq!(opened()[before..], [versekit_core::hobosec::REPOSITORY]);
             assert_eq!(bench.notice(), Some(language::t("hf_github_auf")));
         }
     }

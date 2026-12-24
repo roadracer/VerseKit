@@ -292,6 +292,7 @@ pub struct CraftingState {
     /// The slots of the ships (the game data, erkul's for what they lack), for "fits into your ship" and the plan.
     erkul: ErkulData,
     erkul_seen: [Option<SystemTime>; 4],
+    local_only: bool,
     /// The plan: every part the farm list counts, and how often each item is planned.
     plan: plan::Plan,
     /// What "Deduct from stock" took, to take it back.
@@ -450,6 +451,7 @@ impl CraftingState {
             notes_seen: None,
             erkul: ErkulData::default(),
             erkul_seen: [None; 4],
+            local_only: false,
             plan: plan::Plan::default(),
             history: history::History::default(),
             looked_at: f64::NEG_INFINITY,
@@ -488,12 +490,23 @@ impl CraftingState {
     /// With own data: the values read last, the stock, the notes and the
     /// prices of the data folder; the new values are read in a thread.
     pub fn with_files(paths: &Paths, supply: Arc<dyn values_store::Supply>) -> CraftingState {
+        Self::with_sources(paths, supply, false)
+    }
+
+    pub(crate) fn with_sources(
+        paths: &Paths,
+        supply: Arc<dyn values_store::Supply>,
+        local_only: bool,
+    ) -> CraftingState {
         let mut state = CraftingState::empty(Some(Paths::new(paths.host.clone())));
+        state.local_only = local_only;
         state.fill = if paths.setting(SETTING_FILL).as_deref() == Some("worst") { Order::Worst } else { Order::Best };
         state.view = View::from_word(paths.setting(SETTING_VIEW).as_deref());
         state.plan.open = paths.setting_bool(SETTING_PLAN_OPEN, false);
-        state.prices = RawPrices::load(paths);
-        state.shop = crate::crafting_shop::ShopLine::new(Some(paths));
+        if !local_only {
+            state.prices = RawPrices::load(paths);
+            state.shop = crate::crafting_shop::ShopLine::new(Some(paths));
+        }
         let folder = paths.game_folder().map(std::path::PathBuf::from);
         let cache = paths.app_file(values_store::CACHE_FILE);
         let reads = supply.reads_archive();
@@ -503,7 +516,9 @@ impl CraftingState {
         }
         if reads {
             state.pending = start.rebuild.and_then(values_store::Rebuild::spawn);
-            state.fetch_prices(paths);
+            if !local_only {
+                state.fetch_prices(paths);
+            }
             if let Some(folder) = &folder {
                 state.read_names(folder.to_string_lossy().into_owned());
             }
@@ -847,9 +862,14 @@ impl CraftingState {
 
     fn reload_erkul(&mut self) {
         let Some(paths) = &self.paths else { return };
-        self.erkul_seen = ErkulData::files(paths).map(|file| Self::file_time(&file));
-        self.erkul = ErkulData::load(paths);
+        self.erkul_seen = self.slot_times(paths);
+        self.erkul = if self.local_only { ErkulData::load_local(paths) } else { ErkulData::load(paths) };
         self.ship_version += 1;
+    }
+
+    fn slot_times(&self, paths: &Paths) -> [Option<SystemTime>; 4] {
+        let files = ErkulData::files(paths);
+        std::array::from_fn(|index| if self.local_only && index >= 2 { None } else { Self::file_time(&files[index]) })
     }
 
     /// Reads the stock, the notes and the slots of the ships again when they changed on disk.
@@ -860,7 +880,7 @@ impl CraftingState {
         }
         self.looked_at = now;
         let Some(paths) = &self.paths else { return };
-        let erkul_changed = ErkulData::files(paths).map(|file| Self::file_time(&file)) != self.erkul_seen;
+        let erkul_changed = self.slot_times(paths) != self.erkul_seen;
         let (stock_changed, notes_changed) = (
             Self::file_time(&paths.app_file(stock::RAW_FILE)) != self.stock_seen,
             Self::file_time(&paths.app_file(NOTES_FILE)) != self.notes_seen,
@@ -1057,7 +1077,8 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut CraftingState, shared
     }
     let marks = state.book.with_collection(shared.have);
     state.refresh_ship_fit(shared.catalog);
-    if state.ship_fit.0 == ShipFit::NoData
+    if !state.local_only
+        && state.ship_fit.0 == ShipFit::NoData
         && let Some(paths) = &state.paths
     {
         // As for "fits into your ship": the slots are fetched, whichever page asks first.
@@ -1546,7 +1567,7 @@ fn item_head(
         {
             ui.label(sub(scheme, tn("s_od_bp_haben", &[Arg::Int(holders.len() as i64)])));
         }
-        if state.shop.show(ui, scheme, &item.entity, &item.basis).is_some() {
+        if !state.local_only && state.shop.show(ui, scheme, &item.entity, &item.basis).is_some() {
             action = Some(Action::ToShops);
         }
         fits_block(ui, scheme, state, shared.catalog, &item);
@@ -1574,6 +1595,7 @@ fn fits_block(ui: &mut Ui, scheme: &Scheme, state: &CraftingState, catalog: &Cat
     let (text, tint, muted) = match erkul_slots::fit_answer(slots, &blueprint.kind, blueprint.size, part, &ships) {
         FitAnswer::Silent => return,
         FitAnswer::EmptyHangar => (t("s_hg_passt_leer"), scheme.sub, true),
+        FitAnswer::NoData if state.local_only => (t("h_fit_missing"), scheme.gold, false),
         FitAnswer::NoData => {
             // The data is missing, so it is fetched, whichever page asks first; at most once per program run.
             if let Some(paths) = &state.paths {
@@ -3635,6 +3657,22 @@ mod tests {
             "plaetze": [{"art": "Cooler", "groesse": 1, "anzahl": 1}]}}}"#;
 
     #[test]
+    fn a_hobokit_profile_ignores_saved_external_slot_data() {
+        let eclipse = r#"{"schiffe": [{"name": "Eclipse", "hersteller": "Aegis Dynamics"}]}"#;
+        let (page, _) = fits_page("local-slots", eclipse, Some(SHIPS));
+        let entry = &hangar::ships(&page.notes)[0];
+        let paths = page.paths.as_ref().unwrap();
+        let id = || erkul_slots::ship_id(entry);
+        assert!(page.erkul.ships.from_fallback(id()));
+        let local = CraftingState::with_sources(paths, Arc::new(values_store::Offline), true);
+        assert!(erkul_slots::SlotTable::of(&local.erkul.ships, id()).is_none());
+        std::fs::write(paths.app_file(erkul_slots::GAME_SHIPS_FILE), SHIPS).unwrap();
+        let local = CraftingState::with_sources(paths, Arc::new(values_store::Offline), true);
+        assert!(erkul_slots::SlotTable::of(&local.erkul.ships, id()).is_some());
+        assert!(!local.erkul.ships.from_fallback(id()));
+    }
+
+    #[test]
     fn an_open_part_says_into_which_of_my_ships_it_goes_and_when_it_cannot_say() {
         let _language = crate::language_lock();
         set_thread_language(Choice::De);
@@ -3644,10 +3682,10 @@ mod tests {
         let shown = frame_with(&ctx, &mut page, &[], 900.0, &catalog);
         // Written out: the names of the values must be those of the text, or the braces would stand there.
         // No game data are read here, so the slots are erkul's and the ship says so.
-        assert!(shown.contains(&"Passt in deine Schiffe: Eclipse (3×) [laut erkul.games]".to_string()), "{shown:?}");
+        assert!(shown.contains(&"Passt in deine Schiffe: Eclipse (3×) [gespeichert]".to_string()), "{shown:?}");
         set_thread_language(Choice::En);
         let shown = frame_with(&ctx, &mut page, &[], 900.0, &catalog);
-        assert!(shown.contains(&"Fits your ships: Eclipse (3×) [per erkul.games]".to_string()), "{shown:?}");
+        assert!(shown.contains(&"Fits your ships: Eclipse (3×) [saved]".to_string()), "{shown:?}");
         assert!(!shown.iter().any(|s| s.contains('{') && s.contains('}')), "{shown:?}");
         set_thread_language(Choice::De);
 
@@ -3691,7 +3729,7 @@ mod tests {
         std::fs::write(file, game).unwrap();
         page.reload_erkul();
         let shown = frame_with(&ctx, &mut page, &[], 900.0, &catalog);
-        let said = "Passt in deine Schiffe: Eclipse (3×) [laut erkul.games], Gladius";
+        let said = "Passt in deine Schiffe: Eclipse (3×) [gespeichert], Gladius";
         assert!(shown.contains(&said.to_string()), "{shown:?}");
 
         // The pictures are kept for the eyes where `VERSEKIT_PICTURES` names a folder.

@@ -129,8 +129,8 @@ mod tests {
         for url in [
             "http://orga.hobosec.space/",
             "https://orga.hobosec.space:443/",
-            "https://orga.hobosec.space@third.example/",
-            "https://other@orga.hobosec.space/",
+            "https://orga.hobosec.space@third.example/", // privacy-ok: invalid URL in an allowlist test
+            "https://other@orga.hobosec.space/",         // privacy-ok: invalid URL in an allowlist test
             "https://orga.hobosec.space.third.example/",
             "https://child.orga.hobosec.space/",
             "https://orga.hobosec.space\\@third.example/",
@@ -140,7 +140,7 @@ mod tests {
             "https://github.com/roadracer/VerseKit/../elsewhere",
             "https://github.com/roadracer/VerseKit/%2e%2e/elsewhere",
             "https://github.com/roadracer/VerseKit/%252e%252e/elsewhere",
-            "https://github.com/roadracer/VerseKit@third.example/",
+            "https://github.com/roadracer/VerseKit@third.example/", // privacy-ok: invalid URL in an allowlist test
             "https://github.com/Xharig/VerseKit",
             "https://discord.gg/K8ECyhf4-other",
             "https://discord.gg/K8ECyhf4/",

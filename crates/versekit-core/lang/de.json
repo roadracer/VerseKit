@@ -1,6 +1,8 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
+  "h_credits_title": "HoboKit · Hobo Security",
+  "h_fit_missing": "In den lokalen Spieldaten fehlen Angaben zu diesen Steckplätzen.",
   "h_credits_upstream": "VerseKit wurde von Xharig entwickelt und bildet die Grundlage von HoboKit.",
   "h_update_version": "HoboKit {version} · Hobo Security",
   "h_update_about": "Updates stammen aus den signierten Veröffentlichungen von HoboKit.",
@@ -1416,7 +1418,7 @@
   "e_deckkraft": "Deckkraft des Overlays",
   "e_deckkraft_hilfe": "100 = blickdicht, 30 = stark durchscheinend. Wer nur einen Bildschirm hat, sieht so hindurch aufs Spiel. Wirkt sofort.",
   "umzug_fertig": "{0} Dateien in den neuen Ordner kopiert: {1}",
-  "nu_fertig": "Dein Datenordner heißt jetzt HoboKit: {0}",
+  "nu_fertig": "Dein Datenordner heißt jetzt VerseKit: {0}",
   "nu_bleibt_onedrive": "Dein Datenordner {0} liegt in OneDrive und behält seinen alten Namen. Verlegen kannst du ihn mit „Durchsuchen …“.",
   "nu_bleibt_ziel": "Dein Datenordner {0} behält seinen alten Namen, weil es {1} schon gibt. Benenn {1} um, dann klappt es.",
   "nu_bleibt_belegt": "Dein Datenordner {0} wird gerade benutzt und behält vorerst seinen alten Namen.",
@@ -1424,7 +1426,7 @@
   "nu_bleibt_anders": "Nach dem Umbenennen las sich die Einstellungsdatei anders. {0} heißt wieder wie vorher, es ist nichts verloren.",
   "nu_alt": "Dein Datenordner trägt noch einen alten Namen: {0}",
   "nu_knopf": "Jetzt umbenennen",
-  "nu_knopf_h": "Benennt den Datenordner in HoboKit um. Es wird nichts kopiert und nichts gelöscht.",
+  "nu_knopf_h": "Benennt den Datenordner in VerseKit um. Es wird nichts kopiert und nichts gelöscht.",
   "ablage_fehlt": "Datenordner nicht gefunden: {0}. HoboKit legt dort keinen neuen Ordner an, damit deine Daten nicht unbemerkt in einem leeren landen. Ist die Festplatte angeschlossen? Sonst wähle den Ordner unter „Installation & Pfade“ neu.",
   "ablage_fehlt_funde": "Datenordner nicht gefunden: {0}. HoboKit legt dort keinen neuen Ordner an. Ordner mit VerseKit-Daten gibt es hier: {1}. Wähle einen davon unter „Installation & Pfade“.",
   "ablage_laufwerk_fehlt": "Das Laufwerk {1} deines Datenordners {0} ist gerade nicht erreichbar, darum nimmt HoboKit keinen anderen Ordner und legt nichts an; starte HoboKit neu, sobald das Laufwerk wieder bereit ist.",

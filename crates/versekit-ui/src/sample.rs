@@ -3998,19 +3998,15 @@ impl SamplePage {
             Some(blueprints) => page.blueprints = blueprints,
             None => page.blueprints_none = true,
         }
-        page.hangar = hangar_page::HangarState::with_file(&paths).with_local_only(hobosec);
+        page.hangar = hangar_page::HangarState::with_sources(&paths, hobosec);
         page.game_texts = game_texts_page::GameTextsState::with_paths(&paths).with_local_only(hobosec);
         page.stock = stock_page::StockState::with_files(&paths);
-        let values_supply = if hobosec {
-            std::sync::Arc::new(versekit_gamedata::values_store::Offline) as _
-        } else {
-            Self::values_supply(&paths)
-        };
-        page.crafting = crafting_page::CraftingState::with_files(&paths, values_supply.clone());
+        let values_supply = Self::values_supply(&paths, hobosec);
+        page.crafting = crafting_page::CraftingState::with_sources(&paths, values_supply.clone(), hobosec);
         page.farm = farm_page::FarmState::with_files(&paths);
         page.mining = mining_page::MiningState::with_files(&paths).with_supply(values_supply).with_local_only(hobosec);
         page.salvage = salvage_page::SalvageState::with_files(&paths);
-        page.shopping = shopping_page::ShoppingState::with_files(&paths);
+        page.shopping = shopping_page::ShoppingState::with_sources(&paths, hobosec);
         page.memo_page = notes_page::NotesState::with_files(&paths);
         page.contested = contested_page::ContestedState::with_files(&paths).with_local_only(hobosec);
         page.server_status = crate::serverstatus_page::ServerStatusState::with_files(&paths);
@@ -4067,7 +4063,10 @@ impl SamplePage {
     }
 
     /// Where the game values come from; the tests of this crate never ask the network for them.
-    fn values_supply(paths: &Paths) -> std::sync::Arc<dyn versekit_gamedata::values_store::Supply> {
+    fn values_supply(paths: &Paths, hobosec: bool) -> std::sync::Arc<dyn versekit_gamedata::values_store::Supply> {
+        if hobosec {
+            return std::sync::Arc::new(versekit_gamedata::values_store::Offline);
+        }
         #[cfg(test)]
         {
             let _ = paths;
@@ -5458,7 +5457,7 @@ impl SamplePage {
 
     /// Shows the build's manual release page without reading or installing upstream releases.
     pub fn use_manual_releases(&mut self, url: &'static str) {
-        self.updates = update_page::UpdateUi::manual(versekit_core::edition::VERSION, url);
+        self.updates = update_page::UpdateUi::manual(&versekit_core::edition::hobokit_version(), url);
     }
 
     pub fn use_hobokit_updates(
@@ -12630,7 +12629,7 @@ mod tests {
         println!("report there after {} ms", waited.elapsed().as_millis());
         assert!(worst <= 0.5, "{worst:.0} zu breit");
         let state = page.diagnose.as_mut().expect("the page has a data folder");
-        assert!(state.shown_text().is_some_and(|t| t.starts_with("VerseKit ")), "the report is there");
+        assert!(state.shown_text().is_some_and(|t| t.starts_with("HoboKit ")), "the report is there");
         state.set_consent_for_test();
         state.send(&ctx);
         crate::wait_for(|| {

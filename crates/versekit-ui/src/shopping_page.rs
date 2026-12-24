@@ -99,6 +99,7 @@ pub(crate) struct Stores {
     /// The same parts as the shops page lists them, for the search inside a template.
     pub(crate) parts: Vec<CatalogItem>,
     seen: [Option<SystemTime>; 8],
+    local_only: bool,
 }
 
 impl Stores {
@@ -126,11 +127,25 @@ impl Stores {
             catalog: Vec::new(),
             parts: Vec::new(),
             seen: [None; 8],
+            local_only: false,
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn load(paths: &Paths) -> Stores {
+        Self::load_for(paths, false)
+    }
+
+    pub(crate) fn load_for(paths: &Paths, local_only: bool) -> Stores {
         let files = Stores::files(paths);
+        if local_only {
+            return Stores {
+                erkul: ErkulData::load_local(paths),
+                seen: std::array::from_fn(|index| if index >= 6 { file_time(&files[index]) } else { None }),
+                local_only,
+                ..Stores::empty()
+            };
+        }
         let parts = Catalog::load(paths).items();
         let catalog: Vec<ShopPart> = parts
             .iter()
@@ -152,12 +167,14 @@ impl Stores {
             catalog,
             parts,
             seen: std::array::from_fn(|k| file_time(&files[k])),
+            local_only,
         }
     }
 
     pub(crate) fn changed(&self, paths: &Paths) -> bool {
         let files = Stores::files(paths);
-        (0..files.len()).any(|k| file_time(&files[k]) != self.seen[k])
+        let start = if self.local_only { 6 } else { 0 };
+        (start..files.len()).any(|k| file_time(&files[k]) != self.seen[k])
     }
 }
 
@@ -225,9 +242,14 @@ pub(crate) struct PriceLookup {
     asked: HashMap<String, f64>,
     /// A lookup ended: the stores are read again.
     stale: bool,
+    local_only: bool,
 }
 
 impl PriceLookup {
+    pub(crate) fn with_local_only(local_only: bool) -> Self {
+        Self { local_only, ..Self::default() }
+    }
+
     /// Takes in a lookup that ended.
     pub(crate) fn poll(&mut self, ui: &Ui) {
         let Some(job) = &self.job else { return };
@@ -254,6 +276,9 @@ impl PriceLookup {
 
     /// Looks up the given parts, `(code, name)`, that no shop price is known for.
     pub(crate) fn ask(&mut self, ui: &Ui, paths: Option<&Paths>, wanted: Vec<(String, String)>) {
+        if self.local_only {
+            return;
+        }
         self.poll(ui);
         let Some(paths) = paths else { return };
         if self.job.is_some() {
@@ -353,11 +378,16 @@ pub(crate) fn saved_order(paths: &Paths) -> Vec<String> {
 impl ShoppingState {
     /// With own data: the fleet file and the stores of the data folder.
     pub fn with_files(paths: &Paths) -> ShoppingState {
+        Self::with_sources(paths, false)
+    }
+
+    pub(crate) fn with_sources(paths: &Paths, local_only: bool) -> ShoppingState {
         let mut state = ShoppingState {
             paths: Some(Paths::new(paths.host.clone())),
-            stores: Stores::load(paths),
+            stores: Stores::load_for(paths, local_only),
             ..ShoppingState::default()
         };
+        state.view.lookup = PriceLookup::with_local_only(local_only);
         state.view.fleet = hangar::empty();
         state.view.order = saved_order(paths);
         state.reload_fleet();
@@ -391,7 +421,8 @@ impl ShoppingState {
         let fleet_changed = file_time(&paths.app_file(FLEET_FILE)) != self.view.fleet_seen;
         // A part put in on the shops page shows here.
         let basket_changed = file_time(&paths.app_file(basket::FILE)) != self.view.basket_seen;
-        let stores = (self.view.lookup.stale || self.stores.changed(paths)).then(|| Stores::load(paths));
+        let stores = (self.view.lookup.stale || self.stores.changed(paths))
+            .then(|| Stores::load_for(paths, self.stores.local_only));
         if fleet_changed {
             self.reload_fleet();
         }

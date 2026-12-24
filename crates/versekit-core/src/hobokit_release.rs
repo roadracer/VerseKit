@@ -354,7 +354,7 @@ mod tests {
         assert!(redirect(&format!("{CDN}/github-production-release-asset/42/abcd-ef?token=a%2Bb"), MANIFEST).is_some());
         for url in [
             "https://release-assets.githubusercontent.com.evil/github-production-release-asset/42/a",
-            "https://release-assets.githubusercontent.com@outside.invalid/github-production-release-asset/42/a",
+            "https://release-assets.githubusercontent.com@outside.invalid/github-production-release-asset/42/a", // privacy-ok: invalid URL in an allowlist test
             "https://release-assets.githubusercontent.com/github-production-release-asset/42/%2e%2e",
             "https://github.com/Xharig/VerseKit/releases/download/hobokit-5.13.2-r1/hobokit-update.json",
             "https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.2-r1/other.zip",
