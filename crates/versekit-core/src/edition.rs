@@ -386,12 +386,18 @@ mod tests {
     #[test]
     fn this_process_and_the_other_processes_of_its_own_program_file_are_not_a_second_build() {
         let own = Path::new("C:/Test/release/versekit.exe");
+        // Windows takes another case and other separators for the same file; elsewhere the same text is the same file.
+        let spelled = if cfg!(windows) { "c:\\test\\release\\VERSEKIT.exe" } else { "C:/Test/release/versekit.exe" };
         let list = [
             process(99, "versekit.exe", Some("C:/Test/release/versekit.exe")),
             process(98, "versekit.exe", Some("C:/Test/release/versekit.exe")),
-            process(97, "versekit.exe", Some("c:\\test\\release\\VERSEKIT.exe")),
+            process(97, "versekit.exe", Some(spelled)),
         ];
         assert!(live_programs(&list, 99, Some(own)).is_empty(), "the windows and the overlay of the same file");
+        if !cfg!(windows) {
+            let other = [process(96, "versekit.exe", Some("C:/Test/Release/versekit.exe"))];
+            assert_eq!(live_programs(&other, 99, Some(own)), [96], "another case names another file here");
+        }
         assert_eq!(live_programs(&list[..1], 1, None), [99], "without the own file only the own process is known");
         assert!(
             live_programs(&list[..1], 99, None).is_empty(),

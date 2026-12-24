@@ -25,11 +25,11 @@ use serde_json::Value;
 use crate::conformance::Exchange;
 
 /// The tags of the server, and only those.
-pub const TAGS: &str = "https://api.github.com/repos/Xharig/VerseKit/git/matching-refs/tags/orgserver-v";
+pub const TAGS: &str = "https://api.github.com/repos/roadracer/VerseKit/git/matching-refs/tags/orgserver-v";
 /// The prefix of the server's git tags.
 pub const TAG_PREFIX: &str = "orgserver-v";
 /// Where the changes of a version are listed.
-pub const RELEASE_PAGE: &str = "https://github.com/Xharig/VerseKit/releases/tag/";
+pub const RELEASE_PAGE: &str = "https://github.com/roadracer/VerseKit/releases/tag/";
 /// Seconds between two checks.
 pub const INTERVAL: u64 = 86_400;
 
@@ -100,7 +100,7 @@ mod tests {
     fn only_the_servers_own_finished_releases_count() {
         let offer = newest(LIST.as_bytes(), "1.0.0").unwrap();
         assert_eq!(offer.version, "1.10.0", "the highest by number, not by text");
-        assert_eq!(offer.url, "https://github.com/Xharig/VerseKit/releases/tag/orgserver-v1.10.0");
+        assert_eq!(offer.url, "https://github.com/roadracer/VerseKit/releases/tag/orgserver-v1.10.0");
         assert_eq!(newest(LIST.as_bytes(), "1.10.0"), None, "nothing newer");
         let app_only = r#"[{"ref": "refs/tags/v9.0.0"}]"#;
         assert_eq!(newest(app_only.as_bytes(), "1.0.0"), None, "an app release is never a server update");

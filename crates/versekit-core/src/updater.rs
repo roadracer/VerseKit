@@ -41,14 +41,14 @@ use crate::version::{is_newer, is_prerelease, parts, prerelease_number};
 use crate::{errors, jsonio};
 
 /// The repository the releases come from.
-pub const REPO: &str = "Xharig/VerseKit";
+pub const REPO: &str = "roadracer/VerseKit";
 /// ⚠ Not `/releases/latest`: GitHub leaves the pre-releases out there, and every test version is one.
 /// 100 is the most one request returns; with 20 there was often not a single finished version among them.
-pub const API: &str = "https://api.github.com/repos/Xharig/VerseKit/releases?per_page=100";
+pub const API: &str = "https://api.github.com/repos/roadracer/VerseKit/releases?per_page=100";
 /// The repository of the test versions: binaries only, each release a normal one.
-pub const TEST_REPO: &str = "Xharig/VerseKit-Testfassungen";
+pub const TEST_REPO: &str = "roadracer/VerseKit-Testfassungen";
 /// The releases of the test versions.
-pub const TEST_API: &str = "https://api.github.com/repos/Xharig/VerseKit-Testfassungen/releases?per_page=100";
+pub const TEST_API: &str = "https://api.github.com/repos/roadracer/VerseKit-Testfassungen/releases?per_page=100";
 
 /// Where an own version asks for releases: a test version at the test versions and at the main repository, so
 /// that the finished version reaches it too; every other version only at the main repository.
@@ -56,7 +56,7 @@ pub fn sources(own: &str) -> &'static [&'static str] {
     if is_prerelease(own) && !is_coming_version(own) { &[TEST_API, API] } else { &[API] }
 }
 /// The page with all releases, for fetching by hand.
-pub const PAGE: &str = "https://github.com/Xharig/VerseKit/releases";
+pub const PAGE: &str = "https://github.com/roadracer/VerseKit/releases";
 /// What the servers see of the program.
 pub const USER_AGENT: &str = crate::net::USER_AGENT;
 /// The remembered releases, in `Intern`.

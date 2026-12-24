@@ -22,7 +22,7 @@ use crate::pypath::Flavor;
 use crate::testdir::Dir;
 
 const TAG: &str = "beta-v5.7.0-beta.1";
-const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download";
+const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download";
 const SETUP: &str = "VerseKit-Setup.exe";
 const PLAIN: &[u8] = b"MZ the installer of a beta, and some more bytes for the content";
 

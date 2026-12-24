@@ -2414,16 +2414,8 @@ impl SamplePage {
             let row_key = shown_table[g].1[r].0;
             if let Some((g, r)) = row_place(GENERAL, row_key) {
                 let (name, hint, choices) = GENERAL[g].1[r];
-                // The same row for every system: its name says Windows or the login.
-                let name = label(if name == "autostart_win" && !cfg!(windows) { "autostart_linux" } else { name });
-                // Without an icon next to the clock (off Windows) closing ends the window: the hint says so.
-                let hint = match hint {
-                    "s_tray_h" if !cfg!(windows) => "s_tray_h_ohne",
-                    // The message of the system is a Windows message on Windows, a desktop one elsewhere.
-                    "s_systemmeldung_h" if !cfg!(windows) => "s_systemmeldung_h_linux",
-                    other => other,
-                };
-                let hint = label(hint);
+                let name = label(key_of_this_system(name));
+                let hint = label(key_of_this_system(hint));
                 let choices: Vec<String> = choices.iter().map(|c| label(c)).collect();
                 settings::setting_row(ui, scheme, &name, &hint, false, |row| match (g, r) {
                     // Icon next to the clock, message of the system, menu entry: by system.
@@ -9631,6 +9623,18 @@ fn part_of_hit<'a>(filter: &str, group: &str, page: &'a str, hit: &str, sample: 
     })
 }
 
+/// The text key of a row's name or hint on this system: the rows of the settings are the same everywhere, some
+/// words are not. Without an icon next to the clock (off Windows) closing ends the window, and the message of the
+/// system is a Windows message on Windows, a desktop one elsewhere.
+fn key_of_this_system(key: &str) -> &str {
+    match key {
+        "autostart_win" if !cfg!(windows) => "autostart_linux",
+        "s_tray_h" if !cfg!(windows) => "s_tray_h_ohne",
+        "s_systemmeldung_h" if !cfg!(windows) => "s_systemmeldung_h_linux",
+        other => other,
+    }
+}
+
 /// [`nav_hits_gated`] over the parts `parts` of `page` only.
 fn nav_hits_of_parts(
     filter: &str,
@@ -9674,9 +9678,9 @@ fn nav_hits_of_parts(
                 {
                     continue;
                 }
-                let row = label(row);
+                let row = label(key_of_this_system(row));
                 if matches(&row)
-                    || matches(&label(hint))
+                    || matches(&label(key_of_this_system(hint)))
                     || matches(&label(title))
                     || choices.iter().any(|c| matches(&label(c)))
                 {
@@ -11650,12 +11654,12 @@ mod tests {
                 let mut texts: Vec<String> = vec![t(page), t(group)];
                 for (title, rows) in settings_of(page) {
                     for (row, hint, choices) in rows.iter() {
-                        let row = label(row);
+                        let row = label(key_of_this_system(row));
                         assert!(
                             nav_hits(&row.to_uppercase(), group, page).contains(&format!("{} › {row}", t(page))),
                             "{page}: setting {row} not shown as its own hit"
                         );
-                        texts.extend([label(title), row, label(hint)]);
+                        texts.extend([label(title), row, label(key_of_this_system(hint))]);
                         texts.extend(choices.iter().map(|c| label(c)));
                     }
                 }

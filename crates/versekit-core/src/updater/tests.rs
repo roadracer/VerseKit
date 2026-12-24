@@ -21,7 +21,7 @@ use crate::paths::Host;
 use crate::pypath::Flavor;
 use crate::testdir::Dir;
 
-const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download";
+const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download";
 
 /// A throwaway data folder (flat, through the variable), with more variables if wanted.
 fn paths_in(name: &str, extra: &[(&str, &str)]) -> (Dir, Paths) {
@@ -49,24 +49,24 @@ fn only_release_files_of_this_project_on_github_count() {
     for good in [
         format!("{BASE}/v5.0.0/VerseKit-Setup.exe"),
         format!("https://github.com/{}/releases/download/v4.12.2/VerseKit-Setup.exe", crate::legacy::OLD_REPO),
-        "https://GITHUB.com/xharig/versekit/releases/download/v5.0.0-rc1/SHA256SUMS.txt".to_string(),
-        "https://github.com/Xharig/VerseKit/releases/v5.0.0/VerseKit-Setup.exe".to_string(),
-        "https://github.com:443/Xharig/VerseKit/releases/download/v5.0.0/x.exe".to_string(),
+        "https://GITHUB.com/roadracer/versekit/releases/download/v5.0.0-rc1/SHA256SUMS.txt".to_string(),
+        "https://github.com/roadracer/VerseKit/releases/v5.0.0/VerseKit-Setup.exe".to_string(),
+        "https://github.com:443/roadracer/VerseKit/releases/download/v5.0.0/x.exe".to_string(),
     ] {
         assert!(url_ok(&good), "{good}");
     }
     for bad in [
-        "http://github.com/Xharig/VerseKit/releases/download/v5.0.0/VerseKit-Setup.exe",
-        "https://github.com.example.org/Xharig/VerseKit/releases/download/v5.0.0/x.exe",
-        "https://objects.githubusercontent.com/Xharig/VerseKit/releases/download/v5.0.0/x.exe",
+        "http://github.com/roadracer/VerseKit/releases/download/v5.0.0/VerseKit-Setup.exe",
+        "https://github.com.example.org/roadracer/VerseKit/releases/download/v5.0.0/x.exe",
+        "https://objects.githubusercontent.com/roadracer/VerseKit/releases/download/v5.0.0/x.exe",
         "https://github.com/Fremd/VerseKit/releases/download/v5.0.0/x.exe",
-        "https://github.com/Xharig/VerseKit/releases/download/v5.0.0/../../Fremd/x.exe",
-        "https://github.com/Xharig/VerseKit/releases/download/v5.0.0/%2e%2e/x.exe",
-        "https://github.com/Xharig/VerseKit/releases/download/v5.0.0/a/x.exe",
-        "https://github.com/Xharig/VerseKit/releases/download/v5.0.0/",
-        "https://github.com/Xharig/VerseKit/archive/v5.0.0.zip",
+        "https://github.com/roadracer/VerseKit/releases/download/v5.0.0/../../Fremd/x.exe",
+        "https://github.com/roadracer/VerseKit/releases/download/v5.0.0/%2e%2e/x.exe",
+        "https://github.com/roadracer/VerseKit/releases/download/v5.0.0/a/x.exe",
+        "https://github.com/roadracer/VerseKit/releases/download/v5.0.0/",
+        "https://github.com/roadracer/VerseKit/archive/v5.0.0.zip",
         "",
-        "github.com/Xharig/VerseKit/releases/download/v5.0.0/x.exe",
+        "github.com/roadracer/VerseKit/releases/download/v5.0.0/x.exe",
     ] {
         assert!(!url_ok(bad), "{bad}");
     }
@@ -237,7 +237,7 @@ fn a_window_that_only_reads_writes_no_error_down_when_the_list_cannot_be_had() {
 
 #[test]
 fn a_test_build_asks_the_test_versions_too_and_a_finished_one_does_not() {
-    let test_base = "https://github.com/Xharig/VerseKit-Testfassungen/releases/download";
+    let test_base = "https://github.com/roadracer/VerseKit-Testfassungen/releases/download";
     let (_dir, paths) = paths_in("updater-test-repo", &[]);
     let body = format!(
         r#"[{{"tag_name":"v5.0.0-rc3","published_at":"2026-11-05T10:00:00Z","prerelease":false,
@@ -256,7 +256,7 @@ fn a_test_build_asks_the_test_versions_too_and_a_finished_one_does_not() {
     let _ = check(&finished, &paths, "5.0.0", true, 2000.0);
     assert_eq!(finished.asked(), [API.to_string()]);
     // Another repository stays refused.
-    assert!(!url_ok("https://github.com/Xharig/VerseKit-Fremd/releases/download/v1/VerseKit-Setup.exe"));
+    assert!(!url_ok("https://github.com/roadracer/VerseKit-Fremd/releases/download/v1/VerseKit-Setup.exe"));
     assert!(url_ok(&format!("{test_base}/v5.0.0-rc3/SHA256SUMS.txt")));
 }
 

@@ -1594,19 +1594,19 @@ mod tests {
         let _language = crate::language_lock();
         let dir = super::super::real_data::folder("einrichtung-launcher");
         let text = dir.to_string_lossy().into_owned();
+        let (logs, games) = super::super::real_data::launcher_world(&dir);
         let (mine, theirs) =
-            (dir.join("Alt").join("StarCitizen").join("LIVE"), dir.join("Neu").join("StarCitizen").join("LIVE"));
+            (dir.join("Alt").join("StarCitizen").join("LIVE"), games.join("Neu").join("StarCitizen").join("LIVE"));
         for folder in [&mine, &theirs] {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(mine.join("Game.log"), "x").unwrap();
         std::fs::write(theirs.join("Data.p4k"), "x").unwrap();
         let (mine, theirs) = (mine.to_string_lossy().into_owned(), theirs.to_string_lossy().into_owned());
-        let logs = dir.join("rsilauncher").join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let line = format!(
             r#"{{ "t":"2026-11-13 10:00:00.000", "[main][info] ": "[Launcher::launch] Launching Star Citizen LIVE from ({})"  }},"#,
-            theirs.replace('\\', "\\\\")
+            super::super::real_data::as_the_launcher_logs(&games, &theirs)
         );
         std::fs::write(logs.join("log.log"), line).unwrap();
         let stored = Value::Object(vec![("spiel_ordner".into(), Value::str(mine.as_str()))]);

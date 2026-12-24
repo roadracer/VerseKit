@@ -2186,6 +2186,7 @@ mod tests {
 
     #[test]
     fn a_plan_line_names_the_action_and_what_happens() {
+        let _language = crate::language_lock();
         versekit_core::language::set_thread_language(versekit_core::language::Choice::De);
         let add = Item { action: "v_eject".into(), group: "g".into(), outcome: Outcome::Add("ralt+b".into()) };
         assert!(plan_line(&add, "Aussteigen").starts_with("Aussteigen: "));

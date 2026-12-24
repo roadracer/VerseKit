@@ -126,17 +126,27 @@ pub fn open_update(events: &[Event], archive: &Path) -> bool {
     });
     let archive = leading.as_deref().unwrap_or(archive);
     let Some((channel_folder, install)) = folders_of(archive) else { return false };
+    // Under Wine the launcher names its folders with drive letters, the archive is a path of this system: an
+    // archive below the `drive_c` of a prefix is also compared with the folder that letter means there.
+    let prefix = archive
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("drive_c")))
+        .and_then(Path::parent);
+    let is = |folder: &str, target: &str| {
+        folder_key(folder) == target
+            || prefix.and_then(|prefix| wine_folder(prefix, folder)).is_some_and(|here| folder_key(&here) == target)
+    };
     let channel_name = channel_folder.rsplit('\\').next().unwrap_or_default().to_string();
     let mut open = false;
     for event in events {
         match event {
             Event::Started(update) => {
-                if folder_key(&update.folder) == install && update.channel.to_lowercase() == channel_name {
+                if is(&update.folder, &install) && update.channel.to_lowercase() == channel_name {
                     open = true;
                 }
             }
             Event::Completed(update) => {
-                if folder_key(&update.folder) == channel_folder {
+                if is(&update.folder, &channel_folder) {
                     open = false;
                 }
             }
@@ -524,7 +534,23 @@ mod tests {
     const PATCH_END: &str = r#"{ "t":"2026-11-13 13:16:15.164", "[main][info] ": "[CigDataPatcher] Calling progress callback: installer@update-files-inside-p4k-end"  },
 { "t":"2026-11-13 13:16:15.221", "[main][info] ": "[PatcherPhase] Delta update completed (SC LIVE 4.10.3-live.13165946) in C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE"  },
 { "t":"2026-11-13 13:16:15.222", "[main][info] ": "[PatcherPhase] Transfer statistics complete."  },"#;
-    const LIVE: &str = r"C:\Program Files\Roberts Space Industries\StarCitizen\LIVE\Data.p4k";
+    /// The archive of that channel as the program names it: on Windows the launcher's own path, elsewhere the file in
+    /// the `drive_c` of the Wine prefix.
+    const LIVE: &str = if cfg!(windows) {
+        r"C:\Program Files\Roberts Space Industries\StarCitizen\LIVE\Data.p4k"
+    } else {
+        "/spiele/prefix/drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/Data.p4k"
+    };
+
+    #[test]
+    fn a_patch_named_with_the_drive_letter_of_wine_locks_the_archive_of_its_prefix() {
+        let archive =
+            Path::new("/spiele/prefix/drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/Data.p4k");
+        assert!(open_update(&events(PATCH_START), archive), "started, not ended");
+        assert!(!open_update(&events(&format!("{PATCH_START}\n{PATCH_END}")), archive), "ended");
+        let elsewhere = Path::new("/spiele/prefix/drive_c/Spiele/StarCitizen/LIVE/Data.p4k");
+        assert!(!open_update(&events(PATCH_START), elsewhere), "another folder of the prefix");
+    }
 
     #[test]
     fn the_lines_of_a_patch_are_read_with_channel_build_and_folder() {
@@ -655,7 +681,8 @@ mod tests {
         let logs =
             drive_c.join("users").join("spieler").join("AppData").join("Roaming").join("rsilauncher").join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        let install = live.parent().unwrap().to_string_lossy().replace('\\', "\\\\");
+        // What the launcher in the prefix writes: its own drive letter.
+        let install = r"C:\\Program Files\\Roberts Space Industries\\StarCitizen";
         let start = format!(
             r#"{{ "t":"2026-11-13 13:08:08.524", "[main][info] ": "[PatcherPhase] Starting delta update (SC LIVE 4.10.3-live.13165946) in {install} (statistics enabled: false)"  }},"#
         );
@@ -856,16 +883,42 @@ mod tests {
         assert!(lines > 0 && !launched.is_empty(), "the launcher of this computer names a folder it installed");
     }
 
+    /// A machine whose launcher names installed folders: its log folder, the folder the games lie below, and the way
+    /// its log writes such a folder. On Windows below the made-up `APPDATA`; elsewhere in a Wine prefix, with the
+    /// prefix's drive letter.
+    fn launching(name: &str) -> (PathBuf, Paths, PathBuf, PathBuf, impl Fn(&Path) -> String) {
+        let (home, paths) = machine(name, cfg!(windows));
+        let (logs, games) = if cfg!(windows) {
+            (home.join("rsilauncher").join("logs"), home.clone())
+        } else {
+            let drive_c = home.join(".wine").join("drive_c");
+            let roaming = drive_c.join("users").join("spieler").join("AppData").join("Roaming");
+            (roaming.join("rsilauncher").join("logs"), drive_c)
+        };
+        std::fs::create_dir_all(&logs).unwrap();
+        let below = games.clone();
+        let logged = move |folder: &Path| {
+            let text = if cfg!(windows) {
+                folder.to_string_lossy().into_owned()
+            } else {
+                let rest = folder.strip_prefix(&below).expect("in the prefix");
+                format!("C:\\{}", rest.to_string_lossy().replace('/', "\\"))
+            };
+            text.replace('\\', "\\\\")
+        };
+        (home, paths, logs, games, logged)
+    }
+
     /// The newest line of a channel wins, whichever log it is in.
     #[test]
     fn the_newest_line_of_a_channel_wins() {
-        let (home, paths) = machine("neueste", true);
-        let games = home.join("Spiele");
+        let (home, paths, logs, root, logged) = launching("neueste");
+        let games = root.join("Spiele");
         let make = |name: &str| {
             let live = games.join(name).join("StarCitizen").join("LIVE");
             std::fs::create_dir_all(&live).unwrap();
             std::fs::write(live.join("Data.p4k"), "x").unwrap();
-            live.to_string_lossy().replace('\\', "\\\\")
+            logged(&live)
         };
         let (old, new) = (make("alt"), make("neu"));
         let line = |when: &str, folder: &str| {
@@ -873,8 +926,6 @@ mod tests {
                 r#"{{ "t":"{when}", "[main][info] ": "[Launcher::launch] Launching Star Citizen LIVE from ({folder})"  }},"#
             )
         };
-        let logs = home.join("rsilauncher").join("logs");
-        std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join(OLD_LOG_FILE), line("2026-11-01 10:00:00.000", &old)).unwrap();
         std::fs::write(logs.join("log.log"), line("2026-11-13 10:00:00.000", &new)).unwrap();
         let expected = games.join("neu").join("StarCitizen").join("LIVE").to_string_lossy().into_owned();
@@ -892,18 +943,16 @@ mod tests {
     /// The offer: only for another folder of the same channel, and only when the launcher's one is installed.
     #[test]
     fn another_folder_is_offered_only_for_the_channel_of_the_one_set() {
-        let (home, paths) = machine("angebot", true);
-        let real = home.join("Echt").join("StarCitizen").join("LIVE");
-        let old = home.join("Alt").join("StarCitizen").join("LIVE");
+        let (home, paths, logs, root, logged) = launching("angebot");
+        let real = root.join("Echt").join("StarCitizen").join("LIVE");
+        let old = root.join("Alt").join("StarCitizen").join("LIVE");
         for folder in [&real, &old] {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("Data.p4k"), "x").unwrap();
         }
-        let logs = home.join("rsilauncher").join("logs");
-        std::fs::create_dir_all(&logs).unwrap();
         let line = format!(
             r#"{{ "t":"2026-11-13 10:00:00.000", "[main][info] ": "[Launcher::launch] Launching Star Citizen LIVE from ({})"  }},"#,
-            real.to_string_lossy().replace('\\', "\\\\")
+            logged(&real)
         );
         std::fs::write(logs.join("log.log"), line).unwrap();
         let real_text = real.to_string_lossy().into_owned();

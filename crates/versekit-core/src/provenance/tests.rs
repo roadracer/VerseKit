@@ -89,7 +89,7 @@ fn a_run_on_a_branch_of_the_repository_counts_for_any_tag() {
 #[test]
 fn the_signer_counts_for_the_tag_or_a_branch_only() {
     let ours = Builder::release("v5.11.0");
-    let base = "https://github.com/Xharig/VerseKit/.github/workflows/release.yml@";
+    let base = "https://github.com/roadracer/VerseKit/.github/workflows/release.yml@";
     for (signer, counts) in [
         (format!("{base}refs/tags/v5.11.0"), true),
         (format!("{base}refs/heads/main"), true),
@@ -98,18 +98,18 @@ fn the_signer_counts_for_the_tag_or_a_branch_only() {
         (format!("{base}refs/heads/"), false),
         (format!("{base}refs/pull/1/merge"), false),
         (format!("{base}refs/tags/v5.11.0x"), false),
-        ("https://github.com/Xharig/VerseKit/.github/workflows/beta.yml@refs/heads/main".to_string(), false),
-        ("https://github.com/Xharig/VerseKit/.github/workflows/beta.yml@refs/tags/v5.11.0".to_string(), false),
+        ("https://github.com/roadracer/VerseKit/.github/workflows/beta.yml@refs/heads/main".to_string(), false),
+        ("https://github.com/roadracer/VerseKit/.github/workflows/beta.yml@refs/tags/v5.11.0".to_string(), false),
         ("https://github.com/Fremd/VerseKit/.github/workflows/release.yml@refs/heads/main".to_string(), false),
-        ("https://github.com/Xharig/VerseKit-x/.github/workflows/release.yml@refs/heads/main".to_string(), false),
-        ("https://github.com/Xharig/VerseKit/.github/workflows/release.yml.evil@refs/heads/main".to_string(), false),
+        ("https://github.com/roadracer/VerseKit-x/.github/workflows/release.yml@refs/heads/main".to_string(), false),
+        ("https://github.com/roadracer/VerseKit/.github/workflows/release.yml.evil@refs/heads/main".to_string(), false),
         (String::new(), false),
     ] {
         assert_eq!(ours.signer_ok(&signer), counts, "{signer}");
     }
     // The beta workflow runs on tags only: its tag counts, a branch does not.
     let beta = Builder::release("beta-v5.12.0-beta.1");
-    let beta_base = "https://github.com/Xharig/VerseKit/.github/workflows/beta.yml@";
+    let beta_base = "https://github.com/roadracer/VerseKit/.github/workflows/beta.yml@";
     assert!(beta.signer_ok(&format!("{beta_base}refs/tags/beta-v5.12.0-beta.1")));
     assert!(!beta.signer_ok(&format!("{beta_base}refs/heads/main")));
     assert!(!beta.signer_ok(&format!("{base}refs/heads/main")), "the release workflow is no beta");
@@ -220,10 +220,10 @@ fn a_broken_checksum_asks_nobody() {
 #[test]
 fn the_release_builder_names_tag_workflow_and_api() {
     let ours = Builder::release("v5.1.0");
-    assert_eq!(ours.signer(), "https://github.com/Xharig/VerseKit/.github/workflows/release.yml@refs/tags/v5.1.0");
+    assert_eq!(ours.signer(), "https://github.com/roadracer/VerseKit/.github/workflows/release.yml@refs/tags/v5.1.0");
     assert_eq!(
         ours.api_url(&"AB".repeat(32)),
-        format!("https://api.github.com/repos/Xharig/VerseKit/attestations/sha256:{}", "ab".repeat(32))
+        format!("https://api.github.com/repos/roadracer/VerseKit/attestations/sha256:{}", "ab".repeat(32))
     );
     for outcome in
         [Outcome::Verified, Outcome::Missing, Outcome::Unverified("x".into()), Outcome::Unreachable("y".into())]

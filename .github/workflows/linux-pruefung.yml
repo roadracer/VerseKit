@@ -4,8 +4,7 @@
 # job ends red when any step was red.
 #
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
-# inside `run:` (values come through `env:`), the deploy key of the p4kx repository only through ssh-agent,
-# never printed and never part of an artifact.
+# inside `run:` (values come through `env:`). p4kx is public and fetched over HTTPS.
 
 name: Linux-Pruefung
 
@@ -31,24 +30,15 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Git and SSH for the checkout and for p4kx
+      - name: Git for the checkout
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends git openssh-client ca-certificates
+          apt-get install -y -qq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd  # v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.P4KX_DEPLOY_KEY }}
-
-      - name: Fetch p4kx over SSH
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global url."ssh://git@github.com/p4kx-org/".insteadOf "https://github.com/p4kx-org/"
-          # The bare container knows no host keys; this is the ed25519 key GitHub publishes for github.com.
-          mkdir -p /etc/ssh
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> /etc/ssh/ssh_known_hosts
+      - name: Git trusts the checkout in the container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Tools and Rust
         run: |

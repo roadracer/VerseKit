@@ -6,6 +6,16 @@ Alle wichtigen Änderungen an diesem Projekt werden hier dokumentiert.
 
 Das Projekt nutzt SemVer: `MAJOR.MINOR.PATCH`.
 
+## v5.13.3 - 2026-12-24
+
+> 5.13.3 stellt Updates, Herkunftsprüfung und Builds auf den Fork `roadracer/VerseKit` um.
+
+### Geändert
+
+- **Updates aus dem Fork:** Releaseliste, Download-Adressen, Herkunftsprüfung (Sigstore), Stern-Link und die Update-Abfrage des Org-Servers zeigen auf `roadracer/VerseKit` statt auf das Original.
+- **Builds ohne Deploy-Schlüssel:** Die Workflows holen das öffentliche p4kx über HTTPS statt per SSH mit einem Geheimnis.
+- **AUR-Pakete vorbereitet:** `packaging/aur/versekit-bin` und `packaging/aur/versekit` bauen die AppImage-Fassung bzw. das Programm aus dem Quelltext.
+
 ## v5.13.2 - 2026-12-23
 
 > 5.13.2 behebt einen Fehler beim ersten Start, wenn Windows den Ordner „Dokumente“

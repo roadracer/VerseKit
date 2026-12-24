@@ -1,0 +1,31 @@
+# Maintainer: roadracer
+# Prebuilt AppImage from the GitHub release; unpacked into /opt so FUSE is not needed.
+
+pkgname=versekit-bin
+_pkgname=VerseKit
+pkgver=5.13.3
+pkgrel=1
+pkgdesc="Companion for Star Citizen (prebuilt AppImage)"
+arch=('x86_64')
+url="https://github.com/roadracer/VerseKit"
+license=('GPL-3.0-only')
+provides=("versekit=$pkgver")
+conflicts=('versekit' 'versekit-git')
+depends=('glibc' 'gcc-libs' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'wayland')
+options=('!strip')
+source=("${pkgname}-${pkgver}.AppImage::${url}/releases/download/v${pkgver}/${_pkgname}-x86_64.AppImage")
+noextract=("${pkgname}-${pkgver}.AppImage")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}"
+  chmod +x "${pkgname}-${pkgver}.AppImage"
+  "./${pkgname}-${pkgver}.AppImage" --appimage-extract >/dev/null
+
+  install -d "${pkgdir}/opt/versekit" "${pkgdir}/usr/bin" \
+    "${pkgdir}/usr/share/applications" "${pkgdir}/usr/share/icons/hicolor/256x256/apps"
+  cp -a squashfs-root/. "${pkgdir}/opt/versekit/"
+  ln -s /opt/versekit/AppRun "${pkgdir}/usr/bin/versekit"
+  install -Dm644 squashfs-root/versekit.desktop "${pkgdir}/usr/share/applications/versekit.desktop"
+  install -Dm644 squashfs-root/versekit.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/versekit.png"
+}

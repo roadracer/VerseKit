@@ -1556,7 +1556,8 @@ pub(in crate::sample) mod tests {
         let mut bench = Bench::new(page);
         bench.height = 3000.0;
         bench.page.overlay_runs = || true;
-        // The handle search without its picker: the one of the picture is the third of the page.
+        // The handle search without its picker: the one of the picture is the last of the page, behind the one of the
+        // refinery where that terminal can be read.
         bench.page.search_hotkey_on = false;
         bench.page.go_to("hf_streamdeck");
         let texts = bench.settle();
@@ -1571,7 +1572,8 @@ pub(in crate::sample) mod tests {
             return;
         }
         let strg = language::t("s_ei_taste_strg");
-        bench.click_nth(&strg, 2);
+        let scan_pickers = usize::from(versekit_core::refinery_scan::screen::supported());
+        bench.click_nth(&strg, 1 + scan_pickers);
         bench.settle();
         assert_eq!(current(&bench.page).as_deref(), Some("Strg+Alt+Umschalt+B"));
         let said = bench.page.pin_notice.as_ref().map(|(_, text)| text.clone());
@@ -1582,7 +1584,7 @@ pub(in crate::sample) mod tests {
         let shown_key = crate::sample::glance_tiles::hotkey_in(language::current(), "Strg+Alt+Umschalt+B");
         assert_eq!(bench.page.mining.scanner.hotkey.as_deref(), Some(shown_key.as_str()));
         for word in [strg.clone(), "Alt".to_string(), language::t("s_ei_taste_umschalt")] {
-            bench.click_nth(&word, 2);
+            bench.click_nth(&word, 1 + scan_pickers);
             bench.settle();
         }
         assert_eq!(current(&bench.page).as_deref(), Some("Umschalt+B"), "the last one stays");
@@ -2900,19 +2902,19 @@ pub(in crate::sample) mod tests {
         let _language = crate::language_lock();
         let dir = super::super::real_data::folder("launcher-knopf");
         let text = dir.to_string_lossy().into_owned();
+        let (logs, games) = super::super::real_data::launcher_world(&dir);
         let (mine, theirs) =
-            (dir.join("Alt").join("StarCitizen").join("LIVE"), dir.join("Neu").join("StarCitizen").join("LIVE"));
+            (dir.join("Alt").join("StarCitizen").join("LIVE"), games.join("Neu").join("StarCitizen").join("LIVE"));
         for folder in [&mine, &theirs] {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(mine.join("Game.log"), "x").unwrap();
         std::fs::write(theirs.join("Data.p4k"), "x").unwrap();
         let (mine, theirs) = (mine.to_string_lossy().into_owned(), theirs.to_string_lossy().into_owned());
-        let logs = dir.join("rsilauncher").join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let line = format!(
             r#"{{ "t":"2026-11-13 10:00:00.000", "[main][info] ": "[Launcher::launch] Launching Star Citizen LIVE from ({})"  }},"#,
-            theirs.replace('\\', "\\\\")
+            super::super::real_data::as_the_launcher_logs(&games, &theirs)
         );
         std::fs::write(logs.join("log.log"), line).unwrap();
         let stored = Value::Object(vec![("spiel_ordner".into(), Value::str(mine.as_str()))]);

@@ -814,11 +814,12 @@ pub fn make_dirs(folder: &str) -> io::Result<()> {
 
 pub(crate) fn check_making_dirs(folder: &str) -> io::Result<()> {
     writeguard::check("makedirs", folder)?;
-    #[cfg(test)]
-    crate::testdir::assert_inside_temp(folder);
     if creating_refused(folder) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the data folder is not there and is not made anew"));
     }
+    // Only for what is really made: a refused folder never comes to be.
+    #[cfg(test)]
+    crate::testdir::assert_inside_temp(folder);
     Ok(())
 }
 

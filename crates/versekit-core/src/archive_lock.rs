@@ -307,7 +307,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("versekit-sperre-pruefung-{}", crate::testdir::run_tag()));
         let root = root.to_string_lossy().into_owned();
         let check = machine(&[(ENV_TEST_MACHINE, root.as_str())]);
-        let real = Path::new("Z:/Spiele/StarCitizen/LIVE/Data.p4k");
+        // An absolute path of this system outside every temporary folder.
+        let real = Path::new(if cfg!(windows) {
+            "Z:/Spiele/StarCitizen/LIVE/Data.p4k"
+        } else {
+            "/mnt/spiele/StarCitizen/LIVE/Data.p4k"
+        });
         let own = std::env::temp_dir().join(format!("versekit-fixture-{}", crate::testdir::run_tag())).join("Data.p4k");
         let inside = Path::new(&root).join("Spiel").join("Data.p4k");
         fn runs() -> Option<bool> {

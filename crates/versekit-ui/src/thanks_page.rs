@@ -41,7 +41,7 @@ use crate::widgets;
 
 /// Where the page links to for the project itself.
 const SITE: (&str, &str) = ("versekit.xharig.com", "https://versekit.xharig.com/");
-const SOURCE: (&str, &str) = ("github.com/Xharig/VerseKit", "https://github.com/Xharig/VerseKit");
+const SOURCE: (&str, &str) = ("github.com/roadracer/VerseKit", "https://github.com/roadracer/VerseKit");
 const RSI_PROFILE: &str = "https://robertsspaceindustries.com/en/citizens/Xharig";
 
 /// The tabs of the page: the program and its sources (who built it, what comes with it, what is fetched, the fan

@@ -545,7 +545,7 @@ mod tests {
 
     use super::*;
 
-    const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download/v5.0.1";
+    const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download/v5.0.1";
 
     fn sha(bytes: &[u8]) -> String {
         let dir = Dir::new("updates-summe");
