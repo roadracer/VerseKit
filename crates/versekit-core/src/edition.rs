@@ -102,6 +102,26 @@ pub fn lock_folder() -> PathBuf {
     std::env::temp_dir()
 }
 
+fn open_lock(folder: &Path, edition: Edition) -> std::io::Result<File> {
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(edition.lock_file()))
+}
+
+/// Exclude both builds from the profile while preparing or rolling back an update. A missing or
+/// unusable lock is an error because the updater cannot safely read a profile being changed.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn claim_for_update() -> std::io::Result<[File; 2]> {
+    claim_update_in(&lock_folder())
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn claim_update_in(folder: &Path) -> std::io::Result<[File; 2]> {
+    let live = open_lock(folder, Edition::Live)?;
+    live.try_lock().map_err(std::io::Error::from)?;
+    let test = open_lock(folder, Edition::Test)?;
+    test.try_lock().map_err(std::io::Error::from)?;
+    Ok([live, test])
+}
+
 /// Takes the hold of the build `this` in `folder`, unless the other build runs: then it is named in the error and
 /// nothing is held. A folder that cannot be used does not stop the start.
 ///
@@ -111,13 +131,7 @@ pub fn lock_folder() -> PathBuf {
 pub fn claim_in(folder: &Path, this: Edition) -> Result<Claim, Edition> {
     let open = |edition: Edition| -> Option<File> {
         std::fs::create_dir_all(folder).ok()?;
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(folder.join(edition.lock_file()))
-            .ok()
+        open_lock(folder, edition).ok()
     };
     let own = open(this).and_then(|file| file.lock_shared().ok().map(|()| file));
     if let Some(other) = open(this.other()) {
@@ -271,6 +285,21 @@ pub fn live_program_runs() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updater_requires_exclusive_access_to_both_editions() {
+        let root = std::env::temp_dir().join(format!("hobokit-profile-lock-{}", crate::testdir::run_tag()));
+        std::fs::create_dir(&root).unwrap();
+        for edition in [Edition::Live, Edition::Test] {
+            let normal = claim_in(&root, edition).unwrap();
+            assert!(claim_update_in(&root).is_err());
+            drop(normal);
+        }
+        let both = claim_update_in(&root).unwrap();
+        assert!(claim_update_in(&root).is_err());
+        drop(both);
+        assert!(claim_update_in(&root).is_ok());
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("versekit-edition-{name}-{}", crate::testdir::run_tag()));

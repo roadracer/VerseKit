@@ -38,6 +38,7 @@
 //! 5.3.6 carries the one with the hyphen (`legacy::BACKUP_MARKER_HYPHEN`). All three are read.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use crate::jsonio::{self, Map, Value};
@@ -45,7 +46,7 @@ use crate::language::{self, Arg};
 use crate::paths::Paths;
 use crate::pypath::Flavor;
 use crate::text::py_strip;
-use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, zip};
+use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, writeguard, zip};
 
 /// The mark in the head of the attachment: a backup of this program is recognised by it, even renamed.
 pub const MARKER: &str = "VerseKit-Sicherung";
@@ -317,14 +318,14 @@ fn read_folder(folder: &Path) -> std::io::Result<fs::ReadDir> {
 /// Looks through the data folder. At its top only what the program puts there is taken ([`own_at_top`]): the data
 /// folder may be a drive or a folder with other things in it. Only the data folder itself not being listable is an
 /// error; a folder below it that cannot be listed is named in [`Listed::unreadable`].
-fn listed(root: &str) -> std::io::Result<Listed> {
-    fn walk(folder: &Path, rel: &str, out: &mut Listed) -> std::io::Result<()> {
+fn listed(root: &str, require_complete: bool) -> std::io::Result<Listed> {
+    fn walk(folder: &Path, rel: &str, out: &mut Listed, require_complete: bool) -> std::io::Result<()> {
         let unreadable = |name: String, error: &std::io::Error| Unreadable { name, error: error.to_string() };
         let entries = match read_folder(folder) {
             Ok(entries) => entries,
             Err(error) if rel.is_empty() => return Err(error),
             // Gone since it was listed: nothing to keep.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if !require_complete && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => {
                 out.unreadable.push(unreadable(format!("{rel}/"), &error));
                 return Ok(());
@@ -351,7 +352,12 @@ fn listed(root: &str) -> std::io::Result<Listed> {
                     continue;
                 }
             };
-            if rel.is_empty() && !own_at_top(&name, kind.is_dir()) {
+            let could_be_own_folder = require_complete && kind.is_symlink() && own_at_top(&name, true);
+            if rel.is_empty() && !own_at_top(&name, kind.is_dir()) && !could_be_own_folder {
+                continue;
+            }
+            if require_complete && kind.is_symlink() {
+                out.unreadable.push(Unreadable { name: below, error: "linked backup entry".into() });
                 continue;
             }
             // Like `os.walk`: a folder is entered, a link to a folder is not (and is no file either).
@@ -360,7 +366,7 @@ fn listed(root: &str) -> std::io::Result<Listed> {
                 if rel.is_empty() && RELOADABLE_FOLDERS.iter().any(|out| out.eq_ignore_ascii_case(&name)) {
                     continue;
                 }
-                walk(&full, &below, out)?;
+                walk(&full, &below, out, require_complete)?;
             } else if kind.is_symlink() && fs::metadata(&full).is_ok_and(|m| m.is_dir()) {
                 continue;
             } else if include(&below) {
@@ -370,7 +376,7 @@ fn listed(root: &str) -> std::io::Result<Listed> {
         Ok(())
     }
     let mut found = Listed { files: Vec::new(), unreadable: Vec::new() };
-    walk(Path::new(root), "", &mut found)?;
+    walk(Path::new(root), "", &mut found, require_complete)?;
     found.files.sort_by(|a, b| a.1.cmp(&b.1));
     found.unreadable.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
@@ -383,7 +389,7 @@ fn listed(root: &str) -> std::io::Result<Listed> {
 ///
 /// The data folder itself cannot be listed, or nothing comes along because a folder of it cannot.
 pub fn files(root: &str) -> std::io::Result<Vec<(String, String)>> {
-    let Listed { files, unreadable } = listed(root)?;
+    let Listed { files, unreadable } = listed(root, false)?;
     let texts: Vec<String> = unreadable.iter().map(Unreadable::text).collect();
     if files.is_empty() && !texts.is_empty() {
         return Err(std::io::Error::other(texts.join(", ")));
@@ -401,7 +407,7 @@ pub fn files(root: &str) -> std::io::Result<Vec<(String, String)>> {
 ///
 /// The data folder itself cannot be listed.
 pub(crate) fn names_if_whole(root: &str) -> std::io::Result<Option<Vec<String>>> {
-    let Listed { files, unreadable } = listed(root)?;
+    let Listed { files, unreadable } = listed(root, false)?;
     Ok(unreadable.is_empty().then(|| files.into_iter().map(|(_, name)| name).collect()))
 }
 
@@ -598,7 +604,7 @@ pub const BEFORE_UPDATE_KEEP: usize = 2;
 ///
 /// As [`write`]; the caller does not stop the update for it.
 pub fn write_before_update(paths: &Paths, version: &str) -> Result<String, WriteError> {
-    write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, None)
+    write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, Extras::default())
 }
 
 /// [`write_before_update`] that counts every file in `progress` as it goes, for the bar of the window.
@@ -607,7 +613,32 @@ pub fn write_before_update(paths: &Paths, version: &str) -> Result<String, Write
 ///
 /// As [`write_before_update`].
 pub fn write_before_update_counting(paths: &Paths, version: &str, progress: &Progress) -> Result<String, WriteError> {
-    write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, Some(progress))
+    let extras = Extras { progress: Some(progress), ..Extras::default() };
+    write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, extras)
+}
+
+/// Keep a restorable backup before HoboKit switches executables. If any file in the backup set cannot be
+/// included, cancel the update and leave the previous archives in place.
+pub fn write_before_hobokit_update(paths: &Paths, version: &str) -> Result<String, WriteError> {
+    // Resolving paths can normally heal storage pointers. Allow only the new archive and its rotation here.
+    let previous_guard = writeguard::state();
+    writeguard::deny(true);
+    writeguard::allow_under(None);
+    let result = (|| {
+        if paths.storage_lost().is_some() {
+            return Err(WriteError::Failed("the data folder is unavailable".into()));
+        }
+        let root = paths.app_folder();
+        if !Path::new(&root).try_exists().map_err(|error| WriteError::Failed(error.to_string()))? {
+            return Err(WriteError::Empty);
+        }
+        let folder = Path::new(&root).join(crate::paths::subfolder(BEFORE_UPDATE_FOLDER)).join(BEFORE_UPDATE_FOLDER);
+        writeguard::allow_under(folder.to_str());
+        let extras = Extras { require_complete: true, root: Some(&root), ..Extras::default() };
+        write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, extras)
+    })();
+    writeguard::adopt(&previous_guard);
+    result
 }
 
 /// The folder in `Intern` with the backups written when the version that runs is not the one that ran last
@@ -627,7 +658,7 @@ pub const BEFORE_VERSION_CHANGE_KEEP: usize = 6;
 /// As [`write`]; [`WriteError::Empty`] where there is no data of one's own yet.
 pub fn write_before_version_change(paths: &Paths, version: &str) -> Result<String, WriteError> {
     let (folder, keep) = (BEFORE_VERSION_CHANGE_FOLDER, BEFORE_VERSION_CHANGE_KEEP);
-    write_rotating(paths, folder, "vor-versionswechsel", version, keep, None)
+    write_rotating(paths, folder, "vor-versionswechsel", version, keep, Extras::default())
 }
 
 /// The folder in `Intern` with the backups the test build writes at every start.
@@ -641,7 +672,7 @@ pub const BEFORE_TEST_START_FOLDER: &str = "vor-testfassung";
 ///
 /// As [`write`]; [`WriteError::Empty`] where there is no data of one's own yet.
 pub fn write_before_test_start(paths: &Paths, version: &str) -> Result<String, WriteError> {
-    write_rotating(paths, BEFORE_TEST_START_FOLDER, "vor-testfassung", version, BEFORE_UPDATE_KEEP, None)
+    write_rotating(paths, BEFORE_TEST_START_FOLDER, "vor-testfassung", version, BEFORE_UPDATE_KEEP, Extras::default())
 }
 
 /// A backup into `Intern/<folder>/<prefix>-<time>-<version>.zip`, with the mark of 4.12; only the last `keep` of
@@ -649,25 +680,26 @@ pub fn write_before_test_start(paths: &Paths, version: &str) -> Result<String, W
 /// saved profiles) come along as in every other automatic backup; a state before an update or a start is exactly
 /// the one a player wants back when the controls are gone.
 ///
-/// ⚠ The files such a backup leaves out ([`Written::left_out`]: too large to be put back, or held) are NOT passed on:
-/// these backups run by themselves before an update or a start, there is no page that could show them. They stand
-/// in the error log (`backup.write`, "left out: …") and that is meant so.
+/// A permissive backup records omissions in the error log. The HoboKit updater requests a complete archive.
 fn write_rotating(
     paths: &Paths,
     folder: &str,
     prefix: &str,
     version: &str,
     keep: usize,
-    progress: Option<&Progress>,
+    extras: Extras<'_>,
 ) -> Result<String, WriteError> {
-    let folder = paths.app_file(folder);
+    let folder = if let Some(root) = extras.root {
+        Path::new(root).join(crate::paths::subfolder(folder)).join(folder).to_string_lossy().into_owned()
+    } else {
+        paths.app_file(folder)
+    };
     jsonio::make_dirs(&folder).map_err(|e| WriteError::Failed(e.to_string()))?;
     let (year, month, day, hour, minute, second) = jsonio::local_time();
     let version = if version.is_empty() { "unbekannt" } else { version };
     let name = format!("{prefix}-{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}{second:02}-{version}.zip");
     let target = Path::new(&folder).join(name).to_string_lossy().into_owned();
     let bindings = crate::backup_game::bindings_all(paths);
-    let extras = Extras { progress, ..Extras::default() };
     write_marked_within(paths, &target, version, &bindings, legacy::BACKUP_MARKER, READER_LIMITS, extras)
         .map_err(WriteError::from)?;
     let mut written: Vec<_> = fs::read_dir(&folder)
@@ -737,6 +769,7 @@ struct Extras<'a> {
     progress: Option<&'a Progress>,
     held: Option<&'a Held>,
     root: Option<&'a str>,
+    require_complete: bool,
 }
 
 /// The files of a backup that were read into memory at one moment, to be packed later: the largest single file and the
@@ -763,7 +796,7 @@ const HELD_TOTAL: u64 = 64 << 20;
 pub(crate) fn hold(paths: &Paths, bindings: &[Binding]) -> Held {
     let mut held = Held::default();
     let mut total = 0_u64;
-    let listed = listed(&paths.app_folder()).map(|l| l.files).unwrap_or_default();
+    let listed = listed(&paths.app_folder(), false).map(|l| l.files).unwrap_or_default();
     // The smallest first: what the writings change are small files, the limit is meant for the big ones.
     let mut sized: Vec<(u64, &String)> = listed
         .iter()
@@ -814,9 +847,9 @@ fn write_marked_within(
     limits: Limits,
     extras: Extras<'_>,
 ) -> Result<Written, Refusal> {
-    let Extras { progress, held: before, root: other } = extras;
+    let Extras { progress, held: before, root: other, require_complete } = extras;
     let root = other.map_or_else(|| paths.app_folder(), str::to_string);
-    let Listed { mut files, unreadable } = match listed(&root) {
+    let Listed { mut files, unreadable } = match listed(&root, require_complete) {
         Ok(listed) => listed,
         Err(error) => {
             errors::record("backup.write", &error);
@@ -859,12 +892,18 @@ fn write_marked_within(
             let content = match before
                 .and_then(|before| before.files.get(full))
                 .map(|content| Ok(content.clone()))
-                .unwrap_or_else(|| fs::read(full))
-            {
+                .unwrap_or_else(|| {
+                    if !require_complete {
+                        return fs::read(full);
+                    }
+                    let mut content = Vec::new();
+                    fs::File::open(full)?.take(limits.entry + 1).read_to_end(&mut content)?;
+                    Ok(content)
+                }) {
                 Ok(content) => content,
                 // A file that was there when the folder was listed and is gone now (a trace of the running
                 // program): nothing to keep.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) if !require_complete && error.kind() == std::io::ErrorKind::NotFound => continue,
                 // ⚠ Held by another process right now: the backup goes on without it and says so, instead of
                 // there being no backup at all (none of the program's own data files is held like this).
                 Err(error) if held_by_another(&error) => {
@@ -874,6 +913,11 @@ fn write_marked_within(
                 }
                 Err(error) => return Err(Refusal::failed(error.to_string())),
             };
+            if content.len() as u64 > limits.entry && require_complete {
+                held.push(format!("{name} (larger than {} MiB)", limits.entry >> 20));
+                left_out.push(name.clone());
+                continue;
+            }
             let is_settings = SETTINGS_NAMES.contains(&name.rsplit('/').next().unwrap_or(name).to_lowercase().as_str());
             let content = if is_settings { without_secrets(content) } else { content };
             // The passphrase of the telemetry stays on this computer; the game makes its own.
@@ -887,6 +931,9 @@ fn write_marked_within(
             count += 1;
         }
         if !held.is_empty() {
+            if require_complete {
+                return Err(Refusal::failed(format!("incomplete update backup: {}", held.join(", "))));
+            }
             errors::note("backup.write", &format!("left out: {}", held.join(", ")));
         }
         archive
@@ -2733,6 +2780,30 @@ pub(crate) mod tests {
         );
         holder.unlock().unwrap();
         drop(holder);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hobokit_cancels_an_incomplete_backup_and_preserves_earlier_archives() {
+        let (paths, dir) = paths_in("hobokit-strict");
+        put(&paths, "Bauplaene/bestand.json", "{}");
+        put(&paths, "Intern/lager.json", "{}");
+        let archive = write_before_hobokit_update(&paths, "5.13.2 r1").unwrap();
+        let previous = fs::read(&archive).unwrap();
+        assert_eq!(names_in(&archive), ["Bauplaene/bestand.json", "Intern/lager.json"]);
+
+        let file = Path::new(&paths.app_folder()).join("Intern/lager.json");
+        let handle = fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
+        handle.try_lock().unwrap();
+        let write = || write_before_hobokit_update(&paths, "5.13.3 r1");
+        assert!(matches!(write(), Err(WriteError::Failed(reason)) if reason.contains("Intern/lager.json")));
+        drop(handle);
+        fs::OpenOptions::new().write(true).open(file).unwrap().set_len(READER_LIMITS.entry + 1).unwrap();
+        assert!(matches!(write(), Err(WriteError::Failed(reason)) if reason.contains("Intern/lager.json")));
+
+        assert_eq!(fs::read(&archive).unwrap(), previous);
+        assert_eq!(fs::read_dir(Path::new(&archive).parent().unwrap()).unwrap().count(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 

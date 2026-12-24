@@ -217,6 +217,7 @@ fn main() -> eframe::Result {
     #[cfg(all(windows, target_arch = "x86_64"))]
     let args = {
         let mut args = args;
+        hobokit_install::check_on_start(&args);
         if hobokit_install::run_helper(&args) {
             return Ok(());
         }
