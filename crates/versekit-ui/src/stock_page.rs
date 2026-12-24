@@ -415,6 +415,10 @@ impl Default for StockState {
     }
 }
 
+fn modified(file: &str) -> Option<SystemTime> {
+    stamp_of(file).map(|(_, time)| time)
+}
+
 fn unit_word(piece: bool) -> String {
     if piece { t("s_lg_stueck") } else { "SCU".to_string() }
 }
