@@ -1251,6 +1251,7 @@ pub fn restore_bindings(
     with_active: bool,
     folder: Option<&str>,
 ) -> Result<BindingsRestored, BindingsError> {
+    use crate::backup_game::{self, Destination};
     use crate::game_files::{self, WriteError};
     if check(source).is_none() {
         return Err(BindingsError::Invalid);
@@ -1265,6 +1266,12 @@ pub fn restore_bindings(
         Active,
         GameSettings,
         Profile(String),
+    }
+    struct RestoreFile {
+        kind: Kind,
+        target: String,
+        destination: Destination,
+        content: Vec<u8>,
     }
     // ⚠ First read and check EVERYTHING, then write: a damaged entry must not leave half of the controls replaced.
     let mut planned: Vec<(Kind, Vec<u8>)> = Vec::new();
@@ -1330,7 +1337,7 @@ pub fn restore_bindings(
         let zero = flavor.dirname(&flavor.dirname(&flavor.dirname(active)));
         Some(flavor.join_all(&zero, &["controls", "mappings"]))
     });
-    let (mut count, mut fallback) = (0, None);
+    let mut work: Vec<RestoreFile> = Vec::new();
     for (kind, content) in planned {
         let target = match &kind {
             Kind::Active => active_target.clone(),
@@ -1343,6 +1350,18 @@ pub fn restore_bindings(
             skipped += 1;
             continue;
         };
+        let destination =
+            backup_game::destination(&target).map_err(|error| BindingsError::Failed(error.to_string()))?;
+        if let Some(previous) = work.iter().find(|file| file.destination == destination) {
+            if previous.content != content || std::mem::discriminant(&previous.kind) != std::mem::discriminant(&kind) {
+                return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
+            }
+            continue;
+        }
+        work.push(RestoreFile { kind, target, destination, content });
+    }
+    let (mut count, mut fallback) = (0, None);
+    for RestoreFile { kind, target, content, .. } in work {
         if let Some(parent) = Path::new(&target).parent() {
             fs::create_dir_all(parent).map_err(|e| BindingsError::Failed(e.to_string()))?;
         }

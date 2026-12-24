@@ -489,14 +489,14 @@ struct Planned {
 }
 
 #[derive(PartialEq, Eq)]
-struct Destination {
+pub(crate) struct Destination {
     ancestor: (u64, u64),
     suffix: String,
 }
 
 /// Resolve the nearest existing object, following junctions. Keep the missing part relative to that object so a
 /// missing file has the same destination through every alias of its parent. A broken link is an error.
-fn destination(target: &str) -> io::Result<Destination> {
+pub(crate) fn destination(target: &str) -> io::Result<Destination> {
     let target = std::path::absolute(target)?;
     for ancestor in target.ancestors() {
         let failure = |error| joysticks::game_path_error(ancestor, error);
@@ -613,17 +613,15 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
         }
         let legacy = member.channel.is_none();
         let target = folder.as_deref().and_then(|folder| target_of(paths, folder, &member.kind, old_way));
-        let destination = target
-            .as_deref()
-            .filter(|_| mixed)
-            .map(destination)
-            .transpose()
-            .map_err(|error| BindingsError::Failed(error.to_string()))?;
+        let destination =
+            target.as_deref().map(destination).transpose().map_err(|error| BindingsError::Failed(error.to_string()))?;
         if let Some(destination) = &destination
-            && let Some(previous) =
-                planned.iter().find(|item| (legacy || item.legacy) && item.destination.as_ref() == Some(destination))
+            && let Some(previous) = planned.iter().find(|item| item.destination.as_ref() == Some(destination))
         {
-            if previous.content != content {
+            // A saved profile and an active binding require different user choices even when their bytes agree.
+            if previous.content != content
+                || std::mem::discriminant(&previous.kind) != std::mem::discriminant(&member.kind)
+            {
                 let target = target.as_deref().expect("resolved destination has a target");
                 return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
             }

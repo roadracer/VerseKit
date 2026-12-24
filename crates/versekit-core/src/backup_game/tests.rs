@@ -306,6 +306,85 @@ fn different_controls_for_one_missing_target_through_a_junction_are_refused() {
 
 #[cfg(windows)]
 #[test]
+fn named_channels_resolve_missing_targets_through_a_shared_user_junction() {
+    let w = world("named-user-junction", 7200);
+    let paths = settings_paths(&w);
+    let live = w.live.replace('/', "\\");
+    let ptu = w.ptu.replace('/', "\\");
+    assert!(paths.set_setting("spiel_ordner", crate::jsonio::Value::str(&live)));
+    choose_ptu(&paths, &ptu);
+    let locations = paths.backup_game_locations(true).unwrap();
+    assert!(locations.candidates.contains(&("LIVE".into(), live.clone())));
+    assert!(locations.candidates.contains(&("PTU".into(), ptu.clone())));
+
+    let live_user = Path::new(&live).join("USER");
+    let ptu_user = Path::new(&ptu).join("USER");
+    std::fs::create_dir(&live_user).unwrap();
+    crate::testdir::link_folder(&ptu_user, &live_user);
+    let archive = format!("{}/named.zip", w.home);
+    let independent = profile(&live, "profile_a.xml");
+    mixed_archive(
+        &archive,
+        &[
+            ("Steuerung/Kanaele/LIVE/mappings/profile_a.xml", PROFILE.as_bytes()),
+            ("Steuerung/Kanaele/LIVE/actionmaps.xml", ACTIONMAPS.as_bytes()),
+            ("Steuerung/Kanaele/PTU/actionmaps.xml", ACTIONMAPS_NEW.as_bytes()),
+        ],
+    );
+    assert!(!live_user.join("Client").exists());
+    let result = restore(&paths, &archive, true);
+    assert!(
+        matches!(&result, Err(BindingsError::Failed(reason))
+            if reason.contains("different game files") && reason.contains("actionmaps.xml")),
+        "{result:?}"
+    );
+    assert!(preview(&paths, &archive).is_empty());
+    assert!(!live_user.join("Client").exists());
+    assert!(!Path::new(&independent).exists());
+
+    mixed_archive(
+        &archive,
+        &[
+            ("Steuerung/Kanaele/LIVE/actionmaps.xml", ACTIONMAPS.as_bytes()),
+            ("Steuerung/Kanaele/PTU/actionmaps.xml", ACTIONMAPS.as_bytes()),
+        ],
+    );
+    assert_eq!(restore(&paths, &archive, true).unwrap().count, 1);
+    assert_eq!(read(&active(&live)), ACTIONMAPS);
+    assert_eq!(read(&active(&ptu)), ACTIONMAPS);
+    assert!(game_files::backups(&active(&live)).is_empty());
+
+    std::fs::remove_dir(&ptu_user).unwrap();
+    assert_eq!(restore(&paths, &archive, true).unwrap().count, 2);
+    assert_eq!(read(&active(&live)), ACTIONMAPS);
+    assert_eq!(read(&active(&ptu)), ACTIONMAPS);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_profile_alias_cannot_restore_an_active_binding_without_active_confirmation() {
+    let w = world("profile-active-alias", 7200);
+    let active = active(&w.live);
+    put(&active, ACTIONMAPS.as_bytes());
+    let controls = Path::new(&w.live).join("USER/Client/0/controls");
+    std::fs::create_dir(&controls).unwrap();
+    crate::testdir::link_folder(&controls.join("mappings"), Path::new(&active).parent().unwrap());
+    let archive = format!("{}/profile-active.zip", w.home);
+    mixed_archive(
+        &archive,
+        &[
+            ("Steuerung/Kanaele/LIVE/mappings/actionmaps.xml", ACTIONMAPS_NEW.as_bytes()),
+            ("Steuerung/Kanaele/LIVE/actionmaps.xml", ACTIONMAPS_NEW.as_bytes()),
+        ],
+    );
+
+    assert!(matches!(restore(&w.paths, &archive, false), Err(BindingsError::Failed(_))));
+    assert_eq!(read(&active), ACTIONMAPS);
+    assert!(game_files::backups(&active).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
 fn updater_backs_up_and_restores_exact_game_folders() {
     for (from_launcher, name) in [(false, "PU-special"), (true, "LIVE"), (true, "PU-special")] {
         let home = crate::testdir::fresh(&format!("backupgame-directory-{from_launcher}-{name}"));
@@ -638,6 +717,44 @@ fn a_backup_of_the_old_way_is_put_back_the_old_way() {
     assert_eq!(look[0].channel, "LIVE");
     restore(&w.paths, &archive, true).expect("restored");
     assert_eq!(read(&active(&w.live)), ACTIONMAPS);
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_controls_with_distinct_names_cannot_overwrite_one_physical_profile_twice() {
+    let w = world("legacy-case-alias", 7200);
+    put(&active(&w.live), ACTIONMAPS.as_bytes());
+    let archive = format!("{}/old.zip", w.home);
+    let independent = profile(&w.live, "other.xml");
+    let shared = profile(&w.live, "profile_a.xml");
+    mixed_archive(
+        &archive,
+        &[
+            ("Steuerung/mappings/other.xml", PROFILE.as_bytes()),
+            ("Steuerung/mappings/profile_a.xml", PROFILE.as_bytes()),
+            ("Steuerung/mappings/PROFILE_A.xml", ACTIONMAPS_NEW.as_bytes()),
+        ],
+    );
+    let result = backup::restore_bindings(&w.paths, &archive, false, None);
+    assert!(
+        matches!(&result, Err(BindingsError::Failed(reason)) if reason.contains("different game files")),
+        "{result:?}"
+    );
+    assert!(matches!(restore(&w.paths, &archive, false), Err(BindingsError::Failed(_))));
+    assert!(preview(&w.paths, &archive).is_empty());
+    assert!(!Path::new(&independent).exists());
+    assert!(!Path::new(&shared).exists());
+
+    mixed_archive(
+        &archive,
+        &[
+            ("Steuerung/mappings/profile_a.xml", PROFILE.as_bytes()),
+            ("Steuerung/mappings/PROFILE_A.xml", PROFILE.as_bytes()),
+        ],
+    );
+    assert_eq!(restore(&w.paths, &archive, false).unwrap().count, 1);
+    assert_eq!(read(&shared), PROFILE);
+    assert!(game_files::backups(&shared).is_empty());
 }
 
 /// The look before a restore says, file by file, what would be new, replaced or stay the same, for the data and for
