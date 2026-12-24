@@ -10,13 +10,13 @@ from unittest.mock import patch
 import draft
 
 
-TAG = "hobokit-5.13.3-r2"
+TAG = "hobokit-5.13.3-r3"
 COMMIT = "b" * 40
-NOTES = "# HoboKit 5.13.3 r2\n\nОписание выпуска.\n"
+NOTES = "# HoboKit 5.13.3 r3\n\nОписание выпуска.\n"
 BINARIES = (
-    "HoboKit-5.13.3-r2-windows-x64.zip",
-    "HoboKit-5.13.3-r2-Setup.exe",
-    "HoboKit-5.13.3-r2-linux-x86_64.AppImage",
+    "HoboKit-5.13.3-r3-windows-x64.zip",
+    "HoboKit-5.13.3-r3-Setup.exe",
+    "HoboKit-5.13.3-r3-linux-x86_64.AppImage",
 )
 LEGACY = "VerseKit-x86_64.AppImage"
 LEGACY_BYTES = b"original AUR application"
@@ -43,7 +43,7 @@ class DraftTests(unittest.TestCase):
         self.update_sums()
         self.files.update((name, name.encode()) for name in FINAL[len(INITIAL):])
         self.metadata = {"id": "draft", "tagName": TAG, "isDraft": True, "isPrerelease": False,
-                         "name": "HoboKit 5.13.3 r2", "body": NOTES}
+                         "name": "HoboKit 5.13.3 r3", "body": NOTES}
         self.asset_ids = {}
         self.calls = []
         self.views = 0
@@ -66,7 +66,7 @@ class DraftTests(unittest.TestCase):
     def fake_run(self, args, **kwargs):
         self.calls.append(args)
         if args[:2] == ["git", "show"]:
-            self.assertEqual(args[2], f"{COMMIT}:hobokit/releases/5.13.3-r2.md")
+            self.assertEqual(args[2], f"{COMMIT}:hobokit/releases/5.13.3-r3.md")
             return subprocess.CompletedProcess(args, 0, stdout=NOTES.encode())
         self.assertTrue(kwargs["check"])
         if args[:2] == ["gh", "api"]:
@@ -173,9 +173,9 @@ class DraftTests(unittest.TestCase):
             self.run_mode("stage", self.candidate)
         self.assertEqual(self.mutations(), [])
 
-    def test_stage_of_published_r2_directs_operator_to_read_only_verification(self):
+    def test_stage_of_published_r3_directs_operator_to_read_only_verification(self):
         self.legacy_download_error = b"release not found\n"
-        with self.assertRaisesRegex(ValueError, "publish-r2.ps1 -VerifyOnly"):
+        with self.assertRaisesRegex(ValueError, "-VerifyOnly"):
             self.run_mode("stage", self.candidate)
         self.assertEqual(self.views, 0)
         self.assertEqual(self.mutations(), [])

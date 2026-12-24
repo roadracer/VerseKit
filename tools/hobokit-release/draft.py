@@ -15,6 +15,7 @@ WORKFLOW = f"{REPO}/.github/workflows/release.yml"
 SIGNED_FILES = ("hobokit-update.json", "hobokit-update.json.sig", "hobokit-release-p256.pub")
 LEGACY_FILE = "VerseKit-x86_64.AppImage"
 LEGACY_SHA256 = "0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6"
+LEGACY_TAGS = ("hobokit-5.13.3-r2", "hobokit-5.13.3-r3")
 
 
 def gh(*args, **kwargs):
@@ -90,8 +91,8 @@ def stage(tag, candidate, notes, assets):
         except subprocess.CalledProcessError as error:
             if error.returncode != 1 or error.stderr.strip() != b"release not found":
                 raise
-            raise ValueError("The source release v5.13.3 is absent. If r2 was published, repeat "
-                             "its checks with publish-r2.ps1 -VerifyOnly using the same commit and release ID.") from error
+            raise ValueError("The source release v5.13.3 is absent. For an already public HoboKit "
+                             "release, use its publication script with -VerifyOnly and the same commit and release ID.") from error
     digests = {}
     for name in assets[:-1]:
         path = candidate / name
@@ -165,7 +166,7 @@ def main():
     check_remote_tag(args.tag, args.commit)
     stem = f"HoboKit-{slug}"
     binaries = (f"{stem}-windows-x64.zip", f"{stem}-Setup.exe", f"{stem}-linux-x86_64.AppImage")
-    legacy = (LEGACY_FILE,) if args.tag == "hobokit-5.13.3-r2" else ()
+    legacy = (LEGACY_FILE,) if args.tag in LEGACY_TAGS else ()
     assets = (*binaries, *legacy, "SHA256SUMS.txt")
     if args.mode == "stage":
         stage(args.tag, args.directory, notes, assets)

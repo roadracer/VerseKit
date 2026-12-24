@@ -12,6 +12,9 @@ Geprüft wird, ohne YAML-Bibliothek (nur die Schreibweise dieser Datei), im Job 
    seine Profile selbst mit);
 3. der Herkunftsnachweis läuft ohne `continue-on-error`, und kein Schritt fängt sein Scheitern ab
    (`steps.herkunft.outcome`): ab 5.3.0 installiert das Programm kein Update ohne ihn.
+
+Der HoboKit-Entwurf benötigt erfolgreiche Windows-Prüfungen sowie beide Builds. Die Windows-Prüfungen laufen
+unabhängig von den Builds und haben ausschließlich Leserechte.
 """
 import re
 import sys
@@ -23,22 +26,22 @@ TPP = 'dateien/windows/VerseKit.tpp'
 ANHAENGE = ('dateien/windows/VerseKit-Setup.exe', TPP, 'dateien/linux/VerseKit-x86_64.AppImage', 'SHA256SUMS.txt')
 
 
-def job_release(text):
-    """Der Text des Jobs `release` (ab `  release:` bis zum nächsten Job oder Dateiende)."""
-    m = re.search(r'^  release:\n(.*?)(?=^  \S[^\n]*:\n|\Z)', text, re.M | re.S)
+def job_text(text, name):
+    """Der Text eines Jobs bis zum nächsten Job oder Dateiende."""
+    m = re.search(rf'^  {re.escape(name)}:\n(.*?)(?=^  \S[^\n]*:\n|\Z)', text, re.M | re.S)
     return m.group(1) if m else ''
 
 
 def block(text, schluessel):
-    """Die Zeilen unter `schluessel: |` (eingerückter Block), ohne Leerzeichen am Rand."""
-    m = re.search(r'^(\s*)' + re.escape(schluessel) + r':\s*\|\s*\n((?:\1\s+\S.*\n)+)', text, re.M)
+    """Die Zeilen eines eingerückten YAML-Blocks, ohne Leerzeichen am Rand."""
+    m = re.search(r'^(\s*)' + re.escape(schluessel) + r':\s*(?:\||>-)\s*\n((?:\1\s+\S.*\n)+)', text, re.M)
     return [z.strip() for z in m.group(2).splitlines()] if m else []
 
 
 def pruefe(text):
     """Die Funde als Liste von Texten; leer, wenn alles in Ordnung ist."""
     funde = []
-    job = job_release(text)
+    job = job_text(text, 'release')
     if not job:
         return ['release.yml hat keinen Job release']
     if 'profile-zip' in job or 'streamdeck_profile_zip' in job:
@@ -70,6 +73,24 @@ def pruefe(text):
         funde.append('der Herkunftsnachweis hat continue-on-error (ohne ihn installiert das Programm kein Update)')
     if 'steps.herkunft.outcome' in job:
         funde.append('ein Schritt fängt das Scheitern des Herkunftsnachweises ab')
+
+    checks = job_text(text, 'hobokit-windows-checks')
+    if ('    permissions:\n      contents: read\n    steps:\n' not in checks
+            or '          persist-credentials: false\n' not in checks
+            or re.search(r'^    needs:|^\s*continue-on-error:', checks, re.M)):
+        funde.append('die HoboKit-Windows-Prüfungen müssen unabhängig, verbindlich und nur lesend laufen')
+    if ("    if: startsWith(inputs.hobokit_candidate || inputs.tag || github.ref_name, 'hobokit-')\n"
+            not in checks):
+        funde.append('die HoboKit-Windows-Prüfungen müssen bei Tag und Kandidat laufen')
+
+    draft = job_text(text, 'hobokit-draft')
+    condition = ' '.join(block(draft, 'if'))
+    if ('    needs: [windows, linux, hobokit-windows-checks]\n' not in draft or condition != (
+            "!inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' && "
+            "github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-') && "
+            "needs.windows.result == 'success' && needs.linux.result == 'success' && "
+            "needs.hobokit-windows-checks.result == 'success'")):
+        funde.append('der HoboKit-Entwurf benötigt den Tag und drei erfolgreiche Jobs')
     return funde
 
 
@@ -99,6 +120,12 @@ def selbsttest(text):
         'AppImage nicht angehängt': ('            dateien/linux/VerseKit-x86_64.AppImage\n            SHA256SUMS.txt\n\n      # Every attachment',
                                      '            SHA256SUMS.txt\n\n      # Every attachment'),
         'AppImage nicht nachgeprüft': (' dateien/linux/VerseKit-x86_64.AppImage SHA256SUMS.txt"', ' SHA256SUMS.txt"'),
+        'HoboKit-Entwurf ohne Windows-Prüfungen': (
+            '    needs: [windows, linux, hobokit-windows-checks]', '    needs: [windows, linux]'),
+        'HoboKit-Entwurf trotz fehlgeschlagener Prüfungen': (
+            "needs.hobokit-windows-checks.result == 'success'", "needs.hobokit-windows-checks.result != 'cancelled'"),
+        'HoboKit-Windows-Prüfungen unverbindlich': (
+            "  hobokit-windows-checks:\n", "  hobokit-windows-checks:\n    continue-on-error: true\n"),
     }
     for name, (alt, neu) in fehler.items():
         if text.count(alt) != 1:

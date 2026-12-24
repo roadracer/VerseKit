@@ -11,7 +11,7 @@ $revision = [int]$Matches[2]
 $stem = "HoboKit-$version-r$revision"
 $files = @("$stem-windows-x64.zip", "$stem-Setup.exe", "$stem-linux-x86_64.AppImage")
 $directoryPath = (Resolve-Path -LiteralPath $Directory).Path
-if ($Tag -ceq 'hobokit-5.13.3-r2') {
+if ($Tag -cin @('hobokit-5.13.3-r2', 'hobokit-5.13.3-r3')) {
     $files += 'VerseKit-x86_64.AppImage'
     $legacy = Get-FileHash -LiteralPath (Join-Path $directoryPath $files[-1])
     if ($legacy.Hash -cne '0696AAE8A70359CF86C579F244D77E11F4CEE7F0679AE14445A511C64CCCD6E6') {

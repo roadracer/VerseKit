@@ -10,13 +10,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $repo = 'roadracer/VerseKit'
-$tag = 'hobokit-5.13.3-r2'
+$tag = 'hobokit-5.13.3-r3'
 $previous = 'hobokit-5.13.3-r1'
 $previousId = 496184039
 $legacyName = 'VerseKit-x86_64.AppImage'
 $legacyDigest = 'sha256:0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6'
-$binaryNames = @('HoboKit-5.13.3-r2-windows-x64.zip', 'HoboKit-5.13.3-r2-Setup.exe',
-    'HoboKit-5.13.3-r2-linux-x86_64.AppImage')
+$binaryNames = @('HoboKit-5.13.3-r3-windows-x64.zip', 'HoboKit-5.13.3-r3-Setup.exe',
+    'HoboKit-5.13.3-r3-linux-x86_64.AppImage')
 $requiredAssets = $binaryNames + @($legacyName, 'SHA256SUMS.txt', 'hobokit-update.json',
     'hobokit-update.json.sig', 'hobokit-release-p256.pub')
 $repoPath = "repos/$repo"
@@ -38,6 +38,36 @@ function Assert-CleanCheckout {
 function Assert-RemoteTag {
     $sha = & gh api --hostname github.com -H $noCache "$repoPath/commits/tags/$tag" --jq '.sha'
     if ($LASTEXITCODE -ne 0 -or $sha -cne $Commit) { throw 'GitHub tag differs from the reviewed commit' }
+}
+
+function Assert-SuccessfulReleaseRun {
+    $result = & gh api --hostname github.com -H $noCache --paginate --slurp `
+        "$repoPath/actions/workflows/release.yml/runs?event=push&head_sha=$Commit&per_page=100"
+    if ($LASTEXITCODE -ne 0) { throw 'Release workflow lookup failed' }
+    $runs = $result | ConvertFrom-Json -NoEnumerate
+    $matchingRuns = @($runs.workflow_runs | Where-Object {
+        $_.head_branch -ceq $tag -and $_.head_sha -ceq $Commit -and $_.event -ceq 'push' -and
+            $_.path -ceq '.github/workflows/release.yml'
+    })
+    if ($matchingRuns.Count -ne 1 -or $matchingRuns[0].id -le 0 -or
+        $matchingRuns[0].status -cne 'completed' -or $matchingRuns[0].conclusion -cne 'success') {
+        throw 'A unique successful release workflow run is required for the reviewed tag and commit'
+    }
+    $run = $matchingRuns[0]
+    $result = & gh api --hostname github.com -H $noCache --paginate --slurp `
+        "$repoPath/actions/runs/$($run.id)/jobs?filter=all&per_page=100"
+    if ($LASTEXITCODE -ne 0) { throw 'Release job lookup failed' }
+    $pages = $result | ConvertFrom-Json -NoEnumerate
+    # A rerun may keep successful jobs from an earlier attempt of this same run.
+    foreach ($name in 'windows', 'linux', 'hobokit-windows-checks', 'hobokit-draft') {
+        $jobs = @($pages.jobs | Where-Object name -CEQ $name | Sort-Object run_attempt -Descending)
+        if ($jobs.Count -eq 0 -or $jobs[0].run_attempt -le 0 -or $jobs[0].run_attempt -gt $run.run_attempt -or
+            ($jobs.Count -gt 1 -and $jobs[0].run_attempt -eq $jobs[1].run_attempt) -or
+            $jobs[0].run_id -ne $run.id -or $jobs[0].head_sha -cne $Commit -or
+            $jobs[0].status -cne 'completed' -or $jobs[0].conclusion -cne 'success') {
+            throw "Successful release job required: $name"
+        }
+    }
 }
 
 function Get-PublicRelease([string]$Route) {
@@ -64,7 +94,7 @@ function Get-VerifiedFingerprint($Release, [bool]$Draft) {
     if ($Release.id -ne $ReleaseId -or !$Release.node_id -or $Release.url -cne "$releaseApi/$releasePath" -or
         $Release.tag_name -cne $tag -or $Release.draft -isnot [bool] -or $Release.draft -ne $Draft -or
         $Release.prerelease -ne $false -or ($Draft -and $Release.immutable) -or
-        $Release.name -cne 'HoboKit 5.13.3 r2' -or
+        $Release.name -cne 'HoboKit 5.13.3 r3' -or
         $Release.body.Replace("`r`n", "`n").TrimEnd("`n") -cne $notes -or
         @($Release.assets).Count -ne $requiredAssets.Count) {
         throw 'Release identification, status, description or attachment count differs from the reviewed release'
@@ -109,14 +139,14 @@ function Assert-AssetBytes([string]$Path, $Asset) {
 }
 
 if ($ReleaseId -le 0 -or $ReleaseId -eq $previousId -or $ReleaseId -eq 496185938) {
-    throw 'Pass the numeric ID of the signed HoboKit r2 release'
+    throw 'Pass the numeric ID of the signed HoboKit r3 release'
 }
 $resolvedDirectory = [IO.Path]::GetFullPath($Directory, (Get-Location).Path)
 if (Test-Path -LiteralPath $resolvedDirectory) { throw 'Use a new directory for the publication check' }
 Push-Location -LiteralPath "$PSScriptRoot/../.."
 try {
     Assert-CleanCheckout
-    $notes = ((& git show "${Commit}:hobokit/releases/5.13.3-r2.md") -join "`n").TrimEnd("`n")
+    $notes = ((& git show "${Commit}:hobokit/releases/5.13.3-r3.md") -join "`n").TrimEnd("`n")
     if ($LASTEXITCODE -ne 0 -or !$notes.Trim()) { throw 'Reviewed release notes could not be read' }
     Assert-RemoteTag
     $before = Get-PublicationTarget
@@ -138,6 +168,7 @@ try {
         Assert-CleanCheckout
         Assert-PreviousLatest
         Assert-ReleaseUnchanged (Get-PublicationTarget) $true
+        Assert-SuccessfulReleaseRun
         Assert-RemoteTag
         # GitHub's release endpoint has no conditional update. Change only the verified ID and publish flags.
         $result = & gh api --hostname github.com --method PATCH $releasePath -F 'draft=false' -f 'make_latest=true'

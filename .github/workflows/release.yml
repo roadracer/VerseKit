@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       hobokit_candidate:
-        description: 'Тег кандидата HoboKit, например hobokit-5.13.3-r2. Сборка выполняется из выбранной ветки без создания черновика.'
+        description: 'Тег кандидата HoboKit, например hobokit-5.13.3-r3. Сборка выполняется из выбранной ветки без создания черновика.'
         type: string
         required: false
   workflow_call:
@@ -73,31 +73,6 @@ jobs:
           cargo test --locked -p versekit-core --lib -- updater update_run update_helper update_swap auto_update autostart backup provenance
           cargo test --locked -p versekit-streamdeck
           cargo test --locked -p versekit-touchportal
-
-      - name: Проверки выпуска HoboKit для Windows
-        if: startsWith(env.TAG, 'hobokit-')
-        env:
-          VERSEKIT_NO_NET: '1'
-          VERSEKIT_TESTUMGEBUNG: 'hobokit-checks'
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo fmt --all -- --check
-          python -B tools/privacy_scan.py
-          python -B tools/sprachen_pruefen.py
-          python -B tools/beta_workflow_pruefen.py
-          python -B tools/beta_workflow_pruefen.py --selbsttest
-          python -B tools/beta_masken_tests.py
-          python -B tools/release_workflow_pruefen.py
-          python -B tools/release_workflow_pruefen.py --selbsttest
-          python -B -m unittest discover -s tools/hobokit-issue-relay
-          python -B -m unittest discover -s tools/hobokit-release -p test_draft.py
-          cargo clippy --release --workspace --locked -- -D warnings
-          cargo test --locked --no-fail-fast -p versekit-core -p versekit-app -p versekit-orgserver -p versekit-streamdeck -p versekit-touchportal
-          cargo test --locked -p versekit-gamedata --test no_key
-          cargo test --locked --workspace --test standards
-          cargo test --locked -p versekit-ui -p versekit-overlay --lib -- --skip a_game_not_found_shows_where_it_was_looked_for --skip real_data_show_the_game_folder_that_is_there_and_say_when_it_is_not
-          cargo test --locked -p versekit-ui --test org_connect --test layout_guard
 
       - name: Сборка приложения
         run: cargo build --release --locked -p versekit-app
@@ -198,6 +173,51 @@ jobs:
             dist/HoboKit-*-windows-x64.zip
             dist/HoboKit-*-Setup.exe
           if-no-files-found: error
+
+  # ------------------------------------------------------------------ HoboKit Windows checks
+  hobokit-windows-checks:
+    if: startsWith(inputs.hobokit_candidate || inputs.tag || github.ref_name, 'hobokit-')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Сверка версии с тегом
+        run: python .github/scripts/version_pruefen.py "$env:TAG"
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$env:RUST_VERSION" --profile minimal --component clippy --component rustfmt
+          rustup default "$env:RUST_VERSION"
+          rustc --version
+
+      - name: Проверки выпуска HoboKit для Windows
+        env:
+          VERSEKIT_NO_NET: '1'
+          VERSEKIT_TESTUMGEBUNG: 'hobokit-checks'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --all -- --check
+          python -B tools/privacy_scan.py
+          python -B tools/sprachen_pruefen.py
+          python -B tools/beta_workflow_pruefen.py
+          python -B tools/beta_workflow_pruefen.py --selbsttest
+          python -B tools/beta_masken_tests.py
+          python -B tools/release_workflow_pruefen.py
+          python -B tools/release_workflow_pruefen.py --selbsttest
+          python -B -m unittest discover -s tools/hobokit-issue-relay
+          python -B -m unittest discover -s tools/hobokit-release -p test_draft.py
+          pwsh -NoProfile -File tools/hobokit-release/test-publish-r3.ps1
+          cargo clippy --release --workspace --locked -- -D warnings
+          cargo test --locked --no-fail-fast -p versekit-core -p versekit-app -p versekit-orgserver -p versekit-streamdeck -p versekit-touchportal
+          cargo test --locked -p versekit-gamedata --test no_key
+          cargo test --locked --workspace --test standards
+          cargo test --locked -p versekit-ui -p versekit-overlay --lib -- --skip a_game_not_found_shows_where_it_was_looked_for --skip real_data_show_the_game_folder_that_is_there_and_say_when_it_is_not
+          cargo test --locked -p versekit-ui --test org_connect --test layout_guard
 
   # -------------------------------------------------------------------- Linux
   linux:
@@ -419,8 +439,12 @@ jobs:
           dateien/linux/VerseKit-x86_64.AppImage
 
   hobokit-draft:
-    needs: [windows, linux]
-    if: "!inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' && github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-')"
+    needs: [windows, linux, hobokit-windows-checks]
+    if: >-
+      !inputs.hobokit_candidate && github.repository == 'roadracer/VerseKit' &&
+      github.ref_type == 'tag' && startsWith(github.ref_name, 'hobokit-') &&
+      needs.windows.result == 'success' && needs.linux.result == 'success' &&
+      needs.hobokit-windows-checks.result == 'success'
     runs-on: ubuntu-latest
     concurrency: hobokit-draft-${{ github.ref }}
     permissions:
