@@ -242,19 +242,24 @@ def main(setup, installation_id, payload, stage, logs, file_version):
     program.write_bytes(original)
     print("PASS: a mapped EXE blocked both operations and kept the process, registration and shortcut", flush=True)
 
-    other_commands = [
-        f'"{install}-other\\HoboKit.exe" "--systemstart"',
-        f'"{program}" "--daten" "{profile}" "--systemstart"',
-        implicit_command,
+    commands = [
+        ("other-path", f'"{install}-other\\HoboKit.exe" "--systemstart"', False),
+        ("other-exe", f'"{install / "HoboKit-extra.exe"}" "--systemstart"', False),
+        ("other-profile", f'"{program}" "--daten" "{profile}" "--systemstart"', False),
+        ("other-flag", f'"{program}" --systemstart-extra', False),
+        ("missing-separator", f'"{program}""--systemstart"', False),
+        ("standard", implicit_command, True),
+        ("different-case", f'"{str(program).swapcase()}"\t  --systemstart\t ', True),
+        ("legacy-path", f'"{install.as_posix()}/./HoboKit.exe"', True),
     ]
-    for index, command in enumerate(other_commands):
+    for index, (case, command, own) in enumerate(commands):
         if index:
-            run(setup, log(f"install-{index}"), env, "/SP-")
+            run(setup, log(f"install-{case}"), env, "/SP-")
             uninstaller = assert_installed()
         write_run(stage, command)
-        run(uninstaller, log(f"uninstall-{index}"), env)
-        assert_uninstalled(None if command == implicit_command else command)
-    print("PASS: uninstall preserved foreign paths, copied profiles and unrelated Run values; removed its own",
+        run(uninstaller, log(f"uninstall-{case}"), env)
+        assert_uninstalled(None if own else command)
+    print("PASS: uninstall removed its default-profile commands across path variants and preserved other commands",
           flush=True)
 
 

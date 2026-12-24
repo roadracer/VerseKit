@@ -86,31 +86,31 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RunValue = 'VerseKit';
 
-function CreateFileForProbe(Name: String; Access, Share: Cardinal; Security: NativeUInt;
-  Creation, Flags: Cardinal; Template: NativeUInt): NativeInt;
+function CreateFileForProbe(Name: String; Access, Share: Cardinal; Security: UINT_PTR;
+  Creation, Flags: Cardinal; Template: UINT_PTR): INT_PTR;
   external 'CreateFileW@kernel32.dll stdcall';
-function CloseProbeHandle(Handle: NativeInt): Boolean;
+function CloseProbeHandle(Handle: INT_PTR): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
 #ifdef SmokeRoot
 // The isolated compiler invocation alone includes this code. Redirect even Inno's
 // uninstall registration into a file-backed, process-local registry hive.
-function LoadSmokeHive(Name: String; var Key: NativeUInt; Access, Options, Reserved: Cardinal): LongInt;
+function LoadSmokeHive(Name: String; var Key: UINT_PTR; Access, Options, Reserved: Cardinal): LongInt;
   external 'RegLoadAppKeyW@advapi32.dll stdcall';
-function OverrideSmokeHive(Root, Key: NativeUInt): LongInt;
+function OverrideSmokeHive(Root, Key: UINT_PTR): LongInt;
   external 'RegOverridePredefKey@advapi32.dll stdcall';
-function CloseSmokeHive(Key: NativeUInt): LongInt;
+function CloseSmokeHive(Key: UINT_PTR): LongInt;
   external 'RegCloseKey@advapi32.dll stdcall';
 
 function UseSmokeHive: Boolean;
 var
-  Key: NativeUInt;
+  Key: UINT_PTR;
   Status: LongInt;
 begin
   Status := LoadSmokeHive('{#SmokeRoot}\setup.hiv', Key, $F003F, 0, 0);
   if Status = 0 then
   begin
-    Status := OverrideSmokeHive(NativeUInt($80000001), Key);
+    Status := OverrideSmokeHive(UINT_PTR(INT_PTR(LongInt($80000001))), Key);
     CloseSmokeHive(Key);
   end;
   Result := Status = 0;
@@ -131,7 +131,7 @@ end;
 
 function ExecutableBlocked(const ProgramFile: String): Boolean;
 var
-  Probe: NativeInt;
+  Probe: INT_PTR;
   Error: LongInt;
 begin
   // A mapped executable cannot be opened for writing, even when the process has no window.
@@ -190,9 +190,79 @@ begin
   end;
 end;
 
+function RunSpace(Character: Char): Boolean;
+begin
+  Result := (Character = ' ') or (Character = #9);
+end;
+
+function OwnRunCommand(const Command, ProgramFile: String): Boolean;
+var
+  Executable, Arguments: String;
+  FirstArgument, LastArgument: Integer;
+begin
+  Result := False;
+  if (Command = '') or (Pos(#0, Command) <> 0) then
+    Exit;
+
+  if Command[1] = '"' then
+  begin
+    FirstArgument := Pos('"', Copy(Command, 2, Length(Command)));
+    if FirstArgument = 0 then
+      Exit;
+    Executable := Copy(Command, 2, FirstArgument - 1);
+    FirstArgument := FirstArgument + 2;
+  end
+  else
+  begin
+    FirstArgument := 1;
+    while FirstArgument <= Length(Command) do
+    begin
+      if RunSpace(Command[FirstArgument]) then
+        Break;
+      FirstArgument := FirstArgument + 1;
+    end;
+    Executable := Copy(Command, 1, FirstArgument - 1);
+  end;
+
+  // Only an executable and the optional exact default-profile flag are ours.
+  if FirstArgument <= Length(Command) then
+    if not RunSpace(Command[FirstArgument]) then
+      Exit;
+  while FirstArgument <= Length(Command) do
+  begin
+    if not RunSpace(Command[FirstArgument]) then
+      Break;
+    FirstArgument := FirstArgument + 1;
+  end;
+  LastArgument := Length(Command);
+  while LastArgument >= FirstArgument do
+  begin
+    if not RunSpace(Command[LastArgument]) then
+      Break;
+    LastArgument := LastArgument - 1;
+  end;
+  Arguments := Copy(Command, FirstArgument, LastArgument - FirstArgument + 1);
+  if (Arguments <> '') and (Arguments <> '--systemstart') and (Arguments <> '"--systemstart"') then
+    Exit;
+
+  Executable := PathNormalizeSlashes(Executable);
+  if ((Copy(Executable, 2, 2) <> ':\') and (Copy(Executable, 1, 2) <> '\\')) or
+    (Copy(Executable, 1, 4) = '\\?\') or (Copy(Executable, 1, 4) = '\\.\') or
+    (Pos('"', Executable) <> 0) then
+    Exit;
+  try
+    Executable := ExpandFileName(Executable);
+    // A case-sensitive directory may still contain another file at this spelling.
+    if PathSame(Executable, ExpandFileName(ProgramFile)) then
+      Result := not FileExists(Executable);
+  except
+    Log('Could not normalize the VerseKit Run value.');
+  end;
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
-  ProgramFile, StartCommand, QuotedProgram: String;
+  ProgramFile, StartCommand: String;
   CanRemove: Boolean;
 begin
   ProgramFile := ExpandConstant('{app}\HoboKit.exe');
@@ -212,12 +282,7 @@ begin
   end
   else if Step = usPostUninstall then
   begin
-    // Match only commands for the default profile. A copied profile can use the same EXE with --daten.
-    QuotedProgram := '"' + ProgramFile + '"';
-    if RegQueryStringValue(HKCU, RunKey, RunValue, StartCommand) and
-      ((StartCommand = QuotedProgram) or
-       (StartCommand = QuotedProgram + ' "--systemstart"') or
-       (StartCommand = QuotedProgram + ' --systemstart')) then
+    if RegQueryStringValue(HKCU, RunKey, RunValue, StartCommand) and OwnRunCommand(StartCommand, ProgramFile) then
     begin
       if not RegDeleteValue(HKCU, RunKey, RunValue) then
         Log('Could not remove the VerseKit Run value.');
