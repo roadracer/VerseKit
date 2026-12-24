@@ -4,7 +4,7 @@
 pkgname=versekit-bin
 _pkgname=VerseKit
 pkgver=5.13.3
-pkgrel=1
+pkgrel=2
 pkgdesc="Companion for Star Citizen (prebuilt AppImage)"
 arch=('x86_64')
 url="https://github.com/roadracer/VerseKit"
@@ -13,7 +13,7 @@ provides=("versekit=$pkgver")
 conflicts=('versekit' 'versekit-git')
 depends=('glibc' 'gcc-libs' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'wayland')
 options=('!strip')
-source=("${pkgname}-${pkgver}.AppImage::${url}/releases/download/v${pkgver}/${_pkgname}-x86_64.AppImage")
+source=("${pkgname}-${pkgver}.AppImage::${url}/releases/download/hobokit-${pkgver}-r2/${_pkgname}-x86_64.AppImage")
 noextract=("${pkgname}-${pkgver}.AppImage")
 sha256sums=('0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6')
 
