@@ -32,7 +32,7 @@ pub const SINCE: &str = "stern_hinweis_seit";
 /// Set once the note stood on the screen.
 pub const SHOWN: &str = "stern_hinweis_gezeigt";
 /// Where the button leads.
-pub const ADDRESS: &str = "https://github.com/Xharig/VerseKit";
+pub const ADDRESS: &str = "https://github.com/roadracer/VerseKit";
 /// Days of use after which the note is due.
 pub const DAYS: i64 = 14;
 /// Hours played since the clock started after which the note is due.

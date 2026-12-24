@@ -817,7 +817,7 @@ const RELEASE_PAGES: [&str; 2] = ["hf_ueber", "hf_wasistneu"];
 
 /// Remembered releases: a test version, the newest finished one with a long text and the one before it.
 fn releases() -> Vec<Release> {
-    const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download";
+    const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download";
     let text = |lead: &str| {
         format!(
             "> {lead}\n\n### Neu\n- Eine neue Seite, deren Beschreibung lang genug ist, um über mehr als eine Zeile zu \

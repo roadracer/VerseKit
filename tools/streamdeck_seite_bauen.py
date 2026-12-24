@@ -50,7 +50,7 @@ WURZEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QUELLE = os.path.join(WURZEL, "streamdeck-plugin", "zip")
 ZIEL = os.path.join(WURZEL, "streamdeck", "index.html")
 ADRESSE = "https://versekit.xharig.com/"
-REPO = "https://github.com/Xharig/VerseKit"
+REPO = "https://github.com/roadracer/VerseKit"
 
 # Section id per English `###` heading. "geraet", "faq", "updates" and
 # "rueckmeldung" must be there; the profile keys "Open guide" and "FAQ" point

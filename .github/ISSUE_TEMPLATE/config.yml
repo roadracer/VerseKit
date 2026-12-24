@@ -27,7 +27,7 @@ contact_links:
   # Wer hier etwas ändert, prüft ihn erneut — ein Link ins Leere
   # ist schlimmer als keiner, weil er das Werkzeug kaputt aussehen lässt.
   - name: Direkt aus dem Programm melden — der schnellste Weg
-    url: https://github.com/Xharig/VerseKit/blob/main/README.md#mitmachen
+    url: https://github.com/roadracer/VerseKit/blob/main/README.md
     about: >-
       Läuft VerseKit noch? Dann Info -> Fehler melden, roter Knopf. Der
       Bericht geht fertig an den Entwickler, ganz ohne Formular - ohne

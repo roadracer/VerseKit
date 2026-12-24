@@ -6,6 +6,16 @@ All notable changes to this project are documented here.
 
 The project follows SemVer: `MAJOR.MINOR.PATCH`.
 
+## v5.13.3 - 2026-12-24
+
+> 5.13.3 moves updates, build provenance and builds over to the `roadracer/VerseKit` fork.
+
+### Changed
+
+- **Updates from the fork:** release list, download addresses, build provenance (Sigstore), star link and the org server's update check point to `roadracer/VerseKit` instead of upstream.
+- **Builds without a deploy key:** the workflows fetch the public p4kx over HTTPS instead of SSH with a secret.
+- **AUR packages prepared:** `packaging/aur/versekit-bin` and `packaging/aur/versekit` package the AppImage build and the program from source.
+
 ## v5.13.2 - 2026-12-23
 
 > 5.13.2 fixes an error at the first start when Windows locks the folder

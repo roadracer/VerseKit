@@ -22,7 +22,7 @@ use crate::net::{Fake, FetchError};
 use crate::paths::Host;
 use crate::testdir::Dir;
 
-const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download/v5.0.1";
+const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download/v5.0.1";
 const IMAGE: &str = "VerseKit-x86_64.AppImage";
 
 fn sha(bytes: &[u8]) -> String {
@@ -907,46 +907,25 @@ fn a_new_release_without_a_provenance_is_refused() {
     );
 }
 
-/// The real attestation of v5.3.0 passes: a release of the workflow installs.
+/// ⚠ A file attested in another repository is refused: the real attestation of the upstream project (its certificate
+/// names Xharig/VerseKit) does not install a release of this fork.
 #[test]
-fn a_real_provenance_of_versekit_lets_the_new_release_install() {
-    let c = case("flow-herkunft-echt");
+fn a_provenance_of_another_repository_is_refused() {
+    let c = case("flow-herkunft-anderes-repo");
     let net = Arc::new(github_tag(NEW, ATTESTED_FILE).with(&provenance_url_of(NEW, ATTESTED_FILE), own_attestation()));
     let release = release_of(&*net, &c.paths);
-    let (done, errors) = run_logged(&job_asking(&c, &net, &lives), &release);
-    assert_eq!(done, Done::Quit);
-    assert_eq!(fs::read(&c.appimage).unwrap(), ATTESTED_FILE, "installed");
-    assert!(errors.is_empty(), "{errors:?}");
-    let lines = report_lines(&c);
-    assert!(
-        lines.contains(
-            "v5.3.0: Build provenance verified: built by \
-             https://github.com/Xharig/VerseKit/.github/workflows/release.yml@refs/tags/v5.3.0 - update continues"
-        ),
-        "{lines}"
-    );
-}
-
-/// ⚠ A file attested for another tag does not pass as this release: the real file of v5.3.0 offered as v5.11.0 is
-/// refused.
-#[test]
-fn a_provenance_for_another_tag_does_not_pass_as_a_newer_release() {
-    let c = case("flow-herkunft-anderer-tag");
-    let tag = "v5.11.0";
-    let net = Arc::new(github_tag(tag, ATTESTED_FILE).with(&provenance_url_of(tag, ATTESTED_FILE), own_attestation()));
-    let release = release_of(&*net, &c.paths);
-    assert_eq!(release.version, tag);
     let (done, errors) = run_logged(&job_asking(&c, &net, &never), &release);
     assert!(matches!(done, Done::Refused(_)), "{done:?}");
-    assert_eq!(fs::read(&c.appimage).unwrap(), b"alt");
-    assert!(errors.iter().any(|e| e.contains("built by another workflow or tag")), "{errors:?}");
+    assert_eq!(fs::read(&c.appimage).unwrap(), b"alt", "not installed");
+    assert!(errors.iter().any(|e| e.contains("built in another repository")), "{errors:?}");
 }
 
 /// ⚠ GitHub cannot tell the provenance of a new release: nothing is installed without it, but nobody is locked out.
 /// The automatic update waits like after a failed download (longer each time, at most an hour), a click says why and
-/// may try again after half a minute, and once GitHub answers the update goes through.
+/// may try again after half a minute; once GitHub answers, the verdict is taken (here: refused, from another
+/// repository) and the pause is over.
 #[test]
-fn a_new_release_waits_while_github_cannot_tell_the_provenance_and_installs_once_it_can() {
+fn a_new_release_waits_while_github_cannot_tell_the_provenance() {
     let c = case("flow-herkunft-neu-netz");
     let url = provenance_url_of(NEW, ATTESTED_FILE);
     let down = Arc::new(github_tag(NEW, ATTESTED_FILE).with(&url, own_attestation()).with_rate_limit(&url, 900));
@@ -981,11 +960,11 @@ fn a_new_release_waits_while_github_cannot_tell_the_provenance_and_installs_once
         "{log}"
     );
     assert_eq!(fs::read(&c.appimage).unwrap(), b"alt");
-    // GitHub answers again: the update goes through and the pause is over.
+    // GitHub answers again: the verdict is taken (refused: attested in another repository) and the pause is over.
     let up = Arc::new(github_tag(NEW, ATTESTED_FILE).with(&url, own_attestation()));
     let again = Job { automatic: true, now: later.now + 2.0 * update_run::PAUSE_FIRST, ..job_asking(&c, &up, &lives) };
-    assert_eq!(run_quiet(&again, &release).0, Done::Quit);
-    assert_eq!(fs::read(&c.appimage).unwrap(), ATTESTED_FILE);
+    assert!(matches!(run_quiet(&again, &release).0, Done::Refused(_)));
+    assert_eq!(fs::read(&c.appimage).unwrap(), b"alt");
     assert_eq!(left(again.now), None);
 }
 
@@ -1081,7 +1060,7 @@ fn only_a_refused_provenance_goes_into_the_error_log() {
     assert!(
         log.contains(
             "v9.9.1: Build provenance verified: built by \
-             https://github.com/Xharig/VerseKit/.github/workflows/release.yml@refs/tags/v9.9.1 - update continues"
+             https://github.com/roadracer/VerseKit/.github/workflows/release.yml@refs/tags/v9.9.1 - update continues"
         ),
         "{log}"
     );

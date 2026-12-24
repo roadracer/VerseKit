@@ -1191,7 +1191,7 @@ pub(in crate::sample) mod tests {
             bench.page.open_url = opens;
             let before = opened().len();
             bench.click(&language::t("hf_github"));
-            assert_eq!(opened()[before..], ["https://github.com/Xharig/VerseKit"]);
+            assert_eq!(opened()[before..], ["https://github.com/roadracer/VerseKit"]);
             assert_eq!(bench.notice(), Some(language::t("hf_github_auf")));
         }
     }

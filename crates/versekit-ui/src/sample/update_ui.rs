@@ -35,7 +35,7 @@ use super::controls::tests::Bench;
 use super::docking::tests::draw;
 use super::real_data::{host_in, real_page};
 
-const BASE: &str = "https://github.com/Xharig/VerseKit/releases/download";
+const BASE: &str = "https://github.com/roadracer/VerseKit/releases/download";
 const IMAGE: &str = "VerseKit-x86_64.AppImage";
 
 fn asset(version: &str, name: &str) -> Asset {

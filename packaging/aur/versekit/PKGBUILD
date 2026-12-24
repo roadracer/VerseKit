@@ -1,0 +1,35 @@
+# Maintainer: roadracer
+# Source build; needs Rust 1.100.0 (see rust-toolchain or the release workflow).
+
+pkgname=versekit
+_pkgname=VerseKit
+pkgver=5.13.3
+pkgrel=1
+pkgdesc="Companion for Star Citizen"
+arch=('x86_64')
+url="https://github.com/roadracer/VerseKit"
+license=('GPL-3.0-only')
+provides=('versekit-bin')
+conflicts=('versekit-bin' 'versekit-git')
+makedepends=('git' 'cargo' 'rust' 'pkgconf' 'cmake')
+depends=('glibc' 'gcc-libs' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'wayland')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  export CARGO_HOME="${srcdir}/cargo"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  export CARGO_HOME="${srcdir}/cargo"
+  cargo build --release --locked -p versekit-app
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  install -Dm755 target/release/versekit "${pkgdir}/usr/bin/versekit"
+  install -Dm644 assets/icon.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/versekit.png"
+  install -Dm644 packaging/versekit.desktop "${pkgdir}/usr/share/applications/versekit.desktop"
+}
