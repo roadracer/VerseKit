@@ -1,11 +1,13 @@
 # Maintainer: roadracer
-# Prebuilt AppImage from the GitHub release; unpacked into /opt so FUSE is not needed.
+# Prebuilt HoboKit AppImage, unpacked into /opt to run without FUSE.
 
 pkgname=versekit-bin
-_pkgname=VerseKit
+_pkgname=HoboKit
 pkgver=5.13.3
-pkgrel=4
-pkgdesc="Companion for Star Citizen (prebuilt AppImage)"
+pkgrel=5
+_revision=4
+_appimage="${pkgname}-${pkgver}-${pkgrel}.AppImage"
+pkgdesc="HoboKit companion for Star Citizen (prebuilt AppImage)"
 arch=('x86_64')
 url="https://github.com/roadracer/VerseKit"
 license=('GPL-3.0-only')
@@ -13,14 +15,16 @@ provides=("versekit=$pkgver")
 conflicts=('versekit' 'versekit-git')
 depends=('glibc' 'gcc-libs' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'wayland')
 options=('!strip')
-source=("${pkgname}-${pkgver}.AppImage::${url}/releases/download/hobokit-${pkgver}-r4/${_pkgname}-x86_64.AppImage")
-noextract=("${pkgname}-${pkgver}.AppImage")
-sha256sums=('0696aae8a70359cf86c579f244d77e11f4cee7f0679ae14445a511c64cccd6e6')
+source=("${_appimage}::${url}/releases/download/hobokit-${pkgver}-r${_revision}/${_pkgname}-${pkgver}-r${_revision}-linux-x86_64.AppImage")
+noextract=("${_appimage}")
+sha256sums=('418e174e4553fc2c0a89018181b1485588bf1a460ff23497fba00f31c600cd92')
 
 package() {
-  cd "${srcdir}"
-  chmod +x "${pkgname}-${pkgver}.AppImage"
-  "./${pkgname}-${pkgver}.AppImage" --appimage-extract >/dev/null
+  local extraction
+  extraction="$(mktemp -d "${srcdir}/hobokit-appimage.XXXXXXXX")"
+  cd "${extraction}"
+  chmod +x "${srcdir}/${_appimage}"
+  "${srcdir}/${_appimage}" --appimage-extract >/dev/null
 
   install -d "${pkgdir}/opt/versekit" "${pkgdir}/usr/bin" \
     "${pkgdir}/usr/share/applications" "${pkgdir}/usr/share/icons/hicolor/256x256/apps"
@@ -28,4 +32,6 @@ package() {
   ln -s /opt/versekit/AppRun "${pkgdir}/usr/bin/versekit"
   install -Dm644 squashfs-root/versekit.desktop "${pkgdir}/usr/share/applications/versekit.desktop"
   install -Dm644 squashfs-root/versekit.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/versekit.png"
+  cd "${srcdir}"
+  rm -r -- "${extraction}"
 }

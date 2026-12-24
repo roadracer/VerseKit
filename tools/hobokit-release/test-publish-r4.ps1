@@ -3,8 +3,9 @@ $publisher = Join-Path $PSScriptRoot 'publish-r4.ps1'
 $repo = 'roadracer/VerseKit'
 $repoPath = "repos/$repo"
 $tag = 'hobokit-5.13.3-r4'
-$commit = 'b' * 40
-$id = 61100123
+$commit = 'a62342a6079812a27cc0fdcb9ff78a100310870b'
+$id = 496663997
+$notesCommit = 'b' * 40
 $previousId = 496184039
 $api = "https://api.github.com/$repoPath/releases"
 $web = "https://github.com/$repo/releases"
@@ -27,13 +28,19 @@ function Get-TestAssetBytes([string]$Name) {
     return , ([Text.Encoding]::UTF8.GetBytes("Fixture for $Name"))
 }
 
+function Get-TestAssetDigest([string]$Name) {
+    if ($state.Maintained) { return $maintainedDigests[$Name] }
+    if ($Name -ceq $legacy) { return $legacySha }
+    $bytes = Get-TestAssetBytes $Name
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+
 function New-TestRelease {
     $nextAssetId = 911
     $assets = foreach ($name in $assetNames) {
         $nextAssetId++
         $bytes = Get-TestAssetBytes $name
-        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
-        if ($name -ceq $legacy) { $digest = $legacySha }
+        $digest = Get-TestAssetDigest $name
         @{
             id = $nextAssetId; node_id = "RA_$nextAssetId"; name = $name; digest = "sha256:$digest"
             size = $bytes.Length; state = 'uploaded'; url = "$api/assets/$nextAssetId"
@@ -50,7 +57,7 @@ function New-TestRelease {
 function git {
     $global:LASTEXITCODE = 0
     switch ($args -join ' ') {
-        'rev-parse HEAD' { $commit }
+        'rev-parse HEAD' { if ($state.Maintained) { $notesCommit } else { $commit } }
         'status --porcelain' {}
         default { throw "Unexpected git call $args" }
     }
@@ -83,6 +90,7 @@ function gh {
                 'crlf-body' { $release.body = $release.body.Replace("`n", "`r`n") }
                 'extra-asset' { $release.assets += $release.assets[0] }
                 'wrong-legacy-sha' { ($release.assets | Where-Object { $_.name -ceq $legacy }).digest = 'sha256:' + '0' * 64 }
+                'wrong-sums-sha' { ($release.assets | Where-Object name -CEQ 'SHA256SUMS.txt').digest = 'sha256:' + '0' * 64 }
                 'replaced-asset' {
                     if ($state.IdsRead -eq 2) {
                         $release.assets[0].id = 333
@@ -152,16 +160,17 @@ function curl.exe {
 }
 
 function Get-FileHash([string]$LiteralPath, [string]$Algorithm) {
-    if ([IO.Path]::GetFileName($LiteralPath) -ceq $legacy -and
-        [IO.File]::ReadAllText($LiteralPath) -ceq "Fixture for $legacy") {
-        return @{ Hash = $legacySha }
+    $name = [IO.Path]::GetFileName($LiteralPath)
+    if ($name -cin $assetNames -and [IO.File]::ReadAllText($LiteralPath) -ceq "Fixture for $name") {
+        return @{ Hash = Get-TestAssetDigest $name }
     }
     Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
 }
 
 function Invoke-TestPython {
     $global:LASTEXITCODE = 0
-    if (($args -join ' ') -ceq "-B tools/hobokit-release/draft.py notes $tag $commit") {
+    $expectedNotesCommit = if ($state.Maintained) { $notesCommit } else { $commit }
+    if (($args -join ' ') -ceq "-B tools/hobokit-release/draft.py notes $tag $expectedNotesCommit") {
         ConvertTo-Json -InputObject $reviewedNotes
         return
     }
@@ -180,27 +189,31 @@ function Invoke-TestPython {
 
 function pwsh {
     Assert-Equal ($args[0..5] -join ' ') "-NoProfile -File tools/hobokit-release/verify.ps1 -Tag $tag -Directory"
-    Assert-Equal (Split-Path -Leaf $args[-1]) 'public-tag'
+    Assert-Equal (Split-Path -Leaf $args[6]) 'public-tag'
+    Assert-Equal ('-WithoutLegacyR4' -cin $args) $state.Maintained
     $state.ManifestChecks++
     $global:LASTEXITCODE = 0
 }
 
-function Reset-State([string]$Fault = '', [bool]$Draft = $true) {
+function Reset-State([string]$Fault = '', [bool]$Draft = $true, [switch]$Maintained) {
     $state.Clear()
     $state.Fault = $Fault
     $state.Draft = $Draft
+    $state.Maintained = $Maintained.IsPresent
     $state.Events = [Collections.Generic.List[string]]::new()
     foreach ($name in 'Patches','IdsRead','TagReads','Downloads','Attestations','DraftChecks','ManifestChecks') {
         $state[$name] = 0
     }
 }
 
-function Invoke-Scenario([string]$Name, [string]$ExpectedError, [switch]$VerifyOnly) {
+function Invoke-Scenario([string]$Name, [string]$ExpectedError, [switch]$VerifyOnly, [switch]$WithReviewedNotes) {
     $observed = ''
+    $options = @{}
+    if ($WithReviewedNotes) { $options.ReviewedNotesCommit = $notesCommit }
     try {
         $result = & $publisher -Commit $commit -ReleaseId $id -Directory (Join-Path $testDirectory $Name) `
-            -Python Invoke-TestPython -VerifyOnly:$VerifyOnly
-        Assert-Equal ($result | Select-Object -Last 1) "Public tag and latest verified for all eight assets, release ID $id, commit $commit."
+            -Python Invoke-TestPython -VerifyOnly:$VerifyOnly @options
+        Assert-Equal ($result | Select-Object -Last 1) "Public tag and latest verified for all $($assetNames.Count) assets, release ID $id, commit $commit."
     } catch {
         $observed = $_.Exception.Message
     }
@@ -269,6 +282,37 @@ try {
     Assert-Equal $state.Downloads 16
     Assert-Equal $state.Attestations 3
     Assert-Equal $state.ManifestChecks 1
+
+    $assetNames = @($assetNames | Where-Object { $_ -cne $legacy })
+    $maintainedDigests = @{
+        'HoboKit-5.13.3-r4-windows-x64.zip' = '3133a6aa9ef18d5f981a4f9576b6d51689cf74c4e14caf5acea6d8c52f0ad4d5'
+        'HoboKit-5.13.3-r4-Setup.exe' = '0bb9d5e1b3bdde0b7e4f8835363d6128c473570446d38433e9f3bae15970deac'
+        'HoboKit-5.13.3-r4-linux-x86_64.AppImage' = '418e174e4553fc2c0a89018181b1485588bf1a460ff23497fba00f31c600cd92'
+        'SHA256SUMS.txt' = 'e255695484f846bad0d10b2d3f0b8d687d4012ffe6a331fd1b1d8ae9c854fc2f'
+        'hobokit-update.json' = 'f7065bd0ce52e4d6da0bb2a1dd5bcca41a52acc1e38d40f3f5067a6b9191a145'
+        'hobokit-update.json.sig' = 'e9e0d72fdb1cf78f5a6bcc5b25688a50454c737f48d2e937b5023bd423d86080'
+        'hobokit-release-p256.pub' = 'c002b071ea24ce72f665ceeff4c8ef18315aeb880a4b3c663d1252492475e258'
+    }
+
+    Reset-State -Draft $false -Maintained
+    Invoke-Scenario 'verify-maintained-release' '' -VerifyOnly -WithReviewedNotes
+    Assert-Equal $state.Patches 0
+    Assert-Equal $state.DraftChecks 0
+    Assert-Equal $state.Downloads 14
+    Assert-Equal $state.Attestations 3
+    Assert-Equal $state.ManifestChecks 1
+
+    Reset-State -Draft $false -Maintained
+    Invoke-Scenario 'maintained-mode-cannot-publish' 'only for verifying' -WithReviewedNotes
+    Assert-Equal $state.Patches 0
+
+    Reset-State -Fault 'wrong-sums-sha' -Draft $false -Maintained
+    Invoke-Scenario 'maintained-wrong-sums' 'Unexpected metadata for attachment SHA256SUMS.txt' -VerifyOnly -WithReviewedNotes
+    Assert-Equal $state.Downloads 0
+
+    Reset-State -Fault 'extra-asset' -Draft $false -Maintained
+    Invoke-Scenario 'maintained-extra-asset' 'description or attachment count' -VerifyOnly -WithReviewedNotes
+    Assert-Equal $state.Downloads 0
 } finally {
     $resolved = (Resolve-Path -LiteralPath $testDirectory).Path
     if ($resolved -ceq [IO.Path]::GetFullPath($testDirectory)) {
