@@ -20,23 +20,17 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use versekit_core::hobokit_release::{self as releases, Release, ReleaseError};
+use versekit_core::windows_pinned::{pin_directories, pinned, rename_pinned};
 use versekit_core::{backup, edition, game_start, paths, update_run, writeguard};
-use windows_sys::Win32::Foundation::GENERIC_READ;
-use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileRenameInfo, SetFileInformationByHandle,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 const APPLY: &str = "--hobokit-apply-update";
 const CLEANUP: &str = "--hobokit-cleanup-update";
@@ -120,46 +114,6 @@ fn read_at_most(file: &File, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// No other handle can write or delete this file or directory while the handle lives.
-fn pinned(path: &Path, directory: bool, rename: bool) -> io::Result<File> {
-    open_pinned(path, directory, rename, FILE_SHARE_READ)
-}
-
-fn open_pinned(path: &Path, directory: bool, rename: bool, share: u32) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .access_mode(GENERIC_READ | if rename { DELETE } else { 0 })
-        .share_mode(share)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if metadata.file_attributes() & REPARSE_POINT != 0
-        || !(if directory { metadata.is_dir() } else { metadata.is_file() })
-    {
-        return Err(io::Error::other("expected a regular file or directory"));
-    }
-    Ok(file)
-}
-
-/// Pin from the drive root down, so each subsequent open traverses only directories already protected.
-fn pin_directories(directory: &Path, rename_destination: Option<&Path>) -> io::Result<Vec<File>> {
-    if !directory.is_absolute()
-        || !matches!(directory.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    {
-        return Err(io::Error::other("expected a local drive path"));
-    }
-    let mut ancestors: Vec<_> = directory.ancestors().filter(|path| path.has_root()).collect();
-    ancestors.reverse();
-    ancestors
-        .into_iter()
-        .map(|dir| {
-            // Windows opens a rename destination for FILE_ADD_FILE. Its pinned stage child keeps the
-            // directory nonempty, and Windows cannot set a reparse point on a nonempty directory.
-            let share = FILE_SHARE_READ | if Some(dir) == rename_destination { FILE_SHARE_WRITE } else { 0 };
-            open_pinned(dir, true, false, share)
-        })
-        .collect()
-}
-
 fn verified_file(path: &Path, expected: &[u8], rename: bool) -> io::Result<File> {
     let file = pinned(path, false, rename)?;
     if read_at_most(&file, expected.len())? != expected {
@@ -175,27 +129,6 @@ fn verified_installed(path: &Path, digest: &str) -> io::Result<(File, Vec<u8>)> 
         return Err(io::Error::other("the installed executable has changed"));
     }
     Ok((file, bytes))
-}
-
-/// Rename the open object itself. No pathname lookup of the source occurs during the commit.
-fn rename_pinned(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
-    let name: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
-    let name_offset = offset_of!(FILE_RENAME_INFO, FileName);
-    let size = (name_offset + name.len() * size_of::<u16>()).max(size_of::<FILE_RENAME_INFO>());
-    let mut buffer = vec![0_u64; size.div_ceil(size_of::<u64>())];
-    // The aligned buffer holds the fixed header and its trailing UTF-16 name, including the NUL.
-    let ok = unsafe {
-        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        (*info).Anonymous.ReplaceIfExists = replace.into();
-        (*info).FileNameLength = ((name.len() - 1) * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            buffer.as_mut_ptr().cast::<u8>().add(name_offset).cast(),
-            name.len(),
-        );
-        SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
-    };
-    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -393,17 +326,6 @@ fn check_profile(home: &Path) -> bool {
         && profile.setting_bool("hobokit_update_check", false)
 }
 
-#[derive(Default)]
-struct Snapshot(Option<PathBuf>);
-
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 fn rollback_folder(target: &Path, executable_digest: &str) -> PathBuf {
     target.with_file_name(format!("{ROLLBACK_PREFIX}{executable_digest}"))
 }
@@ -433,7 +355,7 @@ fn replace(
     old_handle: File,
     old_bytes: &[u8],
     executable: &[u8],
-    before_replace: impl FnOnce() -> Result<Snapshot, ReleaseError>,
+    before_replace: impl FnOnce() -> Result<Option<backup::UpdateArchive>, ReleaseError>,
     check: impl FnOnce(&Path) -> bool,
 ) -> Result<Option<Installed>, ReleaseError> {
     if old_bytes == executable {
@@ -447,9 +369,11 @@ fn replace(
     if !check(&next) {
         return Ok(None);
     }
-    let mut snapshot = before_replace()?;
-    let snapshot_name =
-        snapshot.0.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str()).unwrap_or("");
+    let snapshot = before_replace()?;
+    let snapshot_name = match &snapshot {
+        Some(archive) => archive.path().file_name().and_then(|name| name.to_str()).ok_or(ReleaseError::Backup)?,
+        None => "",
+    };
     let pending = stage.join(ROLLBACK);
     let digest = releases::sha256(executable);
     let published = rollback_folder(target, &digest);
@@ -460,6 +384,9 @@ fn replace(
         let _old_copy = verified_file(&published.join(PREVIOUS), old_bytes, false).map_err(backup)?;
         let _snapshot_name =
             verified_file(&published.join(SNAPSHOT), snapshot_name.as_bytes(), false).map_err(backup)?;
+        if let Some(archive) = &snapshot {
+            archive.verify().map_err(backup)?;
+        }
         drop(old_handle);
         rename_pinned(&next_handle, target, true).map_err(install)
     })();
@@ -469,7 +396,9 @@ fn replace(
         return Err(error);
     }
     // The exact archived profile remains paired with the old executable after the commit.
-    snapshot.0.take();
+    if let Some(archive) = snapshot {
+        archive.keep();
+    }
     Ok(Some(Installed { _file: next_handle, digest }))
 }
 
@@ -492,8 +421,8 @@ fn apply(target: &Path, stage: &Path, old_digest: &str, stage_id: &str) -> Resul
             game_closed()?;
             let paths = paths::Paths::new(paths::Host::current());
             let snapshot = match backup::write_before_hobokit_update(&paths, &edition::hobokit_version(), stage_id) {
-                Ok(path) => Snapshot(Some(PathBuf::from(path))),
-                Err(backup::WriteError::Empty) => Snapshot::default(),
+                Ok(archive) => Some(archive),
+                Err(backup::WriteError::Empty) => None,
                 Err(backup::WriteError::Failed(_)) => return Err(ReleaseError::Backup),
             };
             game_closed()?;
@@ -645,6 +574,16 @@ mod tests {
         rollback_folder(target, &releases::sha256(image))
     }
 
+    fn archive_profile(root: &Path, id: &str) -> backup::UpdateArchive {
+        let home = root.join("profile-home");
+        fs::create_dir_all(&home).unwrap();
+        let home = home.to_str().unwrap();
+        let host = paths::Host::new(versekit_core::pypath::Flavor::Windows, &[], home).contained(home).with_drives(&[]);
+        let profile = paths::Paths::for_copy(host, home).unwrap();
+        assert!(profile.set_setting("hobokit_update_check", versekit_core::jsonio::Value::Bool(true)));
+        backup::write_before_hobokit_update(&profile, "5.13.2 r1", id).unwrap()
+    }
+
     #[test]
     fn game_gate_and_failed_candidate_leave_installed_exe_and_profile_unchanged() {
         let (root, stage, target) = sandbox("check");
@@ -694,11 +633,9 @@ mod tests {
 
         let target_handle = old_handle(&target);
         for attempt in 0..4 {
-            let snapshot = root.join(format!("attempt-{attempt}.zip"));
-            let before = || {
-                fs::write(&snapshot, b"current version data").unwrap();
-                Ok(Snapshot(Some(snapshot.clone())))
-            };
+            let archive = archive_profile(&root, &format!("{attempt:040x}"));
+            let snapshot = archive.path().to_path_buf();
+            let before = || Ok(Some(archive));
             let result = replace(&target, &stage, old_handle(&target), b"old", b"new", before, |_| true);
             assert!(matches!(result, Err(ReleaseError::Install)), "{result:?}");
             assert!(!snapshot.exists());
@@ -743,16 +680,28 @@ mod tests {
     fn successful_update_retains_the_previous_executable_and_exact_snapshot() {
         let (root, stage, target) = sandbox("success");
         let dirs = pin_directories(&stage, Some(&root)).unwrap();
-        let snapshot = root.join("old.zip");
-        fs::write(&snapshot, b"old profile").unwrap();
-        let before = || Ok(Snapshot(Some(snapshot.clone())));
+        let archive = archive_profile(&root, &"1".repeat(40));
+        let snapshot = archive.path().to_path_buf();
+        let expected = fs::read(&snapshot).unwrap();
+        let before = || {
+            assert!(fs::write(&snapshot, b"tampered data").is_err());
+            assert!(fs::remove_file(&snapshot).is_err());
+            assert!(fs::rename(&snapshot, snapshot.with_extension("old")).is_err());
+            let folder = snapshot.parent().unwrap();
+            assert!(fs::rename(folder, folder.with_extension("old")).is_err());
+            assert!(fs::rename(folder.parent().unwrap(), folder.parent().unwrap().with_extension("old")).is_err());
+            Ok(Some(archive))
+        };
         let installed =
             replace(&target, &stage, old_handle(&target), b"old", b"new", before, |_| true).unwrap().unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         let rollback = rollback_for(&target, b"new");
         assert_eq!(fs::read(rollback.join(PREVIOUS)).unwrap(), b"old");
-        assert_eq!(fs::read(rollback.join(SNAPSHOT)).unwrap(), b"old.zip");
-        assert_eq!(fs::read(snapshot).unwrap(), b"old profile");
+        assert_eq!(
+            fs::read_to_string(rollback.join(SNAPSHOT)).unwrap(),
+            snapshot.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(fs::read(snapshot).unwrap(), expected);
         assert!(fs::write(&target, b"malicious").is_err(), "keep the verified handle through restart");
         drop(installed);
         let lock = install_lock(&root).unwrap();

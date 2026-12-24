@@ -269,6 +269,8 @@ pub mod watchlist;
 pub mod weapons;
 pub mod win_ocr;
 pub mod window_signal;
+#[cfg(windows)]
+pub mod windows_pinned;
 pub mod workbench_jobs;
 pub mod writeguard;
 pub mod zip;

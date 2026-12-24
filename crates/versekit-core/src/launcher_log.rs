@@ -383,6 +383,14 @@ fn read_named(file: &Path) -> Option<Vec<Named>> {
 ///
 /// `near` is a folder of the game when one is known: under Linux it tells the Wine prefix to look in first.
 pub fn launched_folders(paths: &Paths, near: Option<&Path>) -> Vec<(String, String)> {
+    launched_folders_checked(paths, near, |_| false).unwrap_or_default()
+}
+
+pub(crate) fn launched_folders_checked(
+    paths: &Paths,
+    near: Option<&Path>,
+    strict: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<(String, String)>> {
     let mut lines: Vec<(Named, Option<PathBuf>)> = Vec::new();
     for logs in log_places(paths, near) {
         let prefix = logs
@@ -404,19 +412,20 @@ pub fn launched_folders(paths: &Paths, near: Option<&Path>) -> Vec<(String, Stri
         last.retain(|(known, ..)| *known != channel);
         last.push((channel, line.folder, prefix));
     }
-    let mut found: Vec<(String, String)> = last
-        .into_iter()
-        .filter_map(|(channel, folder, prefix)| {
-            let here = match (paths.host.flavor, prefix) {
-                (Flavor::Windows, _) => folder,
-                (Flavor::Posix, Some(prefix)) => wine_folder(&prefix, &folder)?,
-                (Flavor::Posix, None) => return None,
-            };
-            paths.is_installed_channel(&here).then_some((channel, here))
-        })
-        .collect();
+    let mut found = Vec::new();
+    for (channel, folder, prefix) in last {
+        let here = match paths.host.flavor {
+            Flavor::Windows => Some(folder),
+            Flavor::Posix => prefix.and_then(|prefix| wine_folder(&prefix, &folder)),
+        };
+        if let Some(here) = here
+            && paths.is_installed_channel_checked(&here, strict(&channel))?
+        {
+            found.push((channel, here));
+        }
+    }
     found.sort_by_key(|(channel, _)| CHANNELS.iter().position(|known| known == channel).unwrap_or(CHANNELS.len()));
-    found
+    Ok(found)
 }
 
 /// The folder the launcher starts for the channel of `configured` when it is another one: (channel, folder).

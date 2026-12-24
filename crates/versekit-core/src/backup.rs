@@ -48,6 +48,12 @@ use crate::pypath::Flavor;
 use crate::text::py_strip;
 use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, writeguard, zip};
 
+#[cfg(windows)]
+#[path = "backup_update_archive.rs"]
+mod update_archive;
+#[cfg(windows)]
+pub use update_archive::UpdateArchive;
+
 /// The mark in the head of the attachment: a backup of this program is recognised by it, even renamed.
 pub const MARKER: &str = "VerseKit-Sicherung";
 /// The start of the file name of a backup this program suggests and of the copy of before a restore.
@@ -619,7 +625,8 @@ pub fn write_before_update_counting(paths: &Paths, version: &str, progress: &Pro
 
 /// Keep a restorable backup before HoboKit switches executables. If any file in the backup set cannot be
 /// included, cancel the update and leave the previous archives in place.
-pub fn write_before_hobokit_update(paths: &Paths, version: &str, id: &str) -> Result<String, WriteError> {
+#[cfg(windows)]
+pub fn write_before_hobokit_update(paths: &Paths, version: &str, id: &str) -> Result<UpdateArchive, WriteError> {
     if id.len() != 40 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(WriteError::Failed("invalid update snapshot ID".into()));
     }
@@ -639,17 +646,16 @@ pub fn write_before_hobokit_update(paths: &Paths, version: &str, id: &str) -> Re
         }
         let folder = Path::new(&root).join(crate::paths::subfolder(BEFORE_UPDATE_FOLDER)).join(BEFORE_UPDATE_FOLDER);
         writeguard::allow_under(folder.to_str());
-        jsonio::make_dirs(&folder.to_string_lossy()).map_err(failed)?;
         // The rollback executable records this exact archive. Regular backup rotation does not own it.
         let target = folder.join(format!("hobokit-update-{id}.zip"));
-        if target.try_exists().map_err(failed)? {
-            return Err(WriteError::Failed("update snapshot already exists".into()));
-        }
-        let target = target.to_string_lossy().into_owned();
+        let directories = update_archive::prepare_folder(&folder).map_err(failed)?;
         let extras = Extras { require_complete: true, root: Some(&root), ..Extras::default() };
-        write_marked_within(paths, &target, version, &bindings, legacy::BACKUP_MARKER, READER_LIMITS, extras)
+        let (_, bytes) = pack_marked_within(paths, version, &bindings, legacy::BACKUP_MARKER, READER_LIMITS, extras)
+            .inspect_err(record_write_error)
             .map_err(WriteError::from)?;
-        Ok(target)
+        UpdateArchive::publish(target, directories, &bytes)
+            .inspect_err(|error| errors::record("backup.write", error))
+            .map_err(failed)
     })();
     writeguard::adopt(&previous_guard);
     result
@@ -857,15 +863,31 @@ fn write_marked_within(
     limits: Limits,
     extras: Extras<'_>,
 ) -> Result<Written, Refusal> {
+    let (written, bytes) =
+        pack_marked_within(paths, version, bindings, marker, limits, extras).inspect_err(record_write_error)?;
+    // Publish only after a complete ZIP has been written next to the target.
+    let temp = format!("{target}.teil");
+    if let Err(error) = jsonio::write_new(&temp, &bytes).and_then(|()| jsonio::replace_file(&temp, target)) {
+        let _ = jsonio::remove_file(&temp);
+        let refusal = Refusal::failed(error.to_string());
+        record_write_error(&refusal);
+        return Err(refusal);
+    }
+    Ok(written)
+}
+
+fn pack_marked_within(
+    paths: &Paths,
+    version: &str,
+    bindings: &[Binding],
+    marker: &str,
+    limits: Limits,
+    extras: Extras<'_>,
+) -> Result<(Written, Vec<u8>), Refusal> {
     let Extras { progress, held: before, root: other, require_complete } = extras;
     let root = other.map_or_else(|| paths.app_folder(), str::to_string);
-    let Listed { mut files, unreadable } = match listed(&root, require_complete) {
-        Ok(listed) => listed,
-        Err(error) => {
-            errors::record("backup.write", &error);
-            return Err(WriteError::Failed(error.to_string()).into());
-        }
-    };
+    let Listed { mut files, unreadable } =
+        listed(&root, require_complete).map_err(|e| Refusal::failed(e.to_string()))?;
     // Files of the data folder handed in by name (the copy of before a restore) are something to keep on their own;
     // the controls are not.
     if files.is_empty()
@@ -873,7 +895,6 @@ fn write_marked_within(
     {
         if let Some(first) = unreadable.first() {
             let reason = first.text();
-            errors::record("backup.write", &reason);
             return Err(WriteError::Failed(reason).into());
         }
         return Err(WriteError::Empty.into());
@@ -882,107 +903,75 @@ fn write_marked_within(
     if let Some(progress) = progress {
         progress.add_total(files.len());
     }
-    // ⚠ First next to the target, then rename. If the writing breaks off (stick pulled, disk full), a half
-    // backup would stand there that looks like a whole one.
-    let temp = format!("{target}.teil");
-    let mut owns_temp = !require_complete;
-    let result = (|| -> Result<Written, Refusal> {
-        let mut archive = zip::Builder::new(jsonio::local_time());
-        let mut count = 0;
-        let mut held: Vec<String> = unreadable.iter().map(Unreadable::text).collect();
-        let mut left_out: Vec<String> = unreadable.iter().map(|folder| folder.name.clone()).collect();
-        for (full, name) in &files {
-            if let Some(progress) = progress {
-                progress.step();
-            }
-            // ⚠ What the reader would refuse must not go in: one such file would make the whole backup impossible
-            // to put back, and the player would learn it only on the day it is needed. Asked before it is read.
-            if fs::metadata(full).is_ok_and(|meta| meta.len() > limits.entry) {
-                held.push(format!("{name} (larger than {} MiB)", limits.entry >> 20));
-                left_out.push(name.clone());
-                continue;
-            }
-            let content = match before
-                .and_then(|before| before.files.get(full))
-                .map(|content| Ok(content.clone()))
-                .unwrap_or_else(|| {
-                    if !require_complete {
-                        return fs::read(full);
-                    }
-                    let mut content = Vec::new();
-                    fs::File::open(full)?.take(limits.entry + 1).read_to_end(&mut content)?;
-                    Ok(content)
-                }) {
-                Ok(content) => content,
-                // A file that was there when the folder was listed and is gone now (a trace of the running
-                // program): nothing to keep.
-                Err(error) if !require_complete && error.kind() == std::io::ErrorKind::NotFound => continue,
-                // ⚠ Held by another process right now: the backup goes on without it and says so, instead of
-                // there being no backup at all (none of the program's own data files is held like this).
-                Err(error) if held_by_another(&error) => {
-                    held.push(format!("{name} ({error})"));
-                    left_out.push(name.clone());
-                    continue;
+    let mut archive = zip::Builder::new(jsonio::local_time());
+    let mut count = 0;
+    let mut held: Vec<String> = unreadable.iter().map(Unreadable::text).collect();
+    let mut left_out: Vec<String> = unreadable.iter().map(|folder| folder.name.clone()).collect();
+    for (full, name) in &files {
+        if let Some(progress) = progress {
+            progress.step();
+        }
+        // ⚠ What the reader would refuse must not go in: one such file would make the whole backup impossible
+        // to put back, and the player would learn it only on the day it is needed. Asked before it is read.
+        if fs::metadata(full).is_ok_and(|meta| meta.len() > limits.entry) {
+            held.push(format!("{name} (larger than {} MiB)", limits.entry >> 20));
+            left_out.push(name.clone());
+            continue;
+        }
+        let content = match before
+            .and_then(|before| before.files.get(full))
+            .map(|content| Ok(content.clone()))
+            .unwrap_or_else(|| {
+                if !require_complete {
+                    return fs::read(full);
                 }
-                Err(error) => return Err(Refusal::failed(error.to_string())),
-            };
-            if content.len() as u64 > limits.entry && require_complete {
-                held.push(format!("{name} (larger than {} MiB)", limits.entry >> 20));
+                let mut content = Vec::new();
+                fs::File::open(full)?.take(limits.entry + 1).read_to_end(&mut content)?;
+                Ok(content)
+            }) {
+            Ok(content) => content,
+            // A file that was there when the folder was listed and is gone now (a trace of the running
+            // program): nothing to keep.
+            Err(error) if !require_complete && error.kind() == std::io::ErrorKind::NotFound => continue,
+            // ⚠ Held by another process right now: the backup goes on without it and says so, instead of
+            // there being no backup at all (none of the program's own data files is held like this).
+            Err(error) if held_by_another(&error) => {
+                held.push(format!("{name} ({error})"));
                 left_out.push(name.clone());
                 continue;
             }
-            let is_settings = SETTINGS_NAMES.contains(&name.rsplit('/').next().unwrap_or(name).to_lowercase().as_str());
-            let content = if is_settings { without_secrets(content) } else { content };
-            // The passphrase of the telemetry stays on this computer; the game makes its own.
-            let game_file = name.starts_with(CONTROLS).then(|| name.rsplit('/').next().unwrap_or(name).to_lowercase());
-            let content = match game_file.as_deref() {
-                Some(GAME_SETTINGS_NAME) => crate::telemetry::passphrase::without_in(content),
-                Some(crate::usercfg::FILE) => crate::telemetry::passphrase::without_in_cfg(content),
-                _ => content,
-            };
-            archive.add(name, &content).map_err(|e| Refusal::failed(e.to_string()))?;
-            count += 1;
+            Err(error) => return Err(Refusal::failed(error.to_string())),
+        };
+        if content.len() as u64 > limits.entry && require_complete {
+            held.push(format!("{name} (larger than {} MiB)", limits.entry >> 20));
+            left_out.push(name.clone());
+            continue;
         }
-        if !held.is_empty() {
-            if require_complete {
-                return Err(Refusal::failed(format!("incomplete update backup: {}", held.join(", "))));
-            }
-            errors::note("backup.write", &format!("left out: {}", held.join(", ")));
-        }
-        archive
-            .add(INFO_FILE, info_text(marker, version, count).as_bytes())
-            .map_err(|e| Refusal::failed(e.to_string()))?;
-        let bytes = archive.finish().map_err(|e| Refusal::failed(e.to_string()))?;
-        // ⚠ The same for the whole: what [`read_archive`] refuses is not written, it would only look like a backup.
-        if bytes.len() as u64 > limits.total {
-            return Err(Refusal::TooLarge);
-        }
-        if require_complete {
-            let mut write = || -> std::io::Result<()> {
-                use std::io::Write;
-                writeguard::check("open-w", &temp)?;
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-                owns_temp = true;
-                file.write_all(&bytes)?;
-                file.sync_all()
-            };
-            write().map_err(|e| Refusal::failed(e.to_string()))?;
-        } else {
-            jsonio::write_new(&temp, &bytes).map_err(|e| Refusal::failed(e.to_string()))?;
-        }
-        jsonio::replace_file(&temp, target).map_err(|e| Refusal::failed(e.to_string()))?;
-        Ok(Written { count, left_out })
-    })();
-    match result {
-        Ok(written) => Ok(written),
-        Err(refusal) => {
-            errors::record("backup.write", &refusal.reason());
-            if owns_temp {
-                let _ = jsonio::remove_file(&temp);
-            }
-            Err(refusal)
-        }
+        let is_settings = SETTINGS_NAMES.contains(&name.rsplit('/').next().unwrap_or(name).to_lowercase().as_str());
+        let content = if is_settings { without_secrets(content) } else { content };
+        // The passphrase of the telemetry stays on this computer; the game makes its own.
+        let game_file = name.starts_with(CONTROLS).then(|| name.rsplit('/').next().unwrap_or(name).to_lowercase());
+        let content = match game_file.as_deref() {
+            Some(GAME_SETTINGS_NAME) => crate::telemetry::passphrase::without_in(content),
+            Some(crate::usercfg::FILE) => crate::telemetry::passphrase::without_in_cfg(content),
+            _ => content,
+        };
+        archive.add(name, &content).map_err(|e| Refusal::failed(e.to_string()))?;
+        count += 1;
     }
+    if !held.is_empty() {
+        if require_complete {
+            return Err(Refusal::failed(format!("incomplete update backup: {}", held.join(", "))));
+        }
+        errors::note("backup.write", &format!("left out: {}", held.join(", ")));
+    }
+    archive.add(INFO_FILE, info_text(marker, version, count).as_bytes()).map_err(|e| Refusal::failed(e.to_string()))?;
+    let bytes = archive.finish().map_err(|e| Refusal::failed(e.to_string()))?;
+    // ⚠ The same for the whole: what [`read_archive`] refuses is not written, it would only look like a backup.
+    if bytes.len() as u64 > limits.total {
+        return Err(Refusal::TooLarge);
+    }
+    Ok((Written { count, left_out }, bytes))
 }
 
 /// Why [`write_marked_within`] wrote nothing. The one kind the callers tell apart is [`Refusal::TooLarge`]: the
@@ -993,6 +982,12 @@ enum Refusal {
     Write(WriteError),
     /// The archive would be larger than the reader takes.
     TooLarge,
+}
+
+fn record_write_error(refusal: &Refusal) {
+    if *refusal != Refusal::Write(WriteError::Empty) {
+        errors::record("backup.write", &refusal.reason());
+    }
 }
 
 impl Refusal {
@@ -1861,6 +1856,11 @@ pub(crate) mod tests {
     thread_local! {
         /// Folders [`read_folder`] refuses to list on this thread, as if access were denied.
         static DENIED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        static DENIED_CHANNEL_PROBE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn denied_channel_probe(folder: &Path) -> bool {
+        DENIED_CHANNEL_PROBE.with_borrow(|denied| denied.as_deref() == Some(folder))
     }
 
     pub(super) fn denied(folder: &Path) -> bool {
@@ -2842,7 +2842,10 @@ pub(crate) mod tests {
         let (paths, dir) = paths_in("hobokit-strict");
         put(&paths, "Bauplaene/bestand.json", "{}");
         put(&paths, "Intern/lager.json", "{}");
-        let archive = write_before_hobokit_update(&paths, "5.13.2 r1", &"1".repeat(40)).unwrap();
+        let held = write_before_hobokit_update(&paths, "5.13.2 r1", &"1".repeat(40)).unwrap();
+        held.verify().unwrap();
+        let archive = held.path().to_string_lossy().into_owned();
+        held.keep();
         let previous = fs::read(&archive).unwrap();
         assert_eq!(names_in(&archive), ["Bauplaene/bestand.json", "Intern/lager.json"]);
 
@@ -2860,6 +2863,72 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn hobokit_checks_auto_detected_and_chosen_channels_before_packing() {
+        let (_, dir) = paths_in("hobokit-channels");
+        let home = dir.to_str().unwrap();
+        let vars = [("HOME", home), ("USERPROFILE", home), ("APPDATA", home)];
+        let paths = Paths::new(Host::new(Flavor::native(), &vars, home).with_drives(&[home]));
+        let live = dir.join("StarCitizen").join("LIVE");
+        let ptu = dir.join("separate-ptu");
+        fs::create_dir_all(&live).unwrap();
+        put(&paths, "Bauplaene/bestand.json", "{}");
+        assert!(paths.set_setting(
+            crate::paths::SETTING_CHANNEL_FOLDERS,
+            Value::Object(vec![("PTU".into(), Value::Str(ptu.to_str().unwrap().into()))]),
+        ));
+        let write = |id: &str| write_before_hobokit_update(&paths, "5.13.2 r1", &id.repeat(40));
+        let missing = write("1").unwrap();
+        missing.verify().unwrap();
+        let folder = missing.path().parent().unwrap().to_path_buf();
+        missing.keep();
+
+        fs::create_dir(&ptu).unwrap();
+        fs::write(ptu.join("user.cfg"), "r_DisplayInfo = 1").unwrap();
+        let launched = dir.join("custom-launcher").join("HOTFIX");
+        fs::create_dir_all(&launched).unwrap();
+        fs::write(launched.join("Data.p4k"), b"configured in the launcher").unwrap();
+        fs::write(launched.join("user.cfg"), "r_DisplayInfo = 2").unwrap();
+        let prior_ptu = launched.with_file_name("PTU");
+        fs::create_dir(&prior_ptu).unwrap();
+        fs::write(prior_ptu.join("Data.p4k"), b"old location of the chosen channel").unwrap();
+        let logs = dir.join("rsilauncher").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("log.log"),
+            format!(
+                "[Launcher::launch] Launching Star Citizen HOTFIX from ({})\n\
+                [Launcher::launch] Launching Star Citizen PTU from ({})",
+                launched.display(),
+                prior_ptu.display()
+            ),
+        )
+        .unwrap();
+        for (id, denied) in
+            [("2", ptu.as_path()), ("3", live.as_path()), ("4", live.parent().unwrap()), ("5", launched.as_path())]
+        {
+            DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(denied.to_path_buf()));
+            let result = write(id);
+            DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
+            assert!(matches!(result, Err(WriteError::Failed(reason)) if reason.contains(denied.to_str().unwrap())));
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        }
+
+        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(prior_ptu));
+        let archive = write("6");
+        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
+        let archive = archive.unwrap();
+        let names = names_in(&archive.path().to_string_lossy());
+        for expected in ["/PTU/user.cfg", "/HOTFIX/user.cfg"] {
+            assert!(names.iter().any(|name| name.ends_with(expected)), "missing {expected} in {names:?}");
+        }
+        archive.verify().unwrap();
+        archive.keep();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
     #[test]
     fn hobokit_refuses_unlistable_game_folders_and_keeps_its_snapshot_out_of_rotation() {
         let (paths, dir, game) = game_world("hobokit-game-strict", 7200, "strict");
@@ -2869,7 +2938,10 @@ pub(crate) mod tests {
         fs::write(templates.join("captain.chf"), b"template").unwrap();
 
         let write = |id: &str| write_before_hobokit_update(&paths, "5.13.2 r1", &id.repeat(40));
-        let archive = write("1").unwrap();
+        let held = write("1").unwrap();
+        held.verify().unwrap();
+        let archive = held.path().to_string_lossy().into_owned();
+        held.keep();
         let names = names_in(&archive);
         assert!(names.iter().any(|name| name.ends_with("/mappings/Kampf.xml")));
         assert!(names.iter().any(|name| name.ends_with("/CustomCharacters/captain.chf")));

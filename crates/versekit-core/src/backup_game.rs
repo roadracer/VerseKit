@@ -62,13 +62,17 @@ const MIDDLES: [&str; 2] = ["Client", "client"];
 
 /// The installed channels, as (name, folder), each name once, in the order of [`paths::CHANNELS`].
 pub fn channels(paths: &Paths) -> Vec<(String, String)> {
+    channels_checked(paths, false).unwrap_or_default()
+}
+
+fn channels_checked(paths: &Paths, strict: bool) -> io::Result<Vec<(String, String)>> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for (name, folder, _) in paths.installed_channels() {
+    for (name, folder, _) in paths.installed_channels_checked(strict)? {
         if !found.iter().any(|(known, _)| *known == name) {
             found.push((name, folder));
         }
     }
-    found
+    Ok(found)
 }
 
 /// The folders of the character templates in the channel `folder`, without the ones that are the same folder under
@@ -153,8 +157,9 @@ pub fn bindings_all(paths: &Paths) -> Vec<Binding> {
 }
 
 pub(crate) fn bindings_all_checked(paths: &Paths, strict: bool) -> io::Result<Vec<Binding>> {
+    let channels = channels_checked(paths, strict)?;
     let mut list = backup::bindings_checked(paths, None, strict)?;
-    for (channel, folder) in channels(paths) {
+    for (channel, folder) in channels {
         list.extend(channel_bindings_checked(paths, &channel, &folder, strict)?);
     }
     Ok(list)

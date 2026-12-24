@@ -794,13 +794,18 @@ pub fn remove_file(path: &str) -> io::Result<()> {
 /// ⚠ Consults the write guard even for an existing folder: Python's `makedirs`
 /// also attempts a `mkdir` there.
 pub fn make_dirs(folder: &str) -> io::Result<()> {
+    check_making_dirs(folder)?;
+    fs::create_dir_all(folder)
+}
+
+pub(crate) fn check_making_dirs(folder: &str) -> io::Result<()> {
     writeguard::check("makedirs", folder)?;
     #[cfg(test)]
     crate::testdir::assert_inside_temp(folder);
     if creating_refused(folder) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "the data folder is not there and is not made anew"));
     }
-    fs::create_dir_all(folder)
+    Ok(())
 }
 
 /// Folders that are not there and that `make_dirs` must not make, nor anything below them: the data folder a

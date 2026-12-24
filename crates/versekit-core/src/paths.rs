@@ -197,6 +197,18 @@ fn is_dir(p: &str) -> bool {
     !p.is_empty() && fs::metadata(p).is_ok_and(|m| m.is_dir())
 }
 
+fn channel_directory(folder: &str, strict: bool) -> io::Result<bool> {
+    if !strict {
+        return Ok(is_dir(folder));
+    }
+    let path = Path::new(folder);
+    #[cfg(test)]
+    if crate::backup::tests::denied_channel_probe(path) {
+        return Err(crate::joysticks::game_path_error(path, io::ErrorKind::PermissionDenied.into()));
+    }
+    crate::joysticks::game_path_present(path, true, true, true)
+}
+
 /// Whether `root` is a folder with a file system on it: under Unix one that lies on another device than its parent
 /// folder (a mount point with nothing mounted lies on the device of its parent) or `/`, elsewhere a folder that
 /// answers.
@@ -2158,15 +2170,32 @@ impl Paths {
     /// hold the `Data.p4k` or the `Bin64/StarCitizen.exe`? The `Game.log` is not asked for, it appears only
     /// once the game has been started.
     pub fn is_installed_channel(&self, folder: &str) -> bool {
-        if folder.is_empty() {
-            return false;
+        self.is_installed_channel_checked(folder, false).unwrap_or_default()
+    }
+
+    pub(crate) fn is_installed_channel_checked(&self, folder: &str, strict: bool) -> io::Result<bool> {
+        if folder.is_empty() || (strict && !channel_directory(folder, strict)?) {
+            return Ok(false);
         }
         // The spellings of the game, and the lower case a Wine prefix on a case-sensitive disk may hold.
-        ["Data.p4k", "data.p4k"].iter().any(|n| is_file(&self.join(folder, n)))
-            || ["Bin64", "bin64"].iter().any(|bin| {
-                let bin = self.join(folder, bin);
-                EXE_NAMES.iter().any(|n| is_file(&self.join(&bin, n)))
-            })
+        let is_marker = |path: &str| crate::joysticks::game_path_present(Path::new(path), false, strict, true);
+        for name in ["Data.p4k", "data.p4k"] {
+            if is_marker(&self.join(folder, name))? {
+                return Ok(true);
+            }
+        }
+        for bin in ["Bin64", "bin64"] {
+            let bin = self.join(folder, bin);
+            if strict && !channel_directory(&bin, strict)? {
+                continue;
+            }
+            for name in EXE_NAMES {
+                if is_marker(&self.join(&bin, name))? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Is this the folder of a game channel at all: a `Game.log` in it, or the installation
@@ -2256,6 +2285,10 @@ impl Paths {
     /// places, which 4.12 searches too. Otherwise a test run would show and
     /// write the real game.
     fn channel_bases(&self) -> Vec<String> {
+        self.channel_bases_checked(false, &[]).unwrap_or_default()
+    }
+
+    fn channel_bases_checked(&self, strict: bool, chosen: &[(String, String)]) -> io::Result<Vec<String>> {
         let f = self.host.flavor;
         let mut bases: Vec<String> = Vec::new();
         let given = self.given_game_folder();
@@ -2271,10 +2304,11 @@ impl Paths {
             }
         }
         if only_given {
-            return bases;
+            return Ok(bases);
         }
         // Where the launcher puts the channels it starts, before the usual places.
-        for (_, folder) in launcher_log::launched_folders(self, None) {
+        let strict_launcher_channel = |name: &str| strict && !chosen.iter().any(|(channel, _)| channel == name);
+        for (_, folder) in launcher_log::launched_folders_checked(self, None, strict_launcher_channel)? {
             let base = f.dirname(&folder);
             if !base.is_empty() && !bases.contains(&base) {
                 bases.push(base);
@@ -2285,7 +2319,7 @@ impl Paths {
                 bases.push(base);
             }
         }
-        bases
+        Ok(bases)
     }
 
     /// The game folder given from outside (by a tool, or `SC_INSTALL_DIR`), as given.
@@ -2301,38 +2335,50 @@ impl Paths {
     /// ⛔ None while a game folder is given from outside: the copy is the
     /// only place then.
     pub fn chosen_channel_folders(&self) -> Vec<(String, String)> {
+        self.chosen_channel_folders_checked(false).unwrap_or_default()
+    }
+
+    fn chosen_channel_folders_checked(&self, strict: bool) -> io::Result<Vec<(String, String)>> {
         if self.given_game_folder().is_some() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Some(Value::Object(chosen)) = self.settings_value(SETTING_CHANNEL_FOLDERS) else { return Vec::new() };
+        let Some(Value::Object(chosen)) = self.settings_value(SETTING_CHANNEL_FOLDERS) else { return Ok(Vec::new()) };
         // LIVE is the game folder itself (`spiel_ordner`).
-        CHANNELS[1..]
-            .iter()
-            .filter_map(|k| {
-                let Some((_, Value::Str(folder))) = chosen.iter().find(|(name, _)| name == k) else { return None };
-                let folder = py_strip(folder).trim_end_matches(self.host.flavor.sep());
-                let folder = self.host.expanduser(folder);
-                (!folder.is_empty() && is_dir(&folder)).then(|| (k.to_string(), folder))
-            })
-            .collect()
+        let mut found = Vec::new();
+        for k in &CHANNELS[1..] {
+            let Some((_, Value::Str(folder))) = chosen.iter().find(|(name, _)| name == k) else { continue };
+            let folder = py_strip(folder).trim_end_matches(self.host.flavor.sep());
+            let folder = self.host.expanduser(folder);
+            if !folder.is_empty() && channel_directory(&folder, strict)? {
+                found.push((k.to_string(), folder));
+            }
+        }
+        Ok(found)
     }
 
     /// `usercfg.installed_channels`: every channel whose folder is there,
     /// also without a Game.log, as (name, folder, `Data.p4k` there), in the
     /// order of [`CHANNELS`]. A folder chosen for a channel comes first.
     pub fn installed_channels(&self) -> Vec<(String, String, bool)> {
-        let chosen = self.chosen_channel_folders();
+        self.installed_channels_checked(false).unwrap_or_default()
+    }
+
+    pub(crate) fn installed_channels_checked(&self, strict: bool) -> io::Result<Vec<(String, String, bool)>> {
+        let chosen = self.chosen_channel_folders_checked(strict)?;
         let mut found: Vec<(String, String, bool)> = chosen
             .iter()
             .map(|(k, folder)| (k.clone(), folder.clone(), is_file(&self.join(folder, "Data.p4k"))))
             .collect();
-        for base in self.channel_bases() {
-            if !is_dir(&base) {
+        for base in self.channel_bases_checked(strict, &chosen)? {
+            if !channel_directory(&base, strict)? {
                 continue;
             }
             for k in CHANNELS {
                 let folder = self.join(&base, k);
-                if found.iter().any(|c| c.1 == folder) || chosen.iter().any(|c| c.0 == k) || !is_dir(&folder) {
+                if found.iter().any(|c| c.1 == folder)
+                    || chosen.iter().any(|c| c.0 == k)
+                    || !channel_directory(&folder, strict)?
+                {
                     continue;
                 }
                 let p4k = is_file(&self.join(&folder, "Data.p4k"));
@@ -2341,7 +2387,7 @@ impl Paths {
         }
         found.sort_by_key(|c| CHANNELS.iter().position(|k| *k == c.0).unwrap_or(99));
         // One real folder is one channel: HOTFIX as a link to LIVE is LIVE.
-        without_linked(found, |c| (c.0.as_str(), c.1.as_str()))
+        Ok(without_linked(found, |c| (c.0.as_str(), c.1.as_str())))
     }
 
     /// The folders of the channel `name` that are there, also one this build does not know ([`CHANNELS`]): a folder
