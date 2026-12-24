@@ -2941,9 +2941,13 @@ pub(crate) mod tests {
             ),
         )
         .unwrap();
-        for (id, denied) in
-            [("2", ptu.as_path()), ("3", live.as_path()), ("4", live.parent().unwrap()), ("5", launched.as_path())]
-        {
+        for (id, denied) in [
+            ("2", ptu.as_path()),
+            ("3", live.as_path()),
+            ("4", live.parent().unwrap()),
+            ("5", launched.as_path()),
+            ("6", prior_ptu.as_path()),
+        ] {
             DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(denied.to_path_buf()));
             let result = write(id);
             DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
@@ -2951,10 +2955,7 @@ pub(crate) mod tests {
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         }
 
-        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = Some(prior_ptu.clone()));
-        let archive = write("6");
-        DENIED_CHANNEL_PROBE.with_borrow_mut(|path| *path = None);
-        let archive = archive.unwrap();
+        let archive = write("6").unwrap();
         let names = names_in(&archive.path().to_string_lossy());
         for expected in ["/PTU/user.cfg", "/HOTFIX/user.cfg"] {
             assert!(names.iter().any(|name| name.ends_with(expected)), "missing {expected} in {names:?}");

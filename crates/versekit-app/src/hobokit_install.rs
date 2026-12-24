@@ -352,12 +352,13 @@ struct Installed {
 fn replace(
     target: &Path,
     stage: &Path,
-    old_handle: File,
-    old_bytes: &[u8],
+    old: (File, &[u8]),
     executable: &[u8],
     before_replace: impl FnOnce() -> Result<Option<backup::UpdateArchive>, ReleaseError>,
     check: impl FnOnce(&Path) -> bool,
+    before_commit: impl FnOnce() -> Result<(), ReleaseError>,
 ) -> Result<Option<Installed>, ReleaseError> {
+    let (old_handle, old_bytes) = old;
     if old_bytes == executable {
         return Err(ReleaseError::Install);
     }
@@ -387,6 +388,7 @@ fn replace(
         if let Some(archive) = &snapshot {
             archive.verify().map_err(backup)?;
         }
+        before_commit()?;
         drop(old_handle);
         rename_pinned(&next_handle, target, true).map_err(install)
     })();
@@ -414,8 +416,7 @@ fn apply(target: &Path, stage: &Path, old_digest: &str, stage_id: &str) -> Resul
     replace(
         target,
         stage,
-        old_handle,
-        &old,
+        (old_handle, &old),
         &executable,
         || {
             game_closed()?;
@@ -432,6 +433,7 @@ fn apply(target: &Path, stage: &Path, old_digest: &str, stage_id: &str) -> Resul
             Ok(snapshot)
         },
         check_candidate,
+        game_closed,
     )
 }
 
@@ -593,8 +595,15 @@ mod tests {
         fs::create_dir(previous.parent().unwrap()).unwrap();
         fs::write(&previous, b"older").unwrap();
 
-        let result =
-            replace(&target, &stage, old_handle(&target), b"old", b"new", || Err(ReleaseError::GameRunning), |_| true);
+        let result = replace(
+            &target,
+            &stage,
+            (old_handle(&target), b"old"),
+            b"new",
+            || Err(ReleaseError::GameRunning),
+            |_| true,
+            || panic!("never commit while the game runs"),
+        );
         assert!(matches!(result, Err(ReleaseError::GameRunning)), "{result:?}");
         assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(clean(&stage));
@@ -602,8 +611,7 @@ mod tests {
         let result = replace(
             &target,
             &stage,
-            old_handle(&target),
-            b"old",
+            (old_handle(&target), b"old"),
             b"new",
             || panic!("never back up or install after a failed check"),
             |candidate| {
@@ -614,6 +622,7 @@ mod tests {
                 assert!(check_profile(&copy));
                 false
             },
+            || panic!("never commit a failed candidate"),
         );
         assert!(matches!(result, Ok(None)), "{result:?}");
         assert_eq!(fs::read(target).unwrap(), b"old");
@@ -636,7 +645,7 @@ mod tests {
             let archive = archive_profile(&root, &format!("{attempt:040x}"));
             let snapshot = archive.path().to_path_buf();
             let before = || Ok(Some(archive));
-            let result = replace(&target, &stage, old_handle(&target), b"old", b"new", before, |_| true);
+            let result = replace(&target, &stage, (old_handle(&target), b"old"), b"new", before, |_| true, || Ok(()));
             assert!(matches!(result, Err(ReleaseError::Install)), "{result:?}");
             assert!(!snapshot.exists());
             assert!(!rollback_for(&target, b"new").exists());
@@ -648,6 +657,41 @@ mod tests {
         assert_eq!(fs::read(old_rollback.join(PREVIOUS)).unwrap(), b"older");
         assert_eq!(fs::read(old_rollback.join(SNAPSHOT)).unwrap(), b"older.zip");
         assert_eq!(fs::read(old_snapshot).unwrap(), b"old version data");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn game_started_after_the_rollback_is_published_aborts_the_switch() {
+        let (root, stage, target) = sandbox("late-game");
+        let previous = rollback_for(&target, b"old");
+        publish_rollback(&stage.join(ROLLBACK), &previous, b"older", "old.zip").unwrap();
+        let pending = rollback_for(&target, b"new");
+        let archive = archive_profile(&root, &"2".repeat(40));
+        let snapshot = archive.path().to_path_buf();
+        let result = replace(
+            &target,
+            &stage,
+            (old_handle(&target), b"old"),
+            b"new",
+            || Ok(Some(archive)),
+            |_| true,
+            || {
+                assert_eq!(fs::read(&target).unwrap(), b"old");
+                assert_eq!(fs::read(pending.join(PREVIOUS)).unwrap(), b"old");
+                assert_eq!(
+                    fs::read_to_string(pending.join(SNAPSHOT)).unwrap(),
+                    snapshot.file_name().unwrap().to_str().unwrap()
+                );
+                assert!(snapshot.exists());
+                Err(ReleaseError::GameRunning)
+            },
+        );
+        assert!(matches!(result, Err(ReleaseError::GameRunning)), "{result:?}");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read(previous.join(PREVIOUS)).unwrap(), b"older");
+        assert!(!pending.exists());
+        assert!(!snapshot.exists());
+        assert!(clean(&stage));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -692,8 +736,9 @@ mod tests {
             assert!(fs::rename(folder.parent().unwrap(), folder.parent().unwrap().with_extension("old")).is_err());
             Ok(Some(archive))
         };
-        let installed =
-            replace(&target, &stage, old_handle(&target), b"old", b"new", before, |_| true).unwrap().unwrap();
+        let installed = replace(&target, &stage, (old_handle(&target), b"old"), b"new", before, |_| true, || Ok(()))
+            .unwrap()
+            .unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         let rollback = rollback_for(&target, b"new");
         assert_eq!(fs::read(rollback.join(PREVIOUS)).unwrap(), b"old");

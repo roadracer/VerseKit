@@ -6696,6 +6696,7 @@
   "sich_arbeitet": "Working on the backup …",
   "sich_dateien": "{0} of {1} files",
   "sich_spiel_zeile": "{0}: {1} profiles, {2} character templates",
+  "sich_spiel_legacy": "Active game folder",
   "sich_spiel_frage": "The backup also holds files from the game folder:\n\n{0}\n\nPut the saved profiles and character templates back?",
   "sich_spiel_aktiv": "Replace the ACTIVE bindings, the game settings (attributes.xml) and the user.cfg too?\n\nThe current ones are set aside first. Your language lines in the user.cfg stay.",
   "sich_spiel_ok": "Put back into the game folder: {0} files.",

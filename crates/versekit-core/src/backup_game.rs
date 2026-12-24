@@ -194,6 +194,12 @@ pub(crate) fn bindings_all_checked(paths: &Paths, strict: bool) -> io::Result<Ve
         covered.push((channel, folder));
         list.extend(bindings);
     }
+    if !strict
+        && legacy.is_empty()
+        && let Some(active) = locations.active
+    {
+        legacy = backup::bindings(paths, Some(&active));
+    }
     legacy.extend(list);
     Ok(legacy)
 }
@@ -220,6 +226,10 @@ impl Kind {
     /// Does it belong to what the game works with now (asked about apart)?
     fn is_active(&self) -> bool {
         matches!(self, Kind::Active | Kind::GameSettings | Kind::UserCfg)
+    }
+
+    fn is_legacy_control(&self) -> bool {
+        matches!(self, Kind::Active | Kind::GameSettings | Kind::Profile(_))
     }
 
     /// The name shown to the player, after the channel.
@@ -252,8 +262,7 @@ fn template_name_ok(name: &str, flavor: Flavor) -> bool {
 }
 
 /// The files of the game in the archive, each name once (the last entry of a name counts), and how many could not be
-/// placed for their name. Where the archive holds files by channel, the old way (the same files once more) is left
-/// aside.
+/// placed for their name.
 fn members(entries: &[zip::Entry], flavor: Flavor) -> (Vec<Member<'_>>, usize) {
     let mut found: Vec<Member<'_>> = Vec::new();
     let mut skipped = 0;
@@ -298,10 +307,44 @@ fn members(entries: &[zip::Entry], flavor: Flavor) -> (Vec<Member<'_>>, usize) {
         found.push(Member { channel, kind, entry });
     }
     found.reverse();
-    if found.iter().any(|m| m.channel.is_some()) {
-        found.retain(|m| m.channel.is_some());
-    }
     (found, skipped)
+}
+
+fn read_member(data: &[u8], member: &Member<'_>) -> Result<Vec<u8>, BindingsError> {
+    zip::read(data, member.entry).map_err(|error| {
+        errors::record("backup_game.plan", &error);
+        BindingsError::Failed(error.to_string())
+    })
+}
+
+/// Writers duplicated the active folder's controls as a group. Match the entire set to a single channel before
+/// discarding it. A mixed backup can hold separate legacy controls, even when individual files happen to match.
+fn omit_legacy_copies(data: &[u8], members: &mut Vec<Member<'_>>) -> Result<(), BindingsError> {
+    let legacy: Vec<_> = members.iter().filter(|member| member.channel.is_none()).collect();
+    let Some(first) = legacy.first() else { return Ok(()) };
+    for candidate in members.iter().filter(|m| m.channel.is_some() && m.kind == first.kind) {
+        let controls: Vec<_> =
+            members.iter().filter(|m| m.channel == candidate.channel && m.kind.is_legacy_control()).collect();
+        if controls.len() != legacy.len() {
+            continue;
+        }
+        let mut matches = true;
+        for old in &legacy {
+            let Some(copy) = controls.iter().find(|m| m.kind == old.kind) else {
+                matches = false;
+                break;
+            };
+            if read_member(data, old)? != read_member(data, copy)? {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            members.retain(|member| member.channel.is_some());
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// What of the game lies in a backup for one channel.
@@ -332,39 +375,54 @@ impl ChannelContents {
     }
 }
 
-/// What of the game lies in the backup, channel by channel, in the order of [`paths::CHANNELS`] (others after it).
-/// Empty for a backup that holds the controls the old way only (then [`backup::bindings_in_archive`] tells them) or
-/// cannot be read.
-pub fn in_archive(source: &str) -> Vec<ChannelContents> {
-    let Ok(data) = backup::read_archive(source) else { return Vec::new() };
-    let Ok(entries) = zip::entries(&data) else { return Vec::new() };
-    let (members, _) = members(&entries, Flavor::native());
-    let mut out: Vec<ChannelContents> = Vec::new();
+/// Independent legacy controls and files assigned to named channels.
+#[derive(Default)]
+pub struct ArchiveContents {
+    pub legacy: ChannelContents,
+    pub channels: Vec<ChannelContents>,
+}
+
+pub fn restore_contents(source: &str) -> ArchiveContents {
+    let Ok(data) = backup::read_archive(source) else { return ArchiveContents::default() };
+    let Ok(entries) = zip::entries(&data) else { return ArchiveContents::default() };
+    let (mut members, _) = members(&entries, Flavor::native());
+    // Keep the affected entries visible if damaged, so choosing the restore reports the failure.
+    let _ = omit_legacy_copies(&data, &mut members);
+    let mut contents = ArchiveContents::default();
     for member in members {
-        let Some(channel) = member.channel else { continue };
-        let slot = match out.iter().position(|c| c.channel == channel) {
-            Some(slot) => slot,
-            None => {
-                out.push(ChannelContents { channel, ..ChannelContents::default() });
-                out.len() - 1
+        let target = match member.channel {
+            Some(channel) => {
+                let slot = match contents.channels.iter().position(|c| c.channel == channel) {
+                    Some(slot) => slot,
+                    None => {
+                        contents.channels.push(ChannelContents { channel, ..ChannelContents::default() });
+                        contents.channels.len() - 1
+                    }
+                };
+                &mut contents.channels[slot]
             }
+            None => &mut contents.legacy,
         };
-        let contents = &mut out[slot];
         match member.kind {
-            Kind::Active => contents.active = true,
-            Kind::GameSettings => contents.game_settings = true,
-            Kind::UserCfg => contents.user_cfg = true,
-            Kind::Profile(name) => contents.profiles.push(name[..name.len() - 4].to_string()),
-            Kind::Template(name) => contents.templates.push(name[..name.len() - TEMPLATE_SUFFIX.len()].to_string()),
+            Kind::Active => target.active = true,
+            Kind::GameSettings => target.game_settings = true,
+            Kind::UserCfg => target.user_cfg = true,
+            Kind::Profile(name) => target.profiles.push(name[..name.len() - 4].to_string()),
+            Kind::Template(name) => target.templates.push(name[..name.len() - TEMPLATE_SUFFIX.len()].to_string()),
         }
     }
-    for contents in &mut out {
-        contents.profiles.sort_by_key(|name| name.to_lowercase());
-        contents.templates.sort_by_key(|name| name.to_lowercase());
+    for target in contents.channels.iter_mut().chain([&mut contents.legacy]) {
+        target.profiles.sort_by_key(|name| name.to_lowercase());
+        target.templates.sort_by_key(|name| name.to_lowercase());
     }
     let rank = |name: &str| paths::CHANNELS.iter().position(|known| *known == name).unwrap_or(usize::MAX);
-    out.sort_by(|a, b| rank(&a.channel).cmp(&rank(&b.channel)).then_with(|| a.channel.cmp(&b.channel)));
-    out
+    contents.channels.sort_by(|a, b| rank(&a.channel).cmp(&rank(&b.channel)).then_with(|| a.channel.cmp(&b.channel)));
+    contents
+}
+
+/// What of the game lies in the backup by named channel, in the order of [`paths::CHANNELS`] (others after it).
+pub fn in_archive(source: &str) -> Vec<ChannelContents> {
+    restore_contents(source).channels
 }
 
 /// A file of the game, read and checked, ready to be written: into which channel folder, what it is, the bytes (for
@@ -372,6 +430,8 @@ pub fn in_archive(source: &str) -> Vec<ChannelContents> {
 struct Planned {
     channel: String,
     folder: Option<String>,
+    target: Option<String>,
+    legacy: bool,
     kind: Kind,
     content: Vec<u8>,
     lines: Vec<String>,
@@ -426,15 +486,18 @@ fn target_of(paths: &Paths, folder: &str, kind: &Kind, old_way: bool) -> Option<
 /// [`BindingsError::Failed`] where an entry cannot be read.
 fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Planned>, usize, bool), BindingsError> {
     let flavor = paths.host.flavor;
-    let (members, mut skipped) = members(entries, flavor);
+    let (mut members, mut skipped) = members(entries, flavor);
+    omit_legacy_copies(data, &mut members)?;
     let old_way = members.iter().all(|m| m.channel.is_none());
-    let installed = if old_way {
-        Vec::new()
+    let (installed, set_up) = if old_way {
+        (Vec::new(), paths.game_folder())
     } else {
-        restore_channels(paths, &members).map_err(|error| BindingsError::Failed(error.to_string()))?
+        let locations = paths.backup_game_locations(true).map_err(|error| BindingsError::Failed(error.to_string()))?;
+        let installed = restore_channels(paths, locations.candidates, &members)
+            .map_err(|error| BindingsError::Failed(error.to_string()))?;
+        (installed, locations.active)
     };
-    let set_up = if old_way { paths.game_folder() } else { None };
-    let mut planned = Vec::new();
+    let mut planned: Vec<Planned> = Vec::new();
     for member in members {
         let (channel, folder) = match &member.channel {
             Some(name) => (name.clone(), installed.iter().find(|(known, _)| known == name).map(|(_, f)| f.clone())),
@@ -443,10 +506,7 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
                 (name, set_up.clone())
             }
         };
-        let content = zip::read(data, member.entry).map_err(|e| {
-            errors::record("backup_game.plan", &e);
-            BindingsError::Failed(e.to_string())
-        })?;
+        let content = read_member(data, &member)?;
         let mut lines = Vec::new();
         let fine = match &member.kind {
             Kind::GameSettings => backup::xml_of(&content, None),
@@ -463,14 +523,31 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
             skipped += 1;
             continue;
         }
-        planned.push(Planned { channel, folder, kind: member.kind, content, lines });
+        let legacy = member.channel.is_none();
+        let target = folder.as_deref().and_then(|folder| target_of(paths, folder, &member.kind, old_way));
+        if !old_way
+            && let Some(target) = &target
+            && let Some(previous) = planned.iter().find(|item| {
+                (legacy || item.legacy) && item.target.as_deref().is_some_and(|path| paths::same_place(path, target))
+            })
+        {
+            if previous.content != content {
+                return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
+            }
+            continue;
+        }
+        planned.push(Planned { channel, folder, target, legacy, kind: member.kind, content, lines });
     }
     Ok((planned, skipped, old_way))
 }
 
-fn restore_channels(paths: &Paths, members: &[Member<'_>]) -> io::Result<Vec<(String, String)>> {
+fn restore_channels(
+    paths: &Paths,
+    candidates: Vec<(String, String)>,
+    members: &[Member<'_>],
+) -> io::Result<Vec<(String, String)>> {
     let mut installed = Vec::<(String, String)>::new();
-    for (name, folder) in paths.backup_game_locations(true)?.candidates {
+    for (name, folder) in candidates {
         if !members.iter().any(|member| member.channel.as_ref() == Some(&name)) {
             continue;
         }
@@ -489,6 +566,8 @@ fn restore_channels(paths: &Paths, members: &[Member<'_>]) -> io::Result<Vec<(St
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelPreview {
     pub channel: String,
+    /// The entry restores to the active folder in an archive that also contains named channels.
+    pub legacy: bool,
     /// Is the channel installed here? Where it is not, every file says [`Change::NoPlace`].
     pub installed: bool,
     /// What only adds (profiles, templates): comes back on the first yes.
@@ -505,11 +584,13 @@ pub fn preview(paths: &Paths, source: &str) -> Vec<ChannelPreview> {
     let Ok((planned, _, old_way)) = plan(paths, &data, &entries) else { return Vec::new() };
     let mut out: Vec<ChannelPreview> = Vec::new();
     for item in planned {
-        let slot = match out.iter().position(|c| c.channel == item.channel) {
+        let legacy = item.legacy && !old_way;
+        let slot = match out.iter().position(|c| c.channel == item.channel && c.legacy == legacy) {
             Some(slot) => slot,
             None => {
                 out.push(ChannelPreview {
                     channel: item.channel.clone(),
+                    legacy,
                     installed: item.folder.is_some(),
                     additive: Vec::new(),
                     active: Vec::new(),
@@ -517,8 +598,7 @@ pub fn preview(paths: &Paths, source: &str) -> Vec<ChannelPreview> {
                 out.len() - 1
             }
         };
-        let change = match item.folder.as_deref().and_then(|f| target_of(paths, f, &item.kind, old_way).map(|t| (f, t)))
-        {
+        let change = match item.folder.as_deref().zip(item.target.as_deref()) {
             None => Change::NoPlace,
             Some((folder, _)) if item.kind == Kind::UserCfg => {
                 let old = usercfg::read(folder);
@@ -530,7 +610,7 @@ pub fn preview(paths: &Paths, source: &str) -> Vec<ChannelPreview> {
                     Ok(_) => Change::Replaced,
                 }
             }
-            Some((_, target)) => backup::change_of(&target, &item.content),
+            Some((_, target)) => backup::change_of(target, &item.content),
         };
         let entry = PreviewItem { name: item.kind.shown(), change };
         if item.kind.is_active() {
@@ -612,7 +692,7 @@ pub fn restore(paths: &Paths, source: &str, with_active: bool) -> Result<GameRes
             }
             continue;
         }
-        let Some(target) = target_of(paths, &folder, &item.kind, false) else {
+        let Some(target) = item.target else {
             skipped += 1;
             continue;
         };

@@ -45,9 +45,13 @@ impl Drop for World {
 /// A user whose game is quiet (`age` seconds since the log was written; `5`: it runs), with something of their own in
 /// the data folder.
 fn world(name: &str, age: u64) -> World {
+    world_with_game(name, age, "LIVE")
+}
+
+fn world_with_game(name: &str, age: u64, game: &str) -> World {
     let home = crate::testdir::fresh(&format!("backupgame-{name}")).to_string_lossy().replace('\\', "/");
     let data = format!("{home}/daten");
-    let live = format!("{home}/StarCitizen/LIVE");
+    let live = format!("{home}/StarCitizen/{game}");
     let ptu = format!("{home}/StarCitizen/PTU");
     for folder in [&data, &live, &ptu] {
         std::fs::create_dir_all(folder).expect("folder");
@@ -115,6 +119,108 @@ fn backup_of(w: &World) -> String {
 fn names_in(archive: &str) -> Vec<String> {
     let data = std::fs::read(archive).expect("archive");
     zip::entries(&data).expect("zip").into_iter().map(|e| e.name).collect()
+}
+
+#[cfg(windows)]
+fn settings_paths(w: &World) -> Paths {
+    Paths::new(
+        Host::new(
+            Flavor::Windows,
+            &[
+                ("HOME", &w.home),
+                ("USERPROFILE", &w.home),
+                ("APPDATA", &w.home),
+                ("VERSEKIT_HOME", &w.data),
+                (game_start::ENV_NO_PROCESS, "1"),
+            ],
+            &w.home,
+        )
+        .with_drives(&[]),
+    )
+}
+
+#[cfg(windows)]
+fn choose_ptu(paths: &Paths, folder: &str) {
+    use crate::jsonio::Value;
+    assert!(paths.set_setting(paths::SETTING_CHANNEL_FOLDERS, Value::Object(vec![("PTU".into(), Value::str(folder))])));
+}
+
+#[cfg(windows)]
+#[test]
+fn updater_detects_conflicting_selected_ptu_even_while_live_is_active() {
+    let w = world("ptu-inactive", 7200);
+    let paths = settings_paths(&w);
+    let live = w.live.replace('/', "\\");
+    let chosen = format!("{}/Old/PTU", w.home).replace('/', "\\");
+    let launched = format!("{}/New/PTU-custom", w.home).replace('/', "\\");
+    assert!(paths.set_setting("spiel_ordner", crate::jsonio::Value::str(&live)));
+    put(&format!("{chosen}/user.cfg"), b"sys_maxfps = 30");
+    choose_ptu(&paths, &chosen);
+    let good = backup::write_before_hobokit_update(&paths, "5.13.2 r1", &"1".repeat(40)).unwrap();
+    let good_file = good.path().to_str().unwrap().to_string();
+    good.keep();
+
+    put(&format!("{}/user.cfg", w.ptu), b"sys_maxfps = 60");
+    let attempt = backup::write_before_hobokit_update(&paths, "5.13.2 r1", &"2".repeat(40));
+    assert!(matches!(attempt, Err(backup::WriteError::Failed(reason)) if reason.contains("channel PTU")));
+    std::fs::remove_file(format!("{}/user.cfg", w.ptu)).unwrap();
+
+    put(&format!("{launched}/user.cfg"), b"sys_maxfps = 90");
+    put(&active(&launched), ACTIONMAPS.as_bytes());
+    put(
+        &format!("{}/rsilauncher/logs/{}", w.home, crate::launcher_log::OLD_LOG_FILE),
+        format!("[Launcher::launch] Launching Star Citizen PTU from ({launched})").as_bytes(),
+    );
+    assert_eq!(paths.game_folder().as_deref(), Some(live.as_str()));
+    let attempt = backup::write_before_hobokit_update(&paths, "5.13.2 r1", &"2".repeat(40));
+    assert!(matches!(attempt, Err(backup::WriteError::Failed(reason))
+        if reason.contains("channel PTU") && reason.contains("PTU-custom")));
+    assert!(matches!(restore(&paths, &good_file, true), Err(BindingsError::Failed(reason))
+        if reason.contains("channel PTU") && reason.contains("PTU-custom")));
+    assert_eq!(read(&format!("{chosen}/user.cfg")), "sys_maxfps = 30");
+    assert_eq!(read(&format!("{launched}/user.cfg")), "sys_maxfps = 90");
+}
+
+#[cfg(windows)]
+#[test]
+fn manual_and_auto_backups_keep_the_active_controls_alongside_a_selected_ptu() {
+    let w = world_with_game("manual-auto-ptu", 7200, "PTU");
+    let paths = settings_paths(&w);
+    let active_folder = w.live.replace('/', "\\");
+    let chosen = format!("{}/Old/PTU", w.home).replace('/', "\\");
+    assert!(paths.set_setting("spiel_ordner", crate::jsonio::Value::str(&active_folder)));
+    put(&active(&chosen), ACTIONMAPS_NEW.as_bytes());
+    choose_ptu(&paths, &chosen);
+    assert_eq!(paths.game_folder().as_deref(), Some(active_folder.as_str()));
+    let attributes = format!("{active_folder}/USER/Client/0/Profiles/default/attributes.xml");
+    put(&active(&active_folder), ACTIONMAPS.as_bytes());
+    put(&attributes, ATTRIBUTES.as_bytes());
+    let mapping = profile(&active_folder, "profile_a.xml");
+    put(&mapping, PROFILE.as_bytes());
+
+    let manual = format!("{}/manual.zip", w.home);
+    backup::write(&paths, &manual, "5.13.2 r1", &bindings_all(&paths)).unwrap();
+    let trigger = crate::backup_auto::Trigger::Start;
+    assert!(crate::backup_auto::set_enabled(&paths, trigger, true));
+    let auto = crate::backup_auto::write(&paths, "5.13.2 r1", trigger).unwrap().unwrap();
+    for archive in [&manual, &auto] {
+        let contents = restore_contents(archive);
+        assert!(contents.legacy.active && contents.legacy.game_settings);
+        assert_eq!(contents.legacy.profiles, ["profile_a"]);
+        assert_eq!(contents.channels.len(), 1);
+        assert_eq!(contents.channels[0].channel, "PTU");
+
+        for path in [&active(&active_folder), &attributes, &mapping] {
+            std::fs::remove_file(path).unwrap();
+        }
+        let result = restore(&paths, archive, true).unwrap();
+        assert_eq!(result.skipped, 0, "{result:?}");
+        assert_eq!(result.count, 4, "{result:?}");
+        assert_eq!(read(&active(&active_folder)), ACTIONMAPS);
+        assert_eq!(read(&attributes), ATTRIBUTES);
+        assert_eq!(read(&mapping), PROFILE);
+        assert_eq!(read(&active(&chosen)), ACTIONMAPS_NEW);
+    }
 }
 
 #[cfg(windows)]
@@ -244,6 +350,62 @@ fn a_backup_holds_the_files_of_the_game_of_every_channel_and_the_old_way_of_the_
     assert_eq!(contents.iter().map(|c| c.channel.as_str()).collect::<Vec<_>>(), ["LIVE", "PTU"]);
     assert!(contents.iter().all(|c| c.active && c.game_settings && c.user_cfg));
     assert!(contents.iter().all(|c| c.profiles == ["profile_a"] && c.templates == ["Pilotin"]));
+    let all = restore_contents(&backup_of(&w));
+    assert!(!all.legacy.has_active() && !all.legacy.has_additive(), "the legacy copies are shown only once");
+}
+
+#[test]
+fn an_old_mixed_backup_restores_legacy_controls_and_named_ptu_settings() {
+    let w = world_with_game("mixed-old", 7200, "PU-special");
+    fill(&w);
+    let archive = format!("{}/mixed.zip", w.home);
+    let mut bindings = backup::bindings(&w.paths, None);
+    bindings.extend(channel_bindings(&w.paths, "PTU", &w.ptu).into_iter().filter(|b| b.name.ends_with("/user.cfg")));
+    backup::write(&w.paths, &archive, "5.4.0", &bindings).unwrap();
+
+    put(&active(&w.live), ACTIONMAPS_NEW.as_bytes());
+    let mapping = profile(&w.live, "profile_a.xml");
+    std::fs::remove_file(&mapping).unwrap();
+    put(&format!("{}/user.cfg", w.ptu), b"sys_maxfps = 25");
+    let look = preview(&w.paths, &archive);
+    let legacy = look.iter().find(|c| c.legacy).unwrap();
+    assert_eq!(legacy.channel, "PU-special");
+    assert!(legacy.additive.iter().any(|item| item.change == Change::New));
+    assert_eq!(look.iter().filter(|c| !c.legacy).count(), 1);
+
+    let result = restore(&w.paths, &archive, false).unwrap();
+    assert_eq!(result.count, 1, "{result:?}");
+    assert_eq!(read(&mapping), PROFILE);
+    assert_eq!(read(&active(&w.live)), ACTIONMAPS_NEW);
+    assert_eq!(read(&format!("{}/user.cfg", w.ptu)), "sys_maxfps = 25");
+
+    let result = restore(&w.paths, &archive, true).unwrap();
+    assert_eq!(result.skipped, 0, "{result:?}");
+    assert_eq!(read(&active(&w.live)), ACTIONMAPS);
+    assert!(read(&format!("{}/user.cfg", w.ptu)).contains("sys_maxfps = 90"));
+    assert_eq!(read(&game_files::backups(&active(&w.live))[0]), ACTIONMAPS_NEW);
+}
+
+#[test]
+fn mixed_backup_with_different_controls_for_one_target_is_refused_before_any_file_is_restored() {
+    let w = world("mixed-conflict", 7200);
+    fill(&w);
+    let archive = format!("{}/conflict.zip", w.home);
+    let mut bindings = backup::bindings(&w.paths, None);
+    let other = format!("{}/different.xml", w.home);
+    put(&other, ACTIONMAPS_NEW.as_bytes());
+    bindings.push(Binding { full: other, name: format!("{CHANNELS_PREFIX}LIVE/actionmaps.xml") });
+    bindings.extend(channel_bindings(&w.paths, "PTU", &w.ptu).into_iter().filter(|b| b.name.ends_with("/user.cfg")));
+    backup::write(&w.paths, &archive, "5.4.0", &bindings).unwrap();
+
+    let mapping = profile(&w.live, "profile_a.xml");
+    std::fs::remove_file(&mapping).unwrap();
+    put(&format!("{}/user.cfg", w.ptu), b"sys_maxfps = 25");
+    assert!(matches!(restore(&w.paths, &archive, true), Err(BindingsError::Failed(reason))
+        if reason.contains("different game files") && reason.contains("actionmaps.xml")));
+    assert!(!Path::new(&mapping).exists());
+    assert_eq!(read(&active(&w.live)), ACTIONMAPS);
+    assert_eq!(read(&format!("{}/user.cfg", w.ptu)), "sys_maxfps = 25");
 }
 
 /// The way of older versions: the restore of the data writes nothing of `Steuerung/` into the data folder, and the

@@ -6696,6 +6696,7 @@
   "sich_arbeitet": "Die Sicherung läuft …",
   "sich_dateien": "{0} von {1} Dateien",
   "sich_spiel_zeile": "{0}: {1} Profile, {2} Charakter-Vorlagen",
+  "sich_spiel_legacy": "Aktiver Spielordner",
   "sich_spiel_frage": "Die Sicherung enthält auch Dateien aus dem Spielordner:\n\n{0}\n\nGespeicherte Profile und Charakter-Vorlagen zurücklegen?",
   "sich_spiel_aktiv": "Auch die AKTIVE Belegung, die Spiel-Einstellungen (attributes.xml) und die user.cfg ersetzen?\n\nDie jetzigen werden vorher zur Seite gelegt. Deine Sprachzeilen in der user.cfg bleiben.",
   "sich_spiel_ok": "Aus dem Spielordner zurückgelegt: {0} Dateien.",

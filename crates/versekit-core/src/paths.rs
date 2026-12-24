@@ -2525,7 +2525,7 @@ impl Paths {
             bases.extend([f.dirname(custom), custom.to_string()]);
         }
         for (channel, folder) in &locations.launched {
-            if !locations.chosen_channel(channel) && channel_directory(folder, strict)? {
+            if (strict || !locations.chosen_channel(channel)) && channel_directory(folder, strict)? {
                 candidates.push((channel.clone(), folder.clone()));
                 bases.push(f.dirname(folder));
             }
@@ -2537,8 +2537,9 @@ impl Paths {
                 continue;
             }
             for name in CHANNELS {
-                // The explicit folder replaces the other paths for that channel.
-                if locations.chosen_channel(name) {
+                // Ordinary backups prefer the explicit folder. Strict discovery must also find
+                // other copies with player data before trusting that choice.
+                if !strict && locations.chosen_channel(name) {
                     continue;
                 }
                 let folder = self.join(&base, name);

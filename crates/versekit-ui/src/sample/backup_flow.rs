@@ -34,7 +34,7 @@ use versekit_core::language::SpawnWithLanguage as _;
 use egui::RichText;
 use versekit_core::backup::{self, BindingsError, Change, Found, PreviewItem, RestoreError, Restored, WriteError};
 use versekit_core::backup_auto::{self, Trigger};
-use versekit_core::backup_game::{self, ChannelContents, ChannelPreview, GameRestored};
+use versekit_core::backup_game::{self, ArchiveContents, ChannelContents, ChannelPreview, GameRestored};
 use versekit_core::language::{Arg, t, tf};
 use versekit_core::paths::Paths;
 use versekit_core::theme::Scheme;
@@ -51,12 +51,7 @@ struct ControlsAsk {
     source: String,
     /// What the restore of the data said (what was switched off, how many files).
     restored: Restored,
-    /// Is the active binding in the backup (the old way, straight under `Steuerung/`)?
-    active: bool,
-    /// The names of the saved profiles in the backup (the old way).
-    profiles: Vec<String>,
-    /// The files of the game by channel; where there are any, they count instead of `active` and `profiles`.
-    channels: Vec<ChannelContents>,
+    contents: ArchiveContents,
     /// The saved profiles are wanted (the first question was answered with yes).
     profiles_wanted: bool,
 }
@@ -64,29 +59,26 @@ struct ControlsAsk {
 impl ControlsAsk {
     /// Does the backup hold the files of the game by channel?
     fn by_channel(&self) -> bool {
-        !self.channels.is_empty()
+        !self.contents.channels.is_empty()
     }
 
     /// Is there something that only adds (saved profiles, character templates)?
     fn has_additive(&self) -> bool {
-        if self.by_channel() {
-            self.channels.iter().any(ChannelContents::has_additive)
-        } else {
-            !self.profiles.is_empty()
-        }
+        self.contents.legacy.has_additive() || self.contents.channels.iter().any(ChannelContents::has_additive)
     }
 
     /// Is there something the game works with now (active binding; by channel also game settings and `user.cfg`)?
     fn has_active(&self) -> bool {
-        if self.by_channel() { self.channels.iter().any(ChannelContents::has_active) } else { self.active }
+        self.contents.legacy.has_active() || self.contents.channels.iter().any(ChannelContents::has_active)
     }
 
     /// The first question.
     fn additive_question(&self) -> String {
         if !self.by_channel() {
-            return tf("sich_belegung_frage", &[("0", Arg::from(self.profiles.join(", ")))]);
+            return tf("sich_belegung_frage", &[("0", Arg::from(self.contents.legacy.profiles.join(", ")))]);
         }
-        let lines: Vec<String> = self
+        let mut lines: Vec<String> = self
+            .contents
             .channels
             .iter()
             .filter(|c| c.has_additive())
@@ -101,12 +93,19 @@ impl ControlsAsk {
                 )
             })
             .collect();
+        if self.contents.legacy.has_additive() {
+            lines.push(format!("{}: {}", t("sich_spiel_legacy"), self.contents.legacy.profiles.join(", ")));
+        }
         tf("sich_spiel_frage", &[("0", Arg::from(lines.join("\n")))])
     }
 
     /// The second question.
     fn active_question(&self) -> String {
-        if self.by_channel() { t("sich_spiel_aktiv") } else { t("sich_belegung_aktiv") }
+        if self.contents.channels.iter().any(ChannelContents::has_active) {
+            t("sich_spiel_aktiv")
+        } else {
+            t("sich_belegung_aktiv")
+        }
     }
 }
 
@@ -143,19 +142,15 @@ fn look_lines(look: &Look) -> Vec<String> {
     let mut lines =
         vec![tf("sich_vorschau", &[("0", Arg::from(replaced)), ("1", Arg::from(new)), ("2", Arg::from(same))])];
     for channel in &look.game {
+        let name = if channel.legacy { t("sich_spiel_legacy") } else { channel.channel.clone() };
         if channel.installed {
             let (replaced, new, same) = counted(channel.additive.iter().chain(&channel.active));
             lines.push(tf(
                 "sich_vorschau_kanal",
-                &[
-                    ("0", Arg::from(channel.channel.clone())),
-                    ("1", Arg::from(replaced)),
-                    ("2", Arg::from(new)),
-                    ("3", Arg::from(same)),
-                ],
+                &[("0", Arg::from(name)), ("1", Arg::from(replaced)), ("2", Arg::from(new)), ("3", Arg::from(same))],
             ));
         } else {
-            lines.push(tf("sich_vorschau_fehlt", &[("0", Arg::from(channel.channel.clone()))]));
+            lines.push(tf("sich_vorschau_fehlt", &[("0", Arg::from(name))]));
         }
     }
     lines
@@ -166,8 +161,9 @@ fn look_changes(look: &Look) -> Vec<(Change, String)> {
     let mut out: Vec<(Change, String)> =
         look.data.iter().filter(|i| i.change != Change::Same).map(|i| (i.change, i.name.clone())).collect();
     for channel in &look.game {
+        let name = if channel.legacy { t("sich_spiel_legacy") } else { channel.channel.clone() };
         for item in channel.additive.iter().chain(&channel.active).filter(|i| i.change != Change::Same) {
-            out.push((item.change, format!("{}: {}", channel.channel, item.name)));
+            out.push((item.change, format!("{name}: {}", item.name)));
         }
     }
     out
@@ -212,8 +208,7 @@ enum Done {
     Restored {
         source: String,
         outcome: Result<Restored, RestoreError>,
-        controls: (bool, Vec<String>),
-        channels: Vec<ChannelContents>,
+        contents: ArchiveContents,
     },
     /// The controls were put back (or why not); the restore of the data is told with them.
     Controls {
@@ -599,7 +594,7 @@ impl SamplePage {
                 None => self.say_backup(ctx, t("sich_ungueltig"), true),
                 Some(found) => self.backup.phase = Phase::Asking { source, found, look },
             },
-            Done::Restored { source, outcome, controls: (active, profiles), channels } => {
+            Done::Restored { source, outcome, contents } => {
                 // The settings were written by another handle: read them anew.
                 if let Some(store) = &self.store {
                     store.paths.forget_settings();
@@ -613,7 +608,7 @@ impl SamplePage {
                         // ⚠⚠ The controls come apart from the data and only on request (4.12): they lie in the game
                         // folder, not in the data folder. First the saved profiles (they only lie there until one is
                         // loaded), then, separately, the active binding.
-                        let ask = ControlsAsk { source, restored, active, profiles, channels, profiles_wanted: false };
+                        let ask = ControlsAsk { source, restored, contents, profiles_wanted: false };
                         if ask.has_additive() {
                             self.backup.phase = Phase::AskProfiles(ask);
                         } else if ask.has_active() {
@@ -784,9 +779,8 @@ impl SamplePage {
                 // The copy of before carries the player's files of the game too: a slip costs nothing.
                 move |paths| backup::restore_counting(paths, &on, &backup_game::bindings_all(paths), &counted),
                 move |outcome| {
-                    let controls = backup::bindings_in_archive(&source);
-                    let channels = backup_game::in_archive(&source);
-                    Done::Restored { source, outcome, controls, channels }
+                    let contents = backup_game::restore_contents(&source);
+                    Done::Restored { source, outcome, contents }
                 },
             );
         } else if !(cancel || close) {
@@ -1170,34 +1164,42 @@ mod tests {
                 let ask = || ControlsAsk {
                     source: "x.zip".to_string(),
                     restored: restored(),
-                    active: true,
-                    profiles: [
-                        "Kampf",
-                        "Bergbau",
-                        "Frachtflug",
-                        "Rennen",
-                        "Handel",
-                        "Erkundung",
-                        "Bergung",
-                        "Piraterie",
-                    ]
-                    .map(String::from)
-                    .to_vec(),
-                    channels: Vec::new(),
+                    contents: ArchiveContents {
+                        legacy: ChannelContents {
+                            active: true,
+                            profiles: [
+                                "Kampf",
+                                "Bergbau",
+                                "Frachtflug",
+                                "Rennen",
+                                "Handel",
+                                "Erkundung",
+                                "Bergung",
+                                "Piraterie",
+                            ]
+                            .map(String::from)
+                            .to_vec(),
+                            ..ChannelContents::default()
+                        },
+                        channels: Vec::new(),
+                    },
                     profiles_wanted: true,
                 };
                 // By channel: every channel with many profiles and templates.
                 let by_channel = || ControlsAsk {
-                    channels: ["LIVE", "HOTFIX", "PTU"]
-                        .map(|channel| ChannelContents {
-                            channel: channel.to_string(),
-                            active: true,
-                            game_settings: true,
-                            user_cfg: true,
-                            profiles: (0..40).map(|n| format!("Profil {n}")).collect(),
-                            templates: (0..12).map(|n| format!("Vorlage {n}")).collect(),
-                        })
-                        .to_vec(),
+                    contents: ArchiveContents {
+                        legacy: ChannelContents::default(),
+                        channels: ["LIVE", "HOTFIX", "PTU"]
+                            .map(|channel| ChannelContents {
+                                channel: channel.to_string(),
+                                active: true,
+                                game_settings: true,
+                                user_cfg: true,
+                                profiles: (0..40).map(|n| format!("Profil {n}")).collect(),
+                                templates: (0..12).map(|n| format!("Vorlage {n}")).collect(),
+                            })
+                            .to_vec(),
+                    },
                     ..ask()
                 };
                 // The longest look: many files of the data, every channel, one of them not installed here.
@@ -1210,6 +1212,7 @@ mod tests {
                     let game = ["LIVE", "PTU"]
                         .map(|channel| ChannelPreview {
                             channel: channel.to_string(),
+                            legacy: false,
                             installed: channel == "LIVE",
                             additive: (0..30).map(|n| item(format!("mappings/profil-{n}.xml"), Change::New)).collect(),
                             active: vec![item("user.cfg".to_string(), Change::Replaced)],
@@ -1790,6 +1793,47 @@ mod tests {
         assert!(cfg.contains("sys_maxfps = 90"), "{cfg}");
         assert!(cfg.contains("g_language = english") && !cfg.contains("german"), "the language stays: {cfg}");
         assert!(control(&game_b, "Profiles/default/actionmaps.xml").contains("aktiv-quelle"));
+        let _ = std::fs::remove_dir_all(folder_a);
+        let _ = std::fs::remove_dir_all(folder_b);
+    }
+
+    #[test]
+    fn a_mixed_backup_shows_and_restores_legacy_controls_even_with_a_named_channel() {
+        let _language = crate::language_lock();
+        let (source, folder_a, _data_a, game_a) = controls_page("sicherung-mixed-quelle", "quelle", 7200);
+        let paths = &source.store.as_ref().unwrap().paths;
+        let cfg = game_a.join("user.cfg");
+        std::fs::write(&cfg, "sys_maxfps = 90\n").unwrap();
+        let mut bindings = backup::bindings(paths, None);
+        bindings.push(backup::Binding {
+            full: cfg.to_string_lossy().into_owned(),
+            name: format!("{}PTU/user.cfg", backup_game::CHANNELS_PREFIX),
+        });
+        let zip = folder_a.join("mixed.zip").to_string_lossy().into_owned();
+        backup::write(paths, &zip, "5.4.0", &bindings).unwrap();
+
+        let (target, folder_b, _data_b, game_b) = controls_page("sicherung-mixed-ziel", "ziel", 7200);
+        let ptu = game_b.with_file_name("PTU");
+        std::fs::create_dir(&ptu).unwrap();
+        std::fs::write(ptu.join("user.cfg"), "sys_maxfps = 30\n").unwrap();
+        let mut bench = Bench::new(target);
+        bench.page.backup.phase = Phase::Opening(Pending::answered(Some(zip)));
+        let texts = finish_until_asked(&mut bench);
+        assert!(shows(&texts, &language::t("sich_spiel_legacy")), "{texts:?}");
+        assert!(shows(&texts, "PTU"), "{texts:?}");
+
+        bench.click(&language::t("s_mu_rest_einspielen"));
+        let texts = until_phase(&mut bench, is_profiles);
+        assert!(shows(&texts, "Bergbau, Kampf"), "{texts:?}");
+        bench.click(&language::t("e_ja"));
+        until_phase(&mut bench, is_active);
+        assert!(control(&game_b, "Profiles/default/actionmaps.xml").contains("aktiv-ziel"));
+        assert!(control(&game_b, "controls/mappings/Kampf.xml").contains("kampf-ziel"));
+        bench.click(&language::t("e_ja"));
+        until_phase(&mut bench, is_told);
+        assert!(control(&game_b, "Profiles/default/actionmaps.xml").contains("aktiv-quelle"));
+        assert!(control(&game_b, "controls/mappings/Kampf.xml").contains("kampf-quelle"));
+        assert!(std::fs::read_to_string(ptu.join("user.cfg")).unwrap().contains("sys_maxfps = 90"));
         let _ = std::fs::remove_dir_all(folder_a);
         let _ = std::fs::remove_dir_all(folder_b);
     }
