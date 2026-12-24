@@ -200,6 +200,15 @@ fn a_fresh_machine_still_gets_its_default_folder() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A data folder that is not there, on a drive that can be asked: below `root` on Windows, where every path has a
+/// drive; elsewhere below the usual place for mount points, as only such a path has one.
+fn missing_on_a_drive(root: &str) -> String {
+    if cfg!(windows) {
+        return Flavor::native().join(root, "Weg");
+    }
+    format!("/mnt/versekit-pruefung-{}/Weg", crate::testdir::run_tag())
+}
+
 /// The texts of every pointer file of the machine, to see that none was written.
 fn pointer_texts(p: &Paths) -> Vec<Option<String>> {
     let (second, second_old) = p.second_pointer_places();
@@ -214,7 +223,7 @@ fn a_drive_that_is_not_ready_is_never_traded_for_another_data_folder() {
     let root = scratch("nicht-bereit");
     let p = machine_on(&root, |host| host.with_unready_roots(usize::MAX));
     let f = Flavor::native();
-    let weg = f.join(&root, "Weg");
+    let weg = missing_on_a_drive(&root);
     let earlier = f.join(&documents(&root), "Verse-Kit");
     data_folder(&earlier);
     point_to(&p, &weg);
@@ -261,7 +270,7 @@ fn a_drive_that_gets_ready_while_waited_for_counts_as_answering() {
     let root = scratch("wird-bereit");
     let p = machine_on(&root, |host| host.with_unready_roots(2));
     let f = Flavor::native();
-    let weg = f.join(&root, "Weg");
+    let weg = missing_on_a_drive(&root);
     let there = f.join(&documents(&root), NEW_FOLDER_NAME);
     data_folder(&there);
     point_to(&p, &weg);
@@ -279,7 +288,7 @@ fn the_other_pointer_does_not_step_in_for_a_drive_that_is_not_ready() {
     let root = scratch("anderer-zeiger");
     let p = machine_on(&root, |host| host.with_unready_roots(usize::MAX));
     let f = Flavor::native();
-    let (weg, other) = (f.join(&root, "Weg"), f.join(&root, "Andere"));
+    let (weg, other) = (missing_on_a_drive(&root), f.join(&root, "Andere"));
     data_folder(&other);
     put(&p.pointer_file(), &format!("{{\"ablage_ordner\": {}}}", json_text(&weg)));
     point_to(&p, &other);
