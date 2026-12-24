@@ -882,7 +882,7 @@ pub(crate) mod tests {
         sample.catalog_watch.set(None);
         assert!(shows(&draw(&mut sample, width, height).1, "Basetool-Daten werden geladen"));
         let texts = look(&mut sample);
-        let bar = format!("VerseKit {} ist da.", super::super::SAMPLE_UPDATE);
+        let bar = format!("HoboKit {} ist da.", super::super::SAMPLE_UPDATE);
         assert!(shows(&texts, "Stanton · 5.0.0") && shows(&texts, &bar));
         let _ = std::fs::remove_dir_all(&dir);
     }

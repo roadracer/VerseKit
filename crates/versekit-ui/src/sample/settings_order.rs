@@ -207,7 +207,7 @@ fn the_tabs_of_the_pages_hold_their_parts_and_old_keys_open_them() {
     bench.page.go_to("hf_verbindungen");
     let texts = bench.settle();
     assert_eq!(bench.page.shown_tabs(2), [1, 2]);
-    assert!(!shows(&texts, &t("k_basetool_verbindung")) && shows(&texts, &t("s_os_neu")), "{texts:?}");
+    assert!(!shows(&texts, &t("k_basetool_verbindung")) && shows(&texts, &t("s_os_verbinden")), "{texts:?}");
     let _ = std::fs::remove_dir_all(dir);
     // A hit of the menu filter lies in the part that has it.
     let program = super::part_of_hit(

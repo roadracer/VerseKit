@@ -109,10 +109,12 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
             ui.label(t("h_report_public_preview"));
             ui.strong(TITLE);
             let preview = report.preview();
+            let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            let height = (preview.lines().count() as f32 * line_height).clamp(120.0, 240.0);
             egui::ScrollArea::vertical()
                 .id_salt("hobokit_public_report")
-                .max_height(240.0)
-                .min_scrolled_height(80.0)
+                .max_height(height)
+                .min_scrolled_height(height)
                 .show(ui, |ui| {
                     ui.add(TextEdit::multiline(&mut preview.as_str()).desired_width(f32::INFINITY));
                 });

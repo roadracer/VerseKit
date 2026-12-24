@@ -287,6 +287,11 @@ impl DiagnoseState {
     /// Sends to a test receiver on this computer instead of the target given
     /// (previews).
     pub fn with_receiver(mut self, receiver: TestReceiver) -> DiagnoseState {
+        if matches!(self.via, SendVia::Network) {
+            let fixture = versekit_core::paths::Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
+            let Ok(transport) = HttpTransport::loopback_fixture(&fixture) else { return self };
+            self.via = SendVia::Transport(Arc::new(transport));
+        }
         self.target = Target::local(receiver.address());
         self.receiver = Some(receiver);
         self
