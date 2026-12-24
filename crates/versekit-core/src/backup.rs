@@ -965,7 +965,13 @@ fn pack_marked_within(
         }
         errors::note("backup.write", &format!("left out: {}", held.join(", ")));
     }
-    archive.add(INFO_FILE, info_text(marker, version, count).as_bytes()).map_err(|e| Refusal::failed(e.to_string()))?;
+    let mut info = info_text(marker, version, count);
+    if let Some(origin) = crate::backup_game::legacy_origin(bindings) {
+        info.push_str(crate::backup_game::LEGACY_ORIGIN_PREFIX);
+        info.push_str(&origin);
+        info.push_str("\r\n");
+    }
+    archive.add(INFO_FILE, info.as_bytes()).map_err(|e| Refusal::failed(e.to_string()))?;
     let bytes = archive.finish().map_err(|e| Refusal::failed(e.to_string()))?;
     // ⚠ The same for the whole: what [`read_archive`] refuses is not written, it would only look like a backup.
     if bytes.len() as u64 > limits.total {

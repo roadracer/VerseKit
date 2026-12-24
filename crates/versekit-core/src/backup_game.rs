@@ -43,6 +43,10 @@ use crate::{errors, joysticks, usercfg, zip};
 
 /// The prefix in the archive of the files of the game, channel by channel; the name of the channel follows.
 pub const CHANNELS_PREFIX: &str = "Steuerung/Kanaele/";
+/// Origin of the legacy control set in a mixed archive. Older readers ignore this line of the attachment.
+pub(crate) const LEGACY_ORIGIN_PREFIX: &str = "HoboKit-Legacy-Controls-Origin-v1=";
+const INDEPENDENT: &str = "active-folder";
+const CHANNEL_ORIGIN: &str = "channel/";
 /// The active binding, after the channel.
 const ACTIVE: &str = "actionmaps.xml";
 /// The settings of the game beside the active binding, after the channel.
@@ -208,6 +212,32 @@ fn valid_channel(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
+/// Record the writer's source paths before packing. Identical control bytes can come from independent folders.
+pub(crate) fn legacy_origin(bindings: &[Binding]) -> Option<String> {
+    let legacy: Vec<_> = bindings
+        .iter()
+        .filter_map(|binding| {
+            let name = binding.name.strip_prefix(backup::CONTROLS)?;
+            (name == ACTIVE || name == GAME_SETTINGS || name.starts_with(PROFILES)).then_some((name, &binding.full))
+        })
+        .collect();
+    let (first, source) = legacy.first()?;
+    let named: Vec<_> = bindings
+        .iter()
+        .filter_map(|binding| {
+            let (channel, name) = binding.name.strip_prefix(CHANNELS_PREFIX)?.split_once('/')?;
+            valid_channel(channel).then_some((channel, name, &binding.full))
+        })
+        .collect();
+    if named.is_empty() {
+        return None;
+    }
+    let copy = named.iter().find(|&&(channel, name, full)| {
+        name == *first && full == *source && legacy.iter().all(|&(name, full)| named.contains(&(channel, name, full)))
+    });
+    Some(copy.map_or_else(|| INDEPENDENT.to_string(), |(channel, _, _)| format!("{CHANNEL_ORIGIN}{channel}")))
+}
+
 fn ambiguous_channel(channel: &str, preferred: &str, other: &str) -> io::Error {
     io::Error::other(format!("channel {channel} resolves to {preferred}, but {other} contains player data"))
 }
@@ -317,15 +347,35 @@ fn read_member(data: &[u8], member: &Member<'_>) -> Result<Vec<u8>, BindingsErro
     })
 }
 
-/// Writers duplicated the active folder's controls as a group. Match the entire set to a single channel before
-/// discarding it. A mixed backup can hold separate legacy controls, even when individual files happen to match.
-fn omit_legacy_copies(data: &[u8], members: &mut Vec<Member<'_>>) -> Result<(), BindingsError> {
+/// Use recorded provenance where available. For an older archive, match the entire set to a single channel.
+fn omit_legacy_copies(data: &[u8], entries: &[zip::Entry], members: &mut Vec<Member<'_>>) -> Result<(), BindingsError> {
     let legacy: Vec<_> = members.iter().filter(|member| member.channel.is_none()).collect();
     let Some(first) = legacy.first() else { return Ok(()) };
-    for candidate in members.iter().filter(|m| m.channel.is_some() && m.kind == first.kind) {
+    let info = entries
+        .iter()
+        .rfind(|entry| entry.name == backup::INFO_FILE)
+        .map(|entry| zip::read(data, entry).map_err(|error| BindingsError::Failed(error.to_string())))
+        .transpose()?
+        .unwrap_or_default();
+    let info = String::from_utf8_lossy(&info);
+    let origin = info.lines().rev().find_map(|line| line.strip_prefix(LEGACY_ORIGIN_PREFIX));
+    let channel = match origin {
+        None => None,
+        Some(INDEPENDENT) => return Ok(()),
+        Some(value) => Some(
+            value
+                .strip_prefix(CHANNEL_ORIGIN)
+                .filter(|channel| valid_channel(channel))
+                .ok_or_else(|| BindingsError::Failed("invalid legacy controls origin".into()))?,
+        ),
+    };
+    for candidate in members.iter().filter(|member| {
+        member.channel.as_deref().is_some_and(|name| channel.is_none_or(|wanted| wanted == name))
+            && member.kind == first.kind
+    }) {
         let controls: Vec<_> =
             members.iter().filter(|m| m.channel == candidate.channel && m.kind.is_legacy_control()).collect();
-        if controls.len() != legacy.len() {
+        if channel.is_none() && controls.len() != legacy.len() {
             continue;
         }
         let mut matches = true;
@@ -387,7 +437,7 @@ pub fn restore_contents(source: &str) -> ArchiveContents {
     let Ok(entries) = zip::entries(&data) else { return ArchiveContents::default() };
     let (mut members, _) = members(&entries, Flavor::native());
     // Keep the affected entries visible if damaged, so choosing the restore reports the failure.
-    let _ = omit_legacy_copies(&data, &mut members);
+    let _ = omit_legacy_copies(&data, &entries, &mut members);
     let mut contents = ArchiveContents::default();
     for member in members {
         let target = match member.channel {
@@ -431,10 +481,46 @@ struct Planned {
     channel: String,
     folder: Option<String>,
     target: Option<String>,
+    destination: Option<Destination>,
     legacy: bool,
     kind: Kind,
     content: Vec<u8>,
     lines: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Destination {
+    ancestor: (u64, u64),
+    suffix: String,
+}
+
+/// Resolve the nearest existing object, following junctions. Keep the missing part relative to that object so a
+/// missing file has the same destination through every alias of its parent. A broken link is an error.
+fn destination(target: &str) -> io::Result<Destination> {
+    let target = std::path::absolute(target)?;
+    for ancestor in target.ancestors() {
+        let failure = |error| joysticks::game_path_error(ancestor, error);
+        match fs::metadata(ancestor) {
+            Ok(metadata) => {
+                if (ancestor == target && !metadata.is_file()) || (ancestor != target && !metadata.is_dir()) {
+                    return Err(failure(io::Error::other("unexpected restore target type")));
+                }
+                let id = paths::file_identity(&ancestor.to_string_lossy());
+                let suffix = target.strip_prefix(ancestor).expect("ancestor of the target");
+                if id == (0, 0) || suffix.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+                    return Err(failure(io::Error::other("cannot identify restore target")));
+                }
+                return Ok(Destination { ancestor: id, suffix: Flavor::native().normcase(&suffix.to_string_lossy()) });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(ancestor) {
+                Err(missing) if missing.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(failure(error)),
+                Ok(_) => return Err(failure(error)),
+            },
+            Err(error) => return Err(failure(error)),
+        }
+    }
+    Err(joysticks::game_path_error(&target, io::ErrorKind::NotFound.into()))
 }
 
 /// The place of a file in a channel that has none yet (the spelling the game itself uses).
@@ -487,13 +573,15 @@ fn target_of(paths: &Paths, folder: &str, kind: &Kind, old_way: bool) -> Option<
 fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Planned>, usize, bool), BindingsError> {
     let flavor = paths.host.flavor;
     let (mut members, mut skipped) = members(entries, flavor);
-    omit_legacy_copies(data, &mut members)?;
+    omit_legacy_copies(data, entries, &mut members)?;
     let old_way = members.iter().all(|m| m.channel.is_none());
+    let mixed = !old_way && members.iter().any(|member| member.channel.is_none());
     let (installed, set_up) = if old_way {
         (Vec::new(), paths.game_folder())
     } else {
         let locations = paths.backup_game_locations(true).map_err(|error| BindingsError::Failed(error.to_string()))?;
-        let installed = restore_channels(paths, locations.candidates, &members)
+        let legacy_folder = locations.active.as_deref().filter(|_| mixed);
+        let installed = restore_channels(paths, locations.candidates, legacy_folder, &members)
             .map_err(|error| BindingsError::Failed(error.to_string()))?;
         (installed, locations.active)
     };
@@ -525,18 +613,23 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
         }
         let legacy = member.channel.is_none();
         let target = folder.as_deref().and_then(|folder| target_of(paths, folder, &member.kind, old_way));
-        if !old_way
-            && let Some(target) = &target
-            && let Some(previous) = planned.iter().find(|item| {
-                (legacy || item.legacy) && item.target.as_deref().is_some_and(|path| paths::same_place(path, target))
-            })
+        let destination = target
+            .as_deref()
+            .filter(|_| mixed)
+            .map(destination)
+            .transpose()
+            .map_err(|error| BindingsError::Failed(error.to_string()))?;
+        if let Some(destination) = &destination
+            && let Some(previous) =
+                planned.iter().find(|item| (legacy || item.legacy) && item.destination.as_ref() == Some(destination))
         {
             if previous.content != content {
+                let target = target.as_deref().expect("resolved destination has a target");
                 return Err(BindingsError::Failed(format!("archive contains different game files for {target}")));
             }
             continue;
         }
-        planned.push(Planned { channel, folder, target, legacy, kind: member.kind, content, lines });
+        planned.push(Planned { channel, folder, target, destination, legacy, kind: member.kind, content, lines });
     }
     Ok((planned, skipped, old_way))
 }
@@ -544,6 +637,7 @@ fn plan(paths: &Paths, data: &[u8], entries: &[zip::Entry]) -> Result<(Vec<Plann
 fn restore_channels(
     paths: &Paths,
     candidates: Vec<(String, String)>,
+    legacy_folder: Option<&str>,
     members: &[Member<'_>],
 ) -> io::Result<Vec<(String, String)>> {
     let mut installed = Vec::<(String, String)>::new();
@@ -552,6 +646,10 @@ fn restore_channels(
             continue;
         }
         if let Some((_, preferred)) = installed.iter().find(|(known, _)| *known == name) {
+            // The mixed archive already assigns the active folder its own legacy controls.
+            if legacy_folder.is_some_and(|active| paths::same_place(active, &folder)) {
+                continue;
+            }
             if !channel_bindings_checked(paths, &name, &folder, true)?.is_empty() {
                 return Err(ambiguous_channel(&name, preferred, &folder));
             }
