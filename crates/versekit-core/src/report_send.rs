@@ -47,7 +47,7 @@ const HEAD_MAX: usize = 1900;
 
 /// GitHub cuts very long addresses; the report is normally a good 1 KB.
 pub const URL_LIMIT: usize = 6000;
-pub const ISSUE_ADDRESS: &str = "https://github.com/Xharig/VerseKit/issues/new";
+pub const ISSUE_ADDRESS: &str = "https://github.com/roadracer/VerseKit/issues/new";
 
 /// A file that goes along with the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
