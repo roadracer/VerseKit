@@ -202,7 +202,7 @@ impl Fake {
         let vault: Arc<dyn KeyVault> = Arc::new(StoredKey { secrets: secrets.clone() });
         Connection::new(
             Config::from_host(&host),
-            Arc::new(HttpTransport::new("", &host).expect("transport")),
+            Arc::new(HttpTransport::loopback_fixture(&host).expect("transport")),
             secrets,
             vault,
             "5.0.0",
@@ -562,7 +562,7 @@ fn not_connected_the_worker_does_not_spin() {
     let net = Host::new(Flavor::native(), &[(versekit_core::envvars::ENV_NO_NET, "1")], "/");
     let conn = Connection::new(
         Config::from_host(&net),
-        Arc::new(HttpTransport::new("", &net).expect("transport")),
+        Arc::new(HttpTransport::loopback_fixture(&net).expect("transport")),
         secrets.clone(),
         Arc::new(StoredKey { secrets: secrets.clone() }),
         "5.0.0",
@@ -606,7 +606,7 @@ fn a_collection_written_elsewhere_asks_for_a_pass_with_the_blueprints_switched_o
     let net = Host::new(Flavor::native(), &[(versekit_core::envvars::ENV_NO_NET, "1")], "/");
     let conn = Connection::new(
         Config::from_host(&net),
-        Arc::new(HttpTransport::new("", &net).expect("transport")),
+        Arc::new(HttpTransport::loopback_fixture(&net).expect("transport")),
         secrets.clone(),
         Arc::new(StoredKey { secrets }),
         "5.0.0",

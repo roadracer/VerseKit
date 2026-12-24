@@ -30,7 +30,7 @@ use crate::text::py_strip;
 pub const ISSUER: &str = "https://profit-base.online/auth/realms/basetool";
 pub const API: &str = "https://ingest.profit-base.online/exchange/v1";
 pub const CLIENT_ID: &str = "versekit";
-pub const HOMEPAGE: &str = "https://versekit.xharig.com";
+pub const HOMEPAGE: &str = crate::hobosec::REPOSITORY;
 
 /// The variables that change the connection; any of them set shows a note.
 pub const OVERRIDE_VARS: [&str; 4] = [
@@ -227,6 +227,6 @@ mod tests {
         assert!(!label_valid(""));
         assert!(!label_valid(&"x".repeat(41)));
         assert!(!label_valid("a/b"));
-        assert_eq!(user_agent("5.0.0"), "VerseKit/5.0.0 (+https://versekit.xharig.com)");
+        assert_eq!(user_agent("5.0.0"), "VerseKit/5.0.0 (+https://github.com/roadracer/VerseKit)");
     }
 }

@@ -68,10 +68,6 @@ pub const WM_TRAY: u32 = WM_APP + 17;
 /// The number of the first entry of the menu; each further one has the next.
 pub const COMMAND_FIRST: u32 = 1001;
 
-/// The title of the program, where the page of its donations and its chat are.
-const DISCORD: &str = "https://xharig.com/discord";
-const DONATE: &str = "https://ko-fi.com/xharig";
-
 /// What a click on an entry of the menu asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -81,12 +77,8 @@ pub enum Entry {
     Settings,
     /// Start the game by the way the player has (4.12: "RSI Launcher starten"); only there while a way is known.
     Launcher,
-    /// The translation: the main window on its page "Übersetzung".
-    Translation,
     /// The chat of the program in a browser.
     Discord,
-    /// The page for donations in a browser.
-    Donate,
     /// The version and the way to the updates: the main window on its page "Update & Über".
     Version,
     /// Quit the overlay.
@@ -102,9 +94,7 @@ impl Entry {
                 Entry::Open => 0,
                 Entry::Settings => 1,
                 Entry::Launcher => 2,
-                Entry::Translation => 3,
                 Entry::Discord => 4,
-                Entry::Donate => 5,
                 Entry::Version => 6,
                 Entry::Quit => 7,
             }
@@ -113,8 +103,7 @@ impl Entry {
     /// The address an entry opens, if it opens one.
     pub fn address(self) -> Option<&'static str> {
         match self {
-            Entry::Discord => Some(DISCORD),
-            Entry::Donate => Some(DONATE),
+            Entry::Discord => Some(versekit_core::hobosec::DISCORD),
             _ => None,
         }
     }
@@ -124,7 +113,6 @@ impl Entry {
         match self {
             Entry::Open => Some(Signal::Overview),
             Entry::Settings => Some(Signal::OpenGeneral),
-            Entry::Translation => Some(Signal::OpenTranslation),
             Entry::Version => Some(Signal::OpenAbout),
             _ => None,
         }
@@ -158,16 +146,15 @@ pub fn menu(version: &str, launcher: bool) -> Vec<Item> {
     if launcher {
         starting.push((Entry::Launcher, t("tray_launcher")));
     }
-    starting.push((Entry::Translation, t("tray_uebersetzung")));
     let groups = [
         vec![(Entry::Open, t("tray_zeigen")), (Entry::Settings, t("tray_einstellungen"))],
         starting,
-        vec![(Entry::Discord, t("tray_discord")), (Entry::Donate, t("hf_kofi"))],
+        vec![(Entry::Discord, t("tray_discord"))],
         vec![(Entry::Version, tf("ov_a_tray_version", &[("0", version.into())]))],
         vec![(Entry::Quit, t("tray_beenden"))],
     ];
     let mut items = Vec::new();
-    for (n, group) in groups.into_iter().enumerate() {
+    for (n, group) in groups.into_iter().filter(|group| !group.is_empty()).enumerate() {
         if n > 0 {
             items.push(Item { command: 0, text: String::new(), entry: None });
         }
@@ -840,19 +827,11 @@ mod tests {
         let entries: Vec<Entry> = items.iter().filter_map(|i| i.entry).collect();
         assert_eq!(
             entries,
-            [
-                Entry::Open,
-                Entry::Settings,
-                Entry::Translation,
-                Entry::Discord,
-                Entry::Donate,
-                Entry::Version,
-                Entry::Quit
-            ],
+            [Entry::Open, Entry::Settings, Entry::Discord, Entry::Version, Entry::Quit],
             "no entry for the launcher without a way to start"
         );
         // Separators between the groups (open, settings | translation | chat, donations | version | quit), none at the ends.
-        assert_eq!(items.iter().filter(|i| i.entry.is_none()).count(), 4);
+        assert_eq!(items.iter().filter(|i| i.entry.is_none()).count(), 3);
         assert!(items.first().is_some_and(|i| i.entry.is_some()) && items.last().is_some_and(|i| i.entry.is_some()));
         let mut commands: Vec<u32> = items.iter().filter(|i| i.entry.is_some()).map(|i| i.command).collect();
         let before = commands.clone();
@@ -861,7 +840,7 @@ mod tests {
         assert_eq!(commands.len(), before.len(), "each entry has a number of its own");
         assert_eq!(Entry::Open.command(), COMMAND_FIRST);
         assert!(items.iter().any(|i| i.text == "Version 5.0.0 · Updates prüfen"));
-        assert_eq!(Entry::Discord.address(), Some("https://xharig.com/discord"));
+        assert_eq!(Entry::Discord.address(), Some("https://discord.gg/K8ECyhf4"));
         assert_eq!(Entry::Open.address(), None);
     }
 
@@ -873,16 +852,7 @@ mod tests {
         let entries: Vec<Entry> = with.iter().filter_map(|i| i.entry).collect();
         assert_eq!(
             entries,
-            [
-                Entry::Open,
-                Entry::Settings,
-                Entry::Launcher,
-                Entry::Translation,
-                Entry::Discord,
-                Entry::Donate,
-                Entry::Version,
-                Entry::Quit
-            ]
+            [Entry::Open, Entry::Settings, Entry::Launcher, Entry::Discord, Entry::Version, Entry::Quit]
         );
         assert!(with.iter().any(|i| i.entry == Some(Entry::Launcher) && i.text == "RSI Launcher starten"));
         // The same entry has the same number with and without the launcher: a choice made while the
@@ -921,9 +891,8 @@ mod tests {
     fn the_entries_that_show_a_window_ask_for_their_page() {
         assert_eq!(Entry::Open.signal(), Some(Signal::Overview));
         assert_eq!(Entry::Settings.signal(), Some(Signal::OpenGeneral));
-        assert_eq!(Entry::Translation.signal(), Some(Signal::OpenTranslation));
         assert_eq!(Entry::Version.signal(), Some(Signal::OpenAbout));
-        for entry in [Entry::Discord, Entry::Donate, Entry::Quit] {
+        for entry in [Entry::Discord, Entry::Quit] {
             assert_eq!(entry.signal(), None, "{entry:?} shows no page");
         }
     }

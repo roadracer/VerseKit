@@ -776,14 +776,6 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ScannerState, mining:
         widgets::card_title(ui, scheme, &t("scan_eigene_titel"));
         own_digits::show(ui, scheme, state);
     });
-    ui.add_space(8.0);
-    ui.add(egui::Label::new(RichText::new(t("s_sg_faq_hilfe")).color(color(scheme.sub))).wrap());
-    if widgets::external_link(ui, scheme, &t("s_sg_faq_loeschen")).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(t("s_sg_faq_loeschen_url")));
-    }
-    if widgets::external_link(ui, scheme, &t("s_sg_faq_fenster")).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(t("s_sg_faq_fenster_url")));
-    }
 }
 
 /// The teaching of the digits: the picture that stands, the number typed for it and what came of it. On the page

@@ -1775,13 +1775,10 @@ pub fn step(app: &mut OverlayApp, ctx: &egui::Context, now: f64) {
             let shown: Vec<String> =
                 items.iter().map(|i| if i.entry.is_none() { "-".into() } else { i.text.clone() }).collect();
             probe.value("menue", format!("{shown:?}"));
-            use tray::Entry::{Discord, Donate, Open, Quit, Settings, Translation, Version};
+            use tray::Entry::{Discord, Open, Quit, Settings, Version};
             let entries: Vec<_> = items.iter().filter_map(|i| i.entry).collect();
             // No way to start the game known here (no data): no entry for the launcher.
-            probe.check(
-                "menue_hat_alle_punkte",
-                !app.launcher && entries == [Open, Settings, Translation, Discord, Donate, Version, Quit],
-            );
+            probe.check("menue_hat_alle_punkte", !app.launcher && entries == [Open, Settings, Discord, Version, Quit]);
             if let Some(tray) = app.tray.as_ref() {
                 for entry in entries.iter().filter(|e| **e != Quit) {
                     tray.choose(*entry);
@@ -1791,9 +1788,7 @@ pub fn step(app: &mut OverlayApp, ctx: &egui::Context, now: f64) {
         }
         102 if waited >= 1.0
             && (tray_asked(Signal::Overview) >= probe.tray_base + 2
-                && [Signal::OpenGeneral, Signal::OpenTranslation, Signal::OpenAbout]
-                    .iter()
-                    .all(|signal| tray_asked(*signal) >= 1)
+                && [Signal::OpenGeneral, Signal::OpenAbout].iter().all(|signal| tray_asked(*signal) >= 1)
                 || waited >= 5.0) =>
         {
             // Open brings the main window; settings, translation and version bring it on their page; the
@@ -1801,15 +1796,10 @@ pub fn step(app: &mut OverlayApp, ctx: &egui::Context, now: f64) {
             probe.check("menue_oeffnet_hauptfenster", tray_asked(Signal::Overview) == probe.tray_base + 2);
             probe.check(
                 "menue_oeffnet_seiten",
-                [Signal::OpenGeneral, Signal::OpenTranslation, Signal::OpenAbout]
-                    .iter()
-                    .all(|signal| tray_asked(*signal) == 1),
+                [Signal::OpenGeneral, Signal::OpenAbout].iter().all(|signal| tray_asked(*signal) == 1),
             );
             probe.value("adressen", format!("{:?}", app.opened));
-            probe.check(
-                "menue_oeffnet_chat_und_spenden",
-                app.opened == ["https://xharig.com/discord", "https://ko-fi.com/xharig"],
-            );
+            probe.check("menue_oeffnet_chat", app.opened == [versekit_core::hobosec::DISCORD]);
             // A message of the system.
             app.notices.push(("VerseKit: Raffinerie".into(), "Raffinerie fertig: Gold".into()));
             next(&mut probe);

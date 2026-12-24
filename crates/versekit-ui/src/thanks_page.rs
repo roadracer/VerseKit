@@ -82,6 +82,7 @@ pub struct ThanksState {
     licences: HashSet<&'static str>,
     version: String,
     open_url: fn(&str) -> bool,
+    pub(crate) local_only: bool,
     answer: Option<String>,
 }
 
@@ -93,6 +94,7 @@ impl ThanksState {
             licences: HashSet::new(),
             version: version.to_string(),
             open_url: browser::open_in_browser,
+            local_only: false,
             answer: None,
         }
     }
@@ -182,7 +184,11 @@ fn credit_entry(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState, credit: &
         });
         small(ui, &plain(&t(credit.text)), color(scheme.sub));
         ui.add_space(4.0);
-        link(ui, scheme, state, credit.url, credit.url);
+        if state.local_only {
+            small(ui, credit.url, color(scheme.sub));
+        } else {
+            link(ui, scheme, state, credit.url, credit.url);
+        }
         if let Some(text) = credit.licence_text {
             ui.add_space(4.0);
             licence_fold(ui, scheme, state, credit.name, text);
@@ -258,7 +264,7 @@ fn person_entry(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState, person: &
 /// The page.
 pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState) {
     small(ui, &t("s_dkv_lead"), color(scheme.sub));
-    if state.tab == Tab::People {
+    if !state.local_only && state.tab == Tab::People {
         group(ui, scheme, &t("s_dk_leute"), &t("s_dkv_leute_h"), |ui| {
             small(ui, &t("s_dk_aufklappen"), color(scheme.sub));
             ui.add_space(GAP);
@@ -281,20 +287,27 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState) {
                     .fit_to_exact_size(egui::vec2(64.0, 64.0)),
             );
             row.vertical(|col| {
-                // The name opens the profile on the RSI website.
-                let name = col
-                    .add(egui::Link::new(RichText::new("Xharig").strong().color(color(scheme.accent))))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(RSI_PROFILE);
-                name.widget_info(|| WidgetInfo::labeled(Role::Link, true, "Xharig"));
-                if name.clicked() {
-                    state.follow(RSI_PROFILE);
+                if state.local_only {
+                    col.strong("Xharig");
+                    small(col, &format!("{} {} · GPL-3.0-only", t("hf_titel"), state.version), color(scheme.sub));
+                    let repository = versekit_core::hobosec::REPOSITORY;
+                    link(col, scheme, state, "GitHub", repository);
+                } else {
+                    // The name opens the profile on the RSI website.
+                    let name = col
+                        .add(egui::Link::new(RichText::new("Xharig").strong().color(color(scheme.accent))))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(RSI_PROFILE);
+                    name.widget_info(|| WidgetInfo::labeled(Role::Link, true, "Xharig"));
+                    if name.clicked() {
+                        state.follow(RSI_PROFILE);
+                    }
+                    small(col, &format!("{} {} · GPL-3.0-only", t("hf_titel"), state.version), color(scheme.sub));
+                    let (site, site_url) = SITE;
+                    link(col, scheme, state, site, site_url);
+                    let (source, source_url) = SOURCE;
+                    link(col, scheme, state, source, source_url);
                 }
-                small(col, &format!("{} {} · GPL-3.0-only", t("hf_titel"), state.version), color(scheme.sub));
-                let (site, site_url) = SITE;
-                link(col, scheme, state, site, site_url);
-                let (source, source_url) = SOURCE;
-                link(col, scheme, state, source, source_url);
             });
         });
         ui.add_space(4.0);
@@ -305,9 +318,11 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ThanksState) {
         entries(ui, scheme, &BUNDLED, |ui, entry| credit_entry(ui, scheme, state, entry));
     });
 
-    group(ui, scheme, &t("s_dk_extern"), &t("s_dkv_extern_h"), |ui| {
-        entries(ui, scheme, &FETCHED, |ui, entry| credit_entry(ui, scheme, state, entry));
-    });
+    if !state.local_only {
+        group(ui, scheme, &t("s_dk_extern"), &t("s_dkv_extern_h"), |ui| {
+            entries(ui, scheme, &FETCHED, |ui, entry| credit_entry(ui, scheme, state, entry));
+        });
+    }
 
     // The marks and the notice of the fan kit, in a card under the head of the notice.
     ui.add_space(GAP);

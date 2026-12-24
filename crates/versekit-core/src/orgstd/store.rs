@@ -136,6 +136,7 @@ pub fn folder(host: &Host) -> String {
 pub struct Store {
     file: Option<String>,
     memory: Mutex<Vec<Connection>>,
+    hobosec_only: bool,
 }
 
 fn failed(_: impl std::fmt::Display) -> OrgError {
@@ -145,14 +146,19 @@ fn failed(_: impl std::fmt::Display) -> OrgError {
 impl Store {
     /// In memory only, starting with `connections`.
     pub fn memory(connections: Vec<Connection>) -> Store {
-        Store { file: None, memory: Mutex::new(connections) }
+        Store { file: None, memory: Mutex::new(connections), hobosec_only: false }
     }
 
     /// In the file of `folder`.
     pub fn in_folder(folder: &str) -> Store {
         let name = if cfg!(windows) { SEALED_FILE } else { PLAIN_FILE };
         let file = std::path::Path::new(folder).join(name).to_string_lossy().into_owned();
-        Store { file: Some(file), memory: Mutex::new(Vec::new()) }
+        Store { file: Some(file), memory: Mutex::new(Vec::new()), hobosec_only: false }
+    }
+
+    /// Only the HoboSec profile is visible to the client. Existing entries for other organizations stay on disk.
+    pub fn hobosec(folder: &str) -> Store {
+        Store { hobosec_only: true, ..Store::in_folder(folder) }
     }
 
     /// In the own folder of this machine.
@@ -170,6 +176,14 @@ impl Store {
         let Some(file) = &self.file else {
             return Ok(self.memory.lock().map_err(failed)?.clone());
         };
+        Ok(Self::read(file)?
+            .iter()
+            .filter_map(Connection::from_json)
+            .filter(|connection| !self.hobosec_only || connection.id() == crate::hobosec::ORG)
+            .collect())
+    }
+
+    fn read(file: &str) -> Result<Vec<Value>, OrgError> {
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -181,13 +195,7 @@ impl Store {
         if root.get("format").and_then(Value::as_u64) != Some(1) {
             return Err(OrgError::new(E_STORE));
         }
-        Ok(root
-            .get("verbindungen")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Connection::from_json)
-            .collect())
+        Ok(root.get("verbindungen").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 
     /// Stores `connections` in place of the ones before; none left removes the file.
@@ -196,14 +204,25 @@ impl Store {
             *self.memory.lock().map_err(failed)? = connections.to_vec();
             return Ok(());
         };
-        if connections.is_empty() {
+        let mut list: Vec<Value> = connections
+            .iter()
+            .filter(|connection| !self.hobosec_only || connection.id() == crate::hobosec::ORG)
+            .map(Connection::to_json)
+            .collect();
+        if self.hobosec_only {
+            list.extend(Self::read(file)?.into_iter().filter(|entry| {
+                entry.get("entdeckung").and_then(|discovery| discovery.get("adresse")).and_then(Value::as_str)
+                    != Some(crate::hobosec::ORG)
+                    || Connection::from_json(entry).is_none()
+            }));
+        }
+        if list.is_empty() {
             if std::path::Path::new(file).exists() {
                 writeguard::check("remove", file).map_err(failed)?;
                 std::fs::remove_file(file).map_err(failed)?;
             }
             return Ok(());
         }
-        let list: Vec<Value> = connections.iter().map(Connection::to_json).collect();
         let bytes = json!({ "format": 1, "verbindungen": list }).to_string().into_bytes();
         #[cfg(windows)]
         let bytes = crate::basetool::secrets::dpapi::protect(&bytes).map_err(failed)?;
@@ -301,5 +320,20 @@ mod tests {
         assert!(!shown.contains("geheim"), "{shown}");
         store.save(&[]).unwrap();
         assert!(!std::path::Path::new(store.file().unwrap()).exists());
+    }
+
+    #[test]
+    fn hobo_profile_keeps_earlier_organization_entries_on_disk() {
+        let dir = crate::testdir::Dir::new("orga-hobosec");
+        let folder = dir.path().to_string_lossy();
+        let regular = Store::in_folder(&folder);
+        let hobo = Store::hobosec(&folder);
+        let allowed = sample(crate::hobosec::ORG);
+        let prior = sample("https://orga.example.org");
+        regular.save(&[prior.clone(), allowed.clone()]).unwrap();
+        assert_eq!(hobo.load(), Ok(vec![allowed]));
+        hobo.save(&[]).unwrap();
+        assert_eq!(regular.load(), Ok(vec![prior]));
+        assert_eq!(hobo.load(), Ok(vec![]));
     }
 }

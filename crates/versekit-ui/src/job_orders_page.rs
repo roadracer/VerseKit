@@ -222,7 +222,7 @@ fn order_part(ui: &mut Ui, scheme: &Scheme, order: &JobOrder) {
     if !order.link.is_empty() {
         let word = t("s_au_oeffnen");
         if ui.add(widgets::Button::new(&word, ButtonKind::Normal, scheme)).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(&order.link));
+            crate::links::open_browser(ui.ctx(), &order.link);
         }
     }
 }

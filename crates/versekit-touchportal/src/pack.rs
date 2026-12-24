@@ -188,7 +188,11 @@ fn own_entry(action: Action) -> Value {
         "lines": {"action": lines(&english, &german)},
     });
     if action == Action::Page {
-        let choices: Vec<String> = versekit_core::streamdeck::PAGES.iter().map(|p| vk::page_choice(p)).collect();
+        let choices: Vec<String> = versekit_core::streamdeck::PAGES
+            .iter()
+            .filter(|p| !versekit_core::hobosec::retired_page(p))
+            .map(|p| vk::page_choice(p))
+            .collect();
         let field = format!("{{${}$}}", vk::page_data_id());
         entry["lines"] = json!({"action": lines(&format!("{english} {field}"), &format!("{german} {field}"))});
         entry["data"] =
@@ -255,7 +259,7 @@ pub fn icon() -> std::io::Result<Vec<u8>> {
 /// A symbol that cannot be drawn, or the writing of the archive.
 pub fn icon_pack() -> std::io::Result<Vec<u8>> {
     let mut zip = versekit_core::zip::Builder::new((2026, 1, 1, 0, 0, 0));
-    let info = "name=VerseKit\nauthor=Xharig\nlink=https://versekit.xharig.com\nbgcolor=#10141c\n";
+    let info = format!("name=VerseKit\nauthor=Xharig\nlink={}\nbgcolor=#10141c\n", versekit_core::hobosec::REPOSITORY);
     zip.add("info.txt", info.as_bytes()).map_err(|e| std::io::Error::other(e.0))?;
     for action in actions::all() {
         let picture = action_picture(&action.id)?;

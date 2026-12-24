@@ -80,6 +80,9 @@ impl Origin {
     /// Whether `url` may be used for this org: `https` on the same host or below it, or on the own computer the
     /// same host with the same scheme.
     pub fn allows(&self, url: &str) -> bool {
+        if self.url() == crate::hobosec::ORG {
+            return crate::hobosec::org_url(url);
+        }
         if url.chars().any(|c| (c as u32) < 33 || c as u32 == 127 || c == '\\') {
             return false;
         }

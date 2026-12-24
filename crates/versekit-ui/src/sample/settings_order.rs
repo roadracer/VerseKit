@@ -300,6 +300,39 @@ fn shows(texts: &[(String, Pos2)], text: &str) -> bool {
     texts.iter().any(|(shown, _)| shown == text)
 }
 
+#[test]
+fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
+    use versekit_core::hobosec;
+    use versekit_core::language::{Choice, set_thread_language};
+    use versekit_core::paths::Paths;
+
+    let data = versekit_core::testdir::Dir::new("settings-hobosec");
+    let paths = Paths::new(super::real_data::host_apart(data.path()));
+    paths.set_setting(versekit_core::usage::SETTING, versekit_core::jsonio::Value::Bool(true));
+    for choice in [Choice::De, Choice::En, Choice::Ru] {
+        set_thread_language(choice);
+        let mut page = super::SamplePage::hobosec_window(Some(paths.working_copy()));
+        for key in ["k_basetool_verbindung", "s_dienste", "hf_handlesuche", "hf_uebersetzung", "hf_diagnose"] {
+            assert!(page.page_hidden(key), "{key} is still available");
+        }
+        for key in ["uebersetzung", "dienste", "bedarf"] {
+            assert!(!page.tile_available(key), "{key} is still available");
+        }
+        page.go_to("hf_verbindungen");
+        let mut bench = Bench::new(page);
+        let connection = bench.settle();
+        assert!(shows(&connection, hobosec::NAME) && shows(&connection, hobosec::ORG), "{connection:?}");
+        for key in ["k_basetool_verbindung", "s_os_adresse", "s_uex_token", "hf_kofi", "s_scmdb"] {
+            assert!(!shows(&connection, &t(key)), "{key} still visible");
+        }
+        bench.page.go_to("hf_allgemein");
+        let general = bench.settle();
+        for key in ["s_nutzung", "s_scmdb", "s_stern", "s_uex_token"] {
+            assert!(!shows(&general, &t(key)), "{key} still visible");
+        }
+    }
+}
+
 /// The new pages draw the rows they list, on real data: the sounds with a button each, the values of the game with
 /// the switch of the telemetry, the shortcuts with the seconds of the picture.
 #[test]

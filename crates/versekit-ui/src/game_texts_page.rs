@@ -140,6 +140,7 @@ pub const TOOL_TEXTS: [&str; 14] = [
 
 /// The state of both pages and the background.
 pub struct GameTextsState {
+    local_only: bool,
     /// The tab the page „Spiel“ shows (the window keeps it in a setting).
     pub tab: Tab,
     paths: Option<Arc<Paths>>,
@@ -206,6 +207,7 @@ impl Default for GameTextsState {
     fn default() -> Self {
         GameTextsState {
             tab: Tab::Texts,
+            local_only: false,
             paths: None,
             archive: Arc::new(game_texts::NoArchive),
             net: net(),
@@ -244,6 +246,11 @@ pub enum Jump {
 }
 
 impl GameTextsState {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
+    }
+
     /// On the data and game folder of the window.
     pub fn with_paths(paths: &Paths) -> Self {
         GameTextsState {
@@ -843,53 +850,70 @@ pub fn show_game(ui: &mut Ui, scheme: &Scheme, state: &mut GameTextsState) -> Op
     let mut jump = None;
     hint(ui, scheme, &t("s_sp_lead"));
     ui.add_space(8.0);
-    let status = state.status(now);
+    if !state.local_only {
+        let status = state.status(now);
 
-    // The state of the notes in the game stands in the card of the source, under its title.
-    widgets::card(ui, scheme, |ui| {
-        crate::settings::setting_group(ui, scheme, &t("s_sp_quelle"));
-        if let Some(status) = &status {
-            if !paths.setting_bool(game_texts::SETTING_ON, true) {
-                if status.applied {
+        // The state of the notes in the game stands in the card of the source, under its title.
+        widgets::card(ui, scheme, |ui| {
+            crate::settings::setting_group(ui, scheme, &t("s_sp_quelle"));
+            if let Some(status) = &status {
+                if !paths.setting_bool(game_texts::SETTING_ON, true) {
+                    if status.applied {
+                        widgets::status_box(
+                            ui,
+                            scheme,
+                            scheme.sub,
+                            "circle-dashed",
+                            &t("s_sp_aus_rest"),
+                            &t("s_sp_aus_rest_h"),
+                        );
+                    } else {
+                        widgets::status_box(ui, scheme, scheme.sub, "circle-dashed", &t("s_sp_aus_hinweis"), "");
+                    }
+                } else if status.applied {
+                    let mut extra = Vec::new();
+                    if let Some(source) = &status.source {
+                        extra.push(tf("s_sp_quelle_ist", &[("0", Arg::from(translation::display_name(source)))]));
+                        let stand =
+                            translation::status_text(&paths, source, None, language::current(), &translation::today());
+                        if !stand.is_empty() {
+                            extra.push(stand);
+                        }
+                    }
+                    widgets::status_box(
+                        ui,
+                        scheme,
+                        scheme.accent,
+                        "circle-check",
+                        &t("s_sp_steht"),
+                        &extra.join(" · "),
+                    );
+                } else {
                     widgets::status_box(
                         ui,
                         scheme,
                         scheme.sub,
                         "circle-dashed",
-                        &t("s_sp_aus_rest"),
-                        &t("s_sp_aus_rest_h"),
+                        &t("s_sp_nichts"),
+                        &t("s_sp_nichts_h"),
                     );
-                } else {
-                    widgets::status_box(ui, scheme, scheme.sub, "circle-dashed", &t("s_sp_aus_hinweis"), "");
                 }
-            } else if status.applied {
-                let mut extra = Vec::new();
-                if let Some(source) = &status.source {
-                    extra.push(tf("s_sp_quelle_ist", &[("0", Arg::from(translation::display_name(source)))]));
-                    let stand =
-                        translation::status_text(&paths, source, None, language::current(), &translation::today());
-                    if !stand.is_empty() {
-                        extra.push(stand);
-                    }
+                ui.add_space(6.0);
+                if paths.setting_bool(game_texts::SETTING_ON, true) {
+                    added_names_report(ui, scheme, &status.added_names);
                 }
-                widgets::status_box(ui, scheme, scheme.accent, "circle-check", &t("s_sp_steht"), &extra.join(" · "));
-            } else {
-                widgets::status_box(ui, scheme, scheme.sub, "circle-dashed", &t("s_sp_nichts"), &t("s_sp_nichts_h"));
             }
-            ui.add_space(6.0);
-            if paths.setting_bool(game_texts::SETTING_ON, true) {
-                added_names_report(ui, scheme, &status.added_names);
+            let chosen = paths
+                .setting(game_ini_source())
+                .map_or_else(|| t("s_uv_keine_quelle"), |s| translation::display_name(&s));
+            hint(ui, scheme, &tf("s_sp_quelle_jetzt", &[("0", Arg::from(chosen))]));
+            ui.add_space(4.0);
+            if ui.add(widgets::Button::new(&t("s_sp_zur_uebersetzung"), ButtonKind::Normal, scheme)).clicked() {
+                jump = Some(Jump::Translation);
             }
-        }
-        let chosen =
-            paths.setting(game_ini_source()).map_or_else(|| t("s_uv_keine_quelle"), |s| translation::display_name(&s));
-        hint(ui, scheme, &tf("s_sp_quelle_jetzt", &[("0", Arg::from(chosen))]));
-        ui.add_space(4.0);
-        if ui.add(widgets::Button::new(&t("s_sp_zur_uebersetzung"), ButtonKind::Normal, scheme)).clicked() {
-            jump = Some(Jump::Translation);
-        }
-    });
-    ui.add_space(GAP);
+        });
+        ui.add_space(GAP);
+    }
 
     widgets::card(ui, scheme, |ui| {
         crate::settings::setting_group(ui, scheme, &t("s_sp_schalter"));

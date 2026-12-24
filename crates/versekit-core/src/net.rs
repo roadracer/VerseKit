@@ -18,10 +18,8 @@
 //! Fetching from the net behind one door, so that tests can put a stand-in
 //! there and never touch the net.
 //!
-//! [`Web`] is the real one: HTTPS with the system's certificates, a time
-//! limit and a size limit; with `VERSEKIT_NO_NET` set it fetches nothing.
+//! The HoboSec client has no general-purpose web transport. Organization requests use the org client.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::envvars::ENV_NO_NET;
@@ -36,19 +34,23 @@ pub fn tls_provider() -> rustls::crypto::CryptoProvider {
 
 /// What the servers see of the program: `VerseKit/<version> (+<homepage>)`, the version of this build.
 /// The same text as [`crate::basetool::config::user_agent`] gives for it.
-pub const USER_AGENT: &str = concat!("VerseKit/", env!("VERSEKIT_VERSION"), " (+https://versekit.xharig.com)");
+pub const USER_AGENT: &str =
+    concat!("VerseKit/", env!("VERSEKIT_VERSION"), " (+https://github.com/roadracer/VerseKit)");
 
 /// Header lines of an answer, names in lower case.
 pub type Headers = Vec<(String, String)>;
 
 /// The longest pause a server's limit is believed (seconds).
+#[cfg(test)]
 const LIMIT_WAIT_MAX: u64 = 3600;
 /// The pause when a server says its limit is used up but not for how long (seconds).
+#[cfg(test)]
 const LIMIT_WAIT_DEFAULT: u64 = 900;
 
 /// How long to leave a server alone after `status` and `headers`, or `None` when the answer is no limit.
 /// 429, or 403 with `Retry-After` or `X-RateLimit-Remaining: 0`; the pause is `Retry-After`, else the time to
 /// `X-RateLimit-Reset` (Unix seconds, `now` is the same), else [`LIMIT_WAIT_DEFAULT`]; never more than an hour.
+#[cfg(test)]
 fn rate_limit_wait(status: u16, headers: &Headers, now: u64) -> Option<u64> {
     let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.trim());
     let retry = header("retry-after").and_then(|v| v.parse::<u64>().ok());
@@ -139,173 +141,27 @@ pub fn offline_in(host: &crate::paths::Host) -> bool {
     host.var(ENV_NO_NET).is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// The real net.
+/// Disabled general-purpose web transport. The organization client has its own restricted transport.
 #[derive(Clone, Debug)]
-pub struct Web {
-    pub user_agent: String,
-    pub timeout: Duration,
-    /// The largest body read.
-    pub limit: u64,
-}
+pub struct Web;
 
 impl Web {
-    pub fn new(user_agent: &str, timeout: Duration, limit: u64) -> Self {
-        Self { user_agent: user_agent.to_string(), timeout, limit }
+    pub fn new(_user_agent: &str, _timeout: Duration, _limit: u64) -> Self {
+        Self
     }
-
-    fn agent(&self) -> ureq::Agent {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(Arc::new(tls_provider()))
-            .build();
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            // Every address is https; a redirect must not lead to plain http.
-            .https_only(true)
-            .timeout_global(Some(self.timeout))
-            .user_agent(&self.user_agent)
-            .tls_config(tls)
-            .build()
-            .new_agent()
-    }
-}
-
-/// How much of a download is read and written at a time.
-const DOWNLOAD_BLOCK: usize = 256 * 1024;
-
-fn status_error(status: u16) -> FetchError {
-    match status {
-        403 => FetchError::Refused,
-        404 => FetchError::Missing,
-        status => FetchError::Failed(format!("HTTP {status}")),
-    }
-}
-
-/// The error of an answer that is no success: a used-up limit with its pause, else by the status.
-fn failure(answer: &ureq::http::Response<ureq::Body>) -> FetchError {
-    let headers: Headers = answer
-        .headers()
-        .iter()
-        .map(|(name, value)| (name.as_str().to_lowercase(), value.to_str().unwrap_or("").to_string()))
-        .collect();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let status = answer.status().as_u16();
-    rate_limit_wait(status, &headers, now).map_or_else(|| status_error(status), FetchError::RateLimited)
 }
 
 impl Net for Web {
-    fn get(&self, url: &str) -> Result<Vec<u8>, FetchError> {
-        if offline() {
-            return Err(FetchError::Offline);
-        }
-        let mut answer = self.agent().get(url).call().map_err(|e| FetchError::Failed(e.to_string()))?;
-        match answer.status().as_u16() {
-            200 => answer
-                .body_mut()
-                .with_config()
-                .limit(self.limit)
-                .read_to_vec()
-                .map_err(|e| FetchError::Failed(e.to_string())),
-            _ => Err(failure(&answer)),
-        }
+    fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Offline)
     }
 
-    fn post(&self, url: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>, FetchError> {
-        if offline() {
-            return Err(FetchError::Offline);
-        }
-        let mut answer = self
-            .agent()
-            .post(url)
-            .content_type(content_type)
-            .header("Accept", "application/json")
-            .send(body)
-            .map_err(|e| FetchError::Failed(e.to_string()))?;
-        match answer.status().as_u16() {
-            200 => answer
-                .body_mut()
-                .with_config()
-                .limit(self.limit)
-                .read_to_vec()
-                .map_err(|e| FetchError::Failed(e.to_string())),
-            status => Err(status_error(status)),
-        }
+    fn head(&self, _url: &str) -> Result<Headers, FetchError> {
+        Err(FetchError::Offline)
     }
 
-    fn get_if_changed(&self, url: &str, etag: Option<&str>) -> Result<Fresh, FetchError> {
-        if offline() {
-            return Err(FetchError::Offline);
-        }
-        let mut request = self.agent().get(url);
-        if let Some(etag) = etag.filter(|tag| !tag.is_empty()) {
-            request = request.header("If-None-Match", etag);
-        }
-        let mut answer = request.call().map_err(|e| FetchError::Failed(e.to_string()))?;
-        match answer.status().as_u16() {
-            304 => Ok(Fresh::Unchanged),
-            200 => {
-                let tag = answer.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-                let body = answer
-                    .body_mut()
-                    .with_config()
-                    .limit(self.limit)
-                    .read_to_vec()
-                    .map_err(|e| FetchError::Failed(e.to_string()))?;
-                Ok(Fresh::Body(body, tag))
-            }
-            _ => Err(failure(&answer)),
-        }
-    }
-
-    fn download(
-        &self,
-        url: &str,
-        out: &mut dyn std::io::Write,
-        progress: &mut dyn FnMut(u64, Option<u64>),
-    ) -> Result<u64, FetchError> {
-        use std::io::Read;
-        if offline() {
-            return Err(FetchError::Offline);
-        }
-        let mut answer = self.agent().get(url).call().map_err(|e| FetchError::Failed(e.to_string()))?;
-        let status = answer.status().as_u16();
-        if status != 200 {
-            return Err(status_error(status));
-        }
-        let total = answer
-            .headers()
-            .get("content-length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok());
-        let mut reader = answer.body_mut().with_config().limit(self.limit).reader();
-        let mut block = vec![0u8; DOWNLOAD_BLOCK];
-        let mut written = 0u64;
-        loop {
-            let count = reader.read(&mut block).map_err(|e| FetchError::Failed(e.to_string()))?;
-            if count == 0 {
-                break;
-            }
-            out.write_all(&block[..count]).map_err(|e| FetchError::Failed(e.to_string()))?;
-            written += count as u64;
-            progress(written, total);
-        }
-        Ok(written)
-    }
-
-    fn head(&self, url: &str) -> Result<Headers, FetchError> {
-        if offline() {
-            return Err(FetchError::Offline);
-        }
-        let answer = self.agent().head(url).call().map_err(|e| FetchError::Failed(e.to_string()))?;
-        match answer.status().as_u16() {
-            200 => Ok(answer
-                .headers()
-                .iter()
-                .map(|(name, value)| (name.as_str().to_lowercase(), value.to_str().unwrap_or("").to_string()))
-                .collect()),
-            status => Err(status_error(status)),
-        }
+    fn post(&self, _url: &str, _content_type: &str, _body: &[u8]) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Offline)
     }
 }
 

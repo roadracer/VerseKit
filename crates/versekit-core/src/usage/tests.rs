@@ -498,7 +498,7 @@ fn serve(mut stream: TcpStream, lists: &Lists, forced: Option<u16>, log: &Mutex<
 
 /// The real transport with the house switch "no network": only the own computer is reachable.
 fn transport() -> HttpTransport {
-    HttpTransport::new("", &Host::new(Flavor::native(), &[("VERSEKIT_NO_NET", "1")], "/")).unwrap()
+    HttpTransport::loopback_fixture(&Host::new(Flavor::native(), &[("VERSEKIT_NO_NET", "1")], "/")).unwrap()
 }
 
 fn post(transport: &HttpTransport, url: &str, body: &str) -> u16 {

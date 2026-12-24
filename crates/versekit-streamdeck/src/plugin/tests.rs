@@ -1883,7 +1883,14 @@ fn the_property_inspector_gets_pages_actions_and_texts_in_the_language_of_verse_
     let payload = &events(&out, "sendToPropertyInspector")[0]["payload"];
     assert_eq!(payload["sprache"], "de");
     assert_eq!(payload["verbunden"], true);
-    assert_eq!(payload["seiten"].as_array().expect("pages").len(), streamdeck::PAGES.len());
+    let pages: Vec<_> =
+        payload["seiten"].as_array().expect("pages").iter().map(|p| p["id"].as_str().unwrap()).collect();
+    let allowed: Vec<_> =
+        streamdeck::PAGES.iter().copied().filter(|page| !versekit_core::hobosec::retired_page(page)).collect();
+    assert_eq!(pages, allowed);
+    for retired in ["hf_handlesuche", "hf_staffellager", "hf_bank", "hf_verkauf", "hf_uebersetzung"] {
+        assert!(!pages.contains(&retired));
+    }
     // The eight of the bindings and every other action of the game.
     let offered = payload["aktionen"].as_array().expect("actions");
     assert!(offered.len() >= 193, "{}", offered.len());

@@ -29,6 +29,13 @@ use versekit_core::paths::name_key;
 use versekit_core::stock_data::norm_material;
 use versekit_core::streamer;
 
+/// Queues a browser action only for a destination supported by this client.
+pub(crate) fn open_browser(ctx: &Context, url: &str) {
+    if versekit_core::hobosec::browser_url(url) {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
 /// What a name stands for, and by that the page it leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

@@ -66,7 +66,7 @@ pub const ORIGTEXT_FILE: &str = asop::ORIGTEXT_FILE;
 pub const ADDED: &str = asop::ADDED;
 /// The version box of the main menu.
 pub const MENU_KEY: &str = "Frontend_PU_Version";
-pub const WEBSITE: &str = "https://versekit.xharig.com";
+pub const WEBSITE: &str = crate::hobosec::REPOSITORY;
 pub const MENU_MARK: &str = "\\nVerseKit";
 /// The mark of the menu line as older versions wrote it; it is taken out like the own one.
 pub const OLD_MENU_MARK: &str = "\\nVerse-Kit";

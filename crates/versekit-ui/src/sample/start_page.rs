@@ -81,6 +81,12 @@ impl SamplePage {
     /// Whether a tile of 4.12 is there now (`overview.available`): the refinery
     /// only where the terminal can be read, the unit demand only while its page is.
     pub(super) fn tile_available(&self, tile: &str) -> bool {
+        if self.hobosec
+            && (matches!(tile, "dienste" | "uebersetzung")
+                || overview::tile_target(tile).and_then(overview::page_key).is_some_and(super::retired_page))
+        {
+            return false;
+        }
         match tile {
             "raffinerie" => cfg!(windows),
             "bedarf" => !self.page_hidden("hf_bedarf"),

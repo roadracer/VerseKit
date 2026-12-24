@@ -21,11 +21,10 @@
 
 use std::sync::mpsc::Sender;
 
-use versekit_core::logsource::LogSource;
 use versekit_core::paths::Paths;
 use versekit_core::refinery_scan::Reason;
 use versekit_core::stock_scan::{self, GameRead};
-use versekit_core::stock_scan_book::{self, Outcome, Reading, Run, Target, UnitStock};
+use versekit_core::stock_scan_book::{self, Outcome, Reading, Run, Target};
 use versekit_core::writeguard;
 
 /// A hotkey of the stock scan and the scan it started.
@@ -118,12 +117,7 @@ pub fn scan(paths: &Paths, target: Target, pointer: Option<(i32, i32)>, now: i64
         Ok(reading) => reading,
         Err(missed) => return *missed,
     };
-    let link = (target == Target::Unit && reading != Reading::Nothing).then(|| {
-        let account = LogSource::new(paths, LogSource::sources_of(paths)).own_account(None);
-        stock_scan_book::org::OrgLink::system(paths, account, versekit_core::edition::VERSION)
-    });
-    let unit: Option<&dyn UnitStock> = link.as_ref().and_then(Option::as_ref).map(|l| l as &dyn UnitStock);
-    stock_scan_book::run(&Run { paths, target, place: Some(place), place_since, unit, now }, reading)
+    stock_scan_book::run(&Run { paths, target, place: Some(place), place_since, unit: None, now }, reading)
 }
 
 /// One scan in a thread of its own, under the lock of the writes of the overlay. `pointer` is where the mouse stood

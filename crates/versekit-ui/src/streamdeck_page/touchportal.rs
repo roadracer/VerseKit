@@ -163,6 +163,9 @@ pub fn show_touch_portal_page(ui: &mut Ui, scheme: &Scheme, state: &mut StreamDe
                 row.add(egui::Label::new(status.as_str()).wrap());
             });
         }
+        2 if windows && !there && state.local_only => {
+            settings::setting_row(ui, scheme, &t("tp_s_fehlt"), "", false, |_| {});
+        }
         2 if windows && !there => {
             settings::setting_row(ui, scheme, &t("tp_s_fehlt"), &t("tp_s_fehlt_h"), false, |row| {
                 let word = t("tp_s_webseite");

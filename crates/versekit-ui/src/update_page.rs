@@ -712,7 +712,7 @@ impl UpdateUi {
                 widgets::card_title(ui, scheme, &t("hf_update"));
                 small(ui, &t("s_ub_fork_manual"), color(scheme.sub));
                 if widgets::external_link(ui, scheme, &t("s_ub_fork_releases")).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    crate::links::open_browser(ui.ctx(), url);
                 }
                 ui.add_space(GAP);
                 about_actions(ui, scheme, &mut out, false);

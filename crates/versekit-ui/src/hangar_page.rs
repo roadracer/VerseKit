@@ -150,6 +150,7 @@ impl Tab {
 
 /// What the hangar page and its settings hold.
 pub struct HangarState {
+    local_only: bool,
     receiver: Option<Receiver>,
     file: Option<String>,
     held: Held,
@@ -267,6 +268,7 @@ impl Default for HangarState {
             _ => hangar::empty(),
         };
         HangarState {
+            local_only: false,
             receiver: None,
             file: None,
             held: Held::detached(data),
@@ -332,6 +334,14 @@ fn modified(file: &str) -> Option<SystemTime> {
 pub const PAIRING_SETTINGS: [&str; 3] = ["s_hgl_an", "s_hgl_code", "s_hgl_erneuern"];
 
 impl HangarState {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        if local_only && self.way == Way::Browser {
+            self.way = Way::File;
+        }
+        self
+    }
+
     /// Unfolds the pairing settings: the way from the menu filter to a setting that lies in
     /// the fold "Kopplung verwalten".
     pub fn point_to_pairing(&mut self) {
@@ -655,6 +665,10 @@ impl HangarState {
 
     /// Asks for the slots of the ships, quietly: the cards show them once the store has them.
     fn ask_slots(&self, why: Trigger) {
+        if self.local_only {
+            return;
+        }
+
         if let Some(paths) = &self.paths {
             self.sync.request(paths, why);
         }
@@ -1516,9 +1530,11 @@ fn browser_part(ui: &mut Ui, scheme: &Scheme, state: &mut HangarState) {
 /// The way through a file: the Hangar Extension, the path, the file dialog and a file dropped onto the window.
 fn file_part(ui: &mut Ui, scheme: &Scheme, state: &mut HangarState) {
     ui.label(RichText::new(t("s_hgl_datei_titel")).strong());
-    small(ui, &t("s_hgl_datei_text"), scheme.sub);
-    small(ui, &t("s_hgl_extension_holen"), scheme.sub);
-    extension_buttons(ui, scheme);
+    if !state.local_only {
+        small(ui, &t("s_hgl_datei_text"), scheme.sub);
+        small(ui, &t("s_hgl_extension_holen"), scheme.sub);
+        extension_buttons(ui, scheme);
+    }
     small(ui, &t("s_hgl_import_json"), scheme.gold);
     // With the hangar shared over the Basetool, its ships win over a file.
     if state.basetool_ships_on() {
@@ -1624,24 +1640,30 @@ fn named_switch(ui: &mut Ui, scheme: &Scheme, name: &str, on: &mut bool) -> bool
 }
 
 /// The three ways as cards of one size, side by side or, too narrow, one below the other; a click opens the way.
-fn way_cards(ui: &mut Ui, scheme: &Scheme, way: &mut Way) {
+fn way_cards(ui: &mut Ui, scheme: &Scheme, way: &mut Way, local_only: bool) {
     /// The least width of a card beside the others.
     const LEAST_CARD: f32 = 170.0;
     const PAD: f32 = 12.0;
     const ICON: f32 = 22.0;
     let width = ui.available_width();
-    let beside = width >= 3.0 * LEAST_CARD + 2.0 * GAP;
-    let card_width = if beside { ((width - 2.0 * GAP) / 3.0).floor() } else { width };
+    let columns = if local_only { 2.0 } else { 3.0 };
+    let gaps = (columns - 1.0) * GAP;
+    let beside = width >= columns * LEAST_CARD + gaps;
+    let card_width = if beside { ((width - gaps) / columns).floor() } else { width };
     let body = egui::TextStyle::Body.resolve(ui.style()).size;
     let small_font = egui::TextStyle::Small.resolve(ui.style());
-    let texts = Way::ALL.map(|choice| {
-        let (icon, title, line) = choice.card();
-        let (title, line) = (t(title), t(line));
-        let inner = card_width - 2.0 * PAD;
-        let head = ui.painter().layout(title.clone(), crate::fonts::bold(body), color(scheme.fg), inner);
-        let sub = ui.painter().layout(line.clone(), small_font.clone(), color(scheme.sub), inner);
-        (choice, icon, title, line, head, sub)
-    });
+    let texts: Vec<_> = Way::ALL
+        .into_iter()
+        .filter(|choice| !local_only || *choice != Way::Browser)
+        .map(|choice| {
+            let (icon, title, line) = choice.card();
+            let (title, line) = (t(title), t(line));
+            let inner = card_width - 2.0 * PAD;
+            let head = ui.painter().layout(title.clone(), crate::fonts::bold(body), color(scheme.fg), inner);
+            let sub = ui.painter().layout(line.clone(), small_font.clone(), color(scheme.sub), inner);
+            (choice, icon, title, line, head, sub)
+        })
+        .collect();
     let height = texts
         .iter()
         .map(|(.., head, sub)| 2.0 * PAD + ICON + 6.0 + head.size().y + 4.0 + sub.size().y)
@@ -2365,12 +2387,12 @@ pub fn show_page_with(ui: &mut Ui, scheme: &Scheme, state: &mut HangarState, sou
         .auto_shrink([false, false]);
     widgets::scroll_area(ui, scheme, area, |ui| {
         ui.set_max_width(ui.available_width() - crate::layout::SAFETY);
-        if state.tab == Tab::Fleet {
+        if state.tab == Tab::Fleet && !state.local_only {
             let entries = hangar::ships(&state.held.data);
             crate::fleet_analysis_view::show(ui, scheme, &mut state.fleet, &entries, &state.erkul);
             return;
         }
-        way_cards(ui, scheme, &mut state.way);
+        way_cards(ui, scheme, &mut state.way, state.local_only);
         ui.add_space(GAP);
         match state.way {
             Way::Hand => hand_part(ui, scheme, state),

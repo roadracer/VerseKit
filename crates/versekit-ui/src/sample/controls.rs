@@ -33,7 +33,7 @@ use crate::file_dialog::Pending;
 use crate::widgets::{self, ButtonKind};
 
 /// Where the Discord button leads.
-pub(super) const DISCORD_URL: &str = "https://xharig.com/discord";
+pub(super) const DISCORD_URL: &str = versekit_core::hobosec::DISCORD;
 /// Where the donate button leads.
 pub(super) const KOFI_URL: &str = "https://ko-fi.com/xharig";
 
@@ -1163,10 +1163,10 @@ pub(in crate::sample) mod tests {
         let mut bench = preview();
         bench.page.open_url = opens;
         bench.click(&language::t("hf_discord"));
-        assert_eq!(opened(), ["https://xharig.com/discord"], "Discord leads to the address of 4.12");
+        assert_eq!(opened(), ["https://discord.gg/K8ECyhf4"], "Discord leads to the address of 4.12");
         assert_eq!(bench.notice(), Some(language::t("hf_discord_auf")), "it says that the browser opens");
         bench.click(&language::t("hf_kofi"));
-        assert_eq!(opened(), ["https://xharig.com/discord", "https://ko-fi.com/xharig"]);
+        assert_eq!(opened(), ["https://discord.gg/K8ECyhf4", "https://ko-fi.com/xharig"]);
         assert_eq!(bench.notice(), Some(language::t("hf_kofi_auf")));
         // Nothing could open it: the address is named in the notice.
         bench.page.open_url = opens_not;

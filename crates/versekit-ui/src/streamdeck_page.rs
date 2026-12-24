@@ -103,6 +103,7 @@ type Planned = Option<Result<(Vec<Item>, Vec<String>), String>>;
 
 #[derive(Default)]
 pub struct StreamDeckState {
+    local_only: bool,
     paths: Option<Paths>,
     /// On a copy of the data the interface does not run.
     copy: bool,
@@ -449,6 +450,11 @@ fn work_out_plan(paths: &Paths, in_use: &[String], keep_deleted: bool) -> Result
 }
 
 impl StreamDeckState {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
+    }
+
     /// Opens the profile files of these kinds of device with the Stream Deck program; the plugin file instead while
     /// the installed plugin does not bring them yet. Never both: the program asks by itself after a new plugin.
     fn open_profiles(&mut self, bases: &[&str]) {
@@ -1509,6 +1515,7 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut StreamDeckState) {
                         }
                     });
                 }
+                (0, _) if state.local_only => {}
                 (0, _) => {
                     let text = hint.as_ref().map_or_else(
                         || t("sd_s_elgato_h"),

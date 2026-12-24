@@ -65,6 +65,7 @@ pub enum Action {
 
 /// The page "Mining".
 pub struct MiningState {
+    local_only: bool,
     paths: Option<Paths>,
     mining: MiningData,
     seen: Option<SystemTime>,
@@ -160,6 +161,7 @@ fn file_time(file: &str) -> Option<SystemTime> {
 impl Default for MiningState {
     fn default() -> Self {
         MiningState {
+            local_only: false,
             paths: None,
             mining: sample_data(),
             seen: None,
@@ -191,6 +193,11 @@ impl Default for MiningState {
 }
 
 impl MiningState {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
+    }
+
     /// With own data: the mining data of the data folder.
     pub fn with_files(paths: &Paths) -> MiningState {
         let mut state = MiningState {
@@ -655,9 +662,11 @@ pub fn show_page_with(
     }
     ui.add_space(8.0);
     stand(ui, scheme, state);
-    ui.add(egui::Label::new(sub(scheme, t("s_bg_mehr_info"))).wrap());
-    if widgets::external_link(ui, scheme, SCMDB_NAME).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(SCMDB));
+    if !state.local_only {
+        ui.add(egui::Label::new(sub(scheme, t("s_bg_mehr_info"))).wrap());
+        if widgets::external_link(ui, scheme, SCMDB_NAME).clicked() {
+            crate::links::open_browser(ui.ctx(), SCMDB);
+        }
     }
     action
 }
@@ -677,7 +686,7 @@ pub(crate) fn stand(ui: &mut Ui, scheme: &Scheme, state: &MiningState) {
 /// fetch said; a failure with the way to try again.
 pub(crate) fn no_data(ui: &mut Ui, scheme: &Scheme, state: &mut MiningState, (icon, sentence): (&str, &str)) {
     widgets::empty_state(ui, scheme, icon, &t(sentence));
-    if !state.real() {
+    if state.local_only || !state.real() {
         return;
     }
     let word = t("s_bg_jetzt_holen");

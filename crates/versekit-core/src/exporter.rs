@@ -226,7 +226,9 @@ pub fn open_extension(browser: Browser) -> bool {
 fn launch(opening: Opening) -> bool {
     match opening {
         Opening::File { program, file } => start(&program, file.as_os_str()),
-        Opening::Page { program, url } => start(&program, std::ffi::OsStr::new(url)),
+        Opening::Page { program, url } => {
+            crate::hobosec::browser_url(url) && start(&program, std::ffi::OsStr::new(url))
+        }
         Opening::Default(url) => crate::browser::open_in_browser(url),
     }
 }

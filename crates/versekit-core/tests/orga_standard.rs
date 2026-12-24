@@ -63,11 +63,22 @@ fn start() -> (Arc<Server>, String) {
 }
 
 fn transport() -> Arc<dyn Transport> {
-    Arc::new(HttpTransport::new("", &Host::new(Flavor::native(), &[], "/")).unwrap())
+    Arc::new(HttpTransport::loopback_fixture(&Host::new(Flavor::native(), &[], "/")).unwrap())
 }
 
 fn client() -> OrgClient {
     OrgClient::new(transport(), "5.4.0")
+}
+
+#[test]
+#[ignore = "reads the public Hobo Security discovery endpoint"]
+fn hobosec_public_discovery_uses_the_production_transport() {
+    let host = Host::new(Flavor::native(), &[], "/");
+    let transport = Arc::new(HttpTransport::new("", &host).unwrap());
+    let client = OrgClient::new(transport, versekit_core::edition::VERSION);
+    let discovery = client.discover(versekit_core::hobosec::ORG).unwrap();
+    assert_eq!(discovery.name, versekit_core::hobosec::NAME);
+    assert_eq!(discovery.tag, "HOBOSEC");
 }
 
 fn now() -> u64 {

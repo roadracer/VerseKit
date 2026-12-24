@@ -4932,6 +4932,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "versekit-orgserver",
+ "webpki-root-certs",
  "windows 0.101.0",
  "windows-sys 0.101.0",
  "x11rb 0.14.0",

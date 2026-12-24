@@ -1693,6 +1693,11 @@ pub enum Action {
 
 impl Action {
     /// Whether the action is one of the dials with tabs ([`crate::streamdeck_panel`]).
+    /// Whether a key is available in the HoboSec plugin.
+    pub fn shipped(self) -> bool {
+        !matches!(self, Action::UnitStock | Action::Search)
+    }
+
     pub fn is_panel(self) -> bool {
         matches!(
             self,

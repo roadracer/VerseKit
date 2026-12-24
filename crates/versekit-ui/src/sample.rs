@@ -35,6 +35,7 @@ use crate::startprograms_page;
 use egui::RichText;
 use versekit_core::autostart;
 use versekit_core::game_start;
+use versekit_core::hobosec::retired_page;
 use versekit_core::jsonio::Value;
 use versekit_core::language::{Arg, t, tf};
 use versekit_core::paths::Paths;
@@ -389,6 +390,7 @@ pub struct SamplePage {
     streamer: bool,
     /// The daily usage report and the counting for it are on (`usage::SETTING`): only after an agreement.
     usage_on: bool,
+    hobosec: bool,
     /// The question whether it may be on was answered, or the switch was used (`usage::ASKED_SETTING`).
     usage_asked: bool,
     /// The question is due and not answered yet.
@@ -1641,6 +1643,7 @@ impl SamplePage {
             mangohud: false,
             streamer: false,
             usage_on: false,
+            hobosec: false,
             usage_asked: false,
             usage_question: false,
             main_at_start: versekit_core::overlay::MAIN_AT_START_DEFAULT,
@@ -2173,6 +2176,9 @@ impl SamplePage {
         // A module that is switched off hides its pages (the page "Module" itself is never one of them), and the
         // views of them that were pages of their own (a pinned card of the trips).
         let shown_by = Self::successor_of(page).unwrap_or(page);
+        if self.hobosec && (retired_page(page) || retired_page(shown_by)) {
+            return true;
+        }
         if self.module_hidden.contains(&page) || self.module_hidden.contains(&shown_by) {
             return true;
         }
@@ -2205,6 +2211,9 @@ impl SamplePage {
     /// Whether a part of the Basetool belonging to the area of `setting` shows: switch on, right granted and the
     /// connection standing. Without a connection of the preview only the sample page shows it.
     fn area_shown(&self, setting: &str) -> bool {
+        if self.hobosec {
+            return false;
+        }
         match self.connection.wire() {
             Some(wire) => wire.sync.area_visible(setting),
             None => !self.real(),
@@ -2261,10 +2270,12 @@ impl SamplePage {
                     .iter()
                     .filter(|(name, ..)| !(bank_hidden && *name == "s_ov_zeige_kartellbank"))
                     .filter(|(name, ..)| !(one_area && *name == "s_ei_oben"))
+                    .filter(|(name, ..)| !self.hobosec || !retired_row(name))
                     .copied()
                     .collect();
                 (label(title), kept)
             })
+            .filter(|(_, group): &(String, Vec<Row>)| !group.is_empty())
             .collect();
         let groups: Vec<(&str, usize)> =
             shown_table.iter().map(|(title, group)| (title.as_str(), group.len())).collect();
@@ -3334,7 +3345,7 @@ impl SamplePage {
                 inner_tabs(ui, scheme, &crate::patch_changes_page::Tab::ALL, &mut self.patch_changes.tab);
                 return;
             }
-            "hf_danke" => {
+            "hf_danke" if !self.hobosec => {
                 inner_tabs(ui, scheme, &thanks_page::Tab::ALL, &mut self.thanks.tab);
                 return;
             }
@@ -3342,7 +3353,7 @@ impl SamplePage {
                 inner_tabs(ui, scheme, &contested_page::Tab::ALL, &mut self.contested.tab);
                 return;
             }
-            "hf_hangar" => {
+            "hf_hangar" if !self.hobosec => {
                 inner_tabs(ui, scheme, &hangar_page::Tab::ALL, &mut self.hangar.tab);
                 return;
             }
@@ -3820,9 +3831,11 @@ impl SamplePage {
         self.show_backup(ui.ctx(), scheme);
         self.show_first_backup_hint(ui.ctx(), scheme);
         self.show_crash_hint(ui.ctx(), scheme);
-        self.show_usage_question(ui.ctx(), scheme);
-        self.show_retired_notice(ui.ctx(), scheme);
-        self.show_star_hint(ui.ctx(), scheme);
+        if !self.hobosec {
+            self.show_usage_question(ui.ctx(), scheme);
+            self.show_retired_notice(ui.ctx(), scheme);
+            self.show_star_hint(ui.ctx(), scheme);
+        }
         self.data_folder.dialogs(ui.ctx(), scheme, self.store.as_ref().map(|store| &store.paths));
         if self.dialog_open {
             let (answered, close) = widgets::dialog(ui.ctx(), scheme, "musterdialog", |ui| {
@@ -3948,8 +3961,24 @@ impl SamplePage {
     /// Like [`SamplePage::with_settings`], with the `supply` the blueprint
     /// catalog takes from the network.
     pub fn with_settings_using(paths: Paths, supply: std::sync::Arc<dyn versekit_gamedata::list::Supply>) -> Self {
+        Self::with_profile(paths, supply, false)
+    }
+
+    /// The installed HoboSec client, including runs on copies of the user's data.
+    pub fn hobosec_window(paths: Option<Paths>) -> Self {
+        let mut page = paths.map_or_else(
+            || Self { hobosec: true, loading_shown: true, ..Self::preview() },
+            |paths| Self::with_profile(paths, std::sync::Arc::new(versekit_gamedata::list::Offline), true),
+        );
+        page.thanks.local_only = true;
+        page.import.local_only = true;
+        page.use_manual_releases(versekit_core::hobosec::RELEASES);
+        page
+    }
+
+    fn with_profile(paths: Paths, supply: std::sync::Arc<dyn versekit_gamedata::list::Supply>, hobosec: bool) -> Self {
         // Not `preview()`: its made-up Basetool must not stand in on real data.
-        let mut page = SamplePage { preview: true, ..Self::new() };
+        let mut page = SamplePage { preview: true, hobosec, ..Self::new() };
         // Real data name no made-up version: the bar waits for one from outside.
         page.update_version = String::new();
         // Nor a made-up load at start: the foot bar shows what really happens.
@@ -3957,7 +3986,7 @@ impl SamplePage {
         page.load_settings(&paths);
         // The gallery of what is new, once after an update: asked before a first start makes the file of the seen
         // areas, which would make every install look like an update.
-        if versekit_core::gallery::due(&paths, versekit_core::edition::VERSION) {
+        if !hobosec && versekit_core::gallery::due(&paths, versekit_core::edition::VERSION) {
             page.gallery = crate::gallery_page::GalleryState::new(versekit_core::edition::VERSION, Vec::new());
         }
         page.load_seen(&paths);
@@ -3965,19 +3994,23 @@ impl SamplePage {
             Some(blueprints) => page.blueprints = blueprints,
             None => page.blueprints_none = true,
         }
-        page.hangar = hangar_page::HangarState::with_file(&paths);
-        page.game_texts = game_texts_page::GameTextsState::with_paths(&paths);
+        page.hangar = hangar_page::HangarState::with_file(&paths).with_local_only(hobosec);
+        page.game_texts = game_texts_page::GameTextsState::with_paths(&paths).with_local_only(hobosec);
         page.stock = stock_page::StockState::with_files(&paths);
-        let values_supply = Self::values_supply(&paths);
+        let values_supply = if hobosec {
+            std::sync::Arc::new(versekit_gamedata::values_store::Offline) as _
+        } else {
+            Self::values_supply(&paths)
+        };
         page.crafting = crafting_page::CraftingState::with_files(&paths, values_supply.clone());
         page.farm = farm_page::FarmState::with_files(&paths);
-        page.mining = mining_page::MiningState::with_files(&paths).with_supply(values_supply);
+        page.mining = mining_page::MiningState::with_files(&paths).with_supply(values_supply).with_local_only(hobosec);
         page.salvage = salvage_page::SalvageState::with_files(&paths);
         page.shopping = shopping_page::ShoppingState::with_files(&paths);
         page.memo_page = notes_page::NotesState::with_files(&paths);
-        page.contested = contested_page::ContestedState::with_files(&paths);
+        page.contested = contested_page::ContestedState::with_files(&paths).with_local_only(hobosec);
         page.server_status = crate::serverstatus_page::ServerStatusState::with_files(&paths);
-        page.telemetry = crate::telemetry_board::TelemetryBoard::with_files(&paths);
+        page.telemetry = crate::telemetry_board::TelemetryBoard::with_files(&paths).with_local_only(hobosec);
         page.patch_changes = crate::patch_changes_page::PatchChangesState::with_files(&paths);
         page.handles = crate::handle_page::HandlePageState::with_files(&paths);
         page.contract_finder = crate::contract_finder_page::ContractFinderState::with_files(&paths);
@@ -3987,9 +4020,11 @@ impl SamplePage {
         page.shops = shops_page::ShopsState::with_files(&paths);
         // The states of the pages are new: the tabs they were left in come back.
         page.load_page_tabs(&paths);
-        page.connect_system(&paths);
+        if !hobosec {
+            page.connect_system(&paths);
+        }
         page.connect_orgs(&paths);
-        page.streamdeck = streamdeck_page_state(&paths);
+        page.streamdeck = streamdeck_page_state(&paths).with_local_only(hobosec);
         page.contracts = contract_log::LogData::load(&paths);
         page.stats = statistics_page::StatsState::of(&paths);
         page.finance = finance_page::FinanceState::of(&paths);
@@ -4015,10 +4050,12 @@ impl SamplePage {
         // there decides their tile and their pinned card.
         let start_paths = Paths::new(paths.host.clone());
         // A working copy, so the counting knows a copy of the data (the test mode) as the sync does.
-        page.usage = Some(std::sync::Arc::new(versekit_core::usage::PageUsage::new(
-            paths.working_copy(),
-            versekit_core::edition::VERSION,
-        )));
+        if !hobosec {
+            page.usage = Some(std::sync::Arc::new(versekit_core::usage::PageUsage::new(
+                paths.working_copy(),
+                versekit_core::edition::VERSION,
+            )));
+        }
         page.store = Some(SettingsStore { paths, writer: None, saved: None, failed: false });
         page.load_start_page(&start_paths);
         page.apply_start_page();
@@ -4207,6 +4244,9 @@ impl SamplePage {
 
     /// Starts the hangar delivery for the browser extension (own data only).
     pub fn start_hangar_delivery(&mut self) {
+        if self.hobosec {
+            return;
+        }
         if let Some(store) = &self.store {
             self.hangar.start_receiver(&store.paths);
         }
@@ -4316,7 +4356,9 @@ impl SamplePage {
         self.gpu_started = self.gpu;
         self.clock_24 = versekit_core::formats::apply_clock(paths);
         self.desktop.load(paths);
-        self.uex_token.load();
+        if !self.hobosec {
+            self.uex_token.load();
+        }
         self.mangohud = paths.setting_bool("mangohud", false);
         self.streamer = versekit_core::streamer::load(paths);
         self.apply_streamer(paths);
@@ -5556,17 +5598,21 @@ impl SamplePage {
         };
         let mut open = None;
         let _ = widgets::foot_bar(ui, scheme, &idle, activity.as_ref(), |bar| {
-            // Pale red while nothing is written down, strong red with the count once there is.
-            let (word, alarm) = if self.error_count == 0 {
-                (t("hf_diagnose"), widgets::Alarm::Quiet)
-            } else {
-                (format!("{} ({})", t("hf_diagnose"), self.error_count), widgets::Alarm::Loud)
-            };
-            if widgets::bar_action(bar, scheme, "bug", &word, &t("hf_diagnose"), alarm).clicked() {
-                open = Some("hf_diagnose");
-            }
-            if widgets::bar_action(bar, scheme, "sparkles", &t("hf_wasistneu"), &t("hf_hinweis_neu"), false).clicked() {
-                open = Some("hf_wasistneu");
+            if !self.hobosec {
+                // Pale red while nothing is written down, strong red with the count once there is.
+                let (word, alarm) = if self.error_count == 0 {
+                    (t("hf_diagnose"), widgets::Alarm::Quiet)
+                } else {
+                    (format!("{} ({})", t("hf_diagnose"), self.error_count), widgets::Alarm::Loud)
+                };
+                if widgets::bar_action(bar, scheme, "bug", &word, &t("hf_diagnose"), alarm).clicked() {
+                    open = Some("hf_diagnose");
+                }
+                if widgets::bar_action(bar, scheme, "sparkles", &t("hf_wasistneu"), &t("hf_hinweis_neu"), false)
+                    .clicked()
+                {
+                    open = Some("hf_wasistneu");
+                }
             }
             if widgets::bar_action(bar, scheme, "archive-restore", &t("hf_sicherung"), &t("hf_hinweis_sich"), false)
                 .clicked()
@@ -5621,7 +5667,7 @@ impl SamplePage {
         }
         // A page whose module is switched off (a jump to it, a stored last page): the page "Module" opens
         // and says what is off, instead of a page without an entry in the menu.
-        if self.module_hidden.iter().any(|hidden| *hidden == self.page) {
+        if !(self.hobosec && retired_page(&self.page)) && self.module_hidden.iter().any(|hidden| *hidden == self.page) {
             if let Some(group) = versekit_core::modules::group_of(&self.page) {
                 let said =
                     tf("s_mo_aus_hinweis", &[("0", Arg::from(t(versekit_core::modules::label(group)).as_str()))]);
@@ -5647,7 +5693,8 @@ impl SamplePage {
             let discord_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &discord).x.ceil();
             let donate_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &donate).x.ceil();
             let split_links = discord_width + gap + donate_width <= side;
-            let extra_link = if split_links { 0.0 } else { button_height + ui.spacing().item_spacing.y };
+            let extra_link =
+                if self.hobosec || split_links { 0.0 } else { button_height + ui.spacing().item_spacing.y };
             let tall_foot = 3.0 * button_height + mark_height + 28.0 + extra_link;
             let low_foot = 2.0 * button_height + mark_height + 24.0 + extra_link;
             let top = ui.cursor().min;
@@ -5721,9 +5768,11 @@ impl SamplePage {
                         if self.page_hidden(page) {
                             continue;
                         }
-                        for shown in nav_hits_gated(&filter, group, page, !real, &|setting| self.area_shown(setting)) {
-                            hits.push((page, icon, shown));
-                        }
+                        let parts: Vec<_> =
+                            page_parts(page).into_iter().filter(|part| !self.page_hidden(part)).collect();
+                        let shown = |setting: &str| self.area_shown(setting);
+                        let found = nav_hits_of_parts(&filter, group, page, &parts, !real, &shown, self.hobosec);
+                        hits.extend(found.into_iter().map(|hit| (*page, *icon, hit)));
                     }
                     if hits.is_empty() {
                         continue;
@@ -5884,7 +5933,9 @@ impl SamplePage {
             // Two links, as in 4.12: the notice that the browser opens, then the address.
             let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
             let donate = widgets::Button::new(&donate, ButtonKind::Normal, scheme).icon("coffee");
-            let (discord_clicked, donate_clicked) = if split_links {
+            let (discord_clicked, donate_clicked) = if self.hobosec {
+                (nav.add(discord.wide().wrapping()).clicked(), false)
+            } else if split_links {
                 nav.horizontal(|row| {
                     let width = discord_width.max((side - gap) / 2.0).min(side - gap - donate_width);
                     let discord = row.add_sized([width, button_height], discord).clicked();
@@ -5924,7 +5975,7 @@ impl SamplePage {
             let _ = mark;
             let now = nav.input(|i| i.time);
             if github_clicked {
-                self.follow_link(now, versekit_core::star_hint::ADDRESS, "hf_github_auf");
+                self.follow_link(now, versekit_core::hobosec::REPOSITORY, "hf_github_auf");
             }
             if discord_clicked {
                 self.follow_link(now, controls::DISCORD_URL, "hf_discord_auf");
@@ -6026,7 +6077,9 @@ impl SamplePage {
                 page.add_space(4.0);
             }
             // What the self-test after a patch found, on every page until it is put away.
-            if let Some(paths) = self.store.as_ref().map(|store| &store.paths) {
+            if !self.hobosec
+                && let Some(paths) = self.store.as_ref().map(|store| &store.paths)
+            {
                 let now = page.input(|i| i.time);
                 self.selftest.follow(paths, now);
                 if self.selftest.show(&mut page, scheme, paths) {
@@ -6543,7 +6596,7 @@ impl SamplePage {
                                     self.copied_at = Some(page.input(|i| i.time));
                                 }
                                 if out.site {
-                                    page.ctx().open_url(egui::OpenUrl::new_tab("https://versekit.xharig.com"));
+                                    versekit_core::browser::open_in_browser(versekit_core::hobosec::REPOSITORY);
                                 }
                                 if out.setup {
                                     self.open_setup();
@@ -6613,7 +6666,7 @@ impl SamplePage {
                                 page.add_space(4.0);
                                 // A link out of VerseKit carries the symbol.
                                 if widgets::external_link(page, scheme, &infos[2]).clicked() {
-                                    page.ctx().open_url(egui::OpenUrl::new_tab("https://versekit.xharig.com"));
+                                    versekit_core::browser::open_in_browser(versekit_core::hobosec::REPOSITORY);
                                 }
                             });
                             page.add_space(GAP);
@@ -7057,7 +7110,13 @@ impl SamplePage {
                         }
                         "hf_module" if self.real() => {
                             if let Some(store) = &self.store {
-                                modules_page::show_page(page, scheme, &mut self.modules, &store.paths);
+                                modules_page::show_available(
+                                    page,
+                                    scheme,
+                                    &mut self.modules,
+                                    &store.paths,
+                                    self.hobosec,
+                                );
                                 if self.modules.take_changed() {
                                     self.module_hidden = versekit_core::modules::hidden_pages(&store.paths);
                                 }
@@ -7759,6 +7818,25 @@ const ARCHIVE_PAGES: [&str; 9] = [
     "hf_erkennung",
     "hf_hangar",
 ];
+
+fn retired_row(row: &str) -> bool {
+    matches!(
+        row,
+        "s_scmdb"
+            | "s_nutzung"
+            | "s_stern"
+            | "s_uex_token"
+            | "s_hk_suche"
+            | "s_hk_staffellager"
+            | "s_ton_lager_einheit"
+            | "s_sp_zur_uebersetzung"
+    )
+}
+
+fn retired_info(info: &str) -> bool {
+    let lower = info.to_lowercase();
+    ["basetool", "scmdb", "uex", "erkul", "ko-fi", "xharig.com", "lexicore"].iter().any(|source| lower.contains(source))
+}
 
 const NAV: [(&str, &[(&str, &str)]); 9] = [
     (
@@ -9506,14 +9584,17 @@ fn nav_hits_in(filter: &str, group: &str, page: &str, sample: bool) -> Vec<Strin
 }
 
 /// The hits of the menu filter, where a part of the Basetool is found only while `shown` says its area shows.
+#[cfg(test)]
 fn nav_hits_gated(filter: &str, group: &str, page: &str, sample: bool, shown: &dyn Fn(&str) -> bool) -> Vec<String> {
-    nav_hits_of_parts(filter, group, page, &page_parts(page), sample, shown)
+    nav_hits_of_parts(filter, group, page, &page_parts(page), sample, shown, false)
 }
 
 /// The part of `page` whose own hits hold the hit `hit` of the menu filter: where the hit lies on a page of parts.
 fn part_of_hit<'a>(filter: &str, group: &str, page: &'a str, hit: &str, sample: bool) -> Option<&'a str> {
     page_parts(page).into_iter().find(|part| {
-        nav_hits_of_parts(filter, group, page, std::slice::from_ref(part), sample, &|_| true).iter().any(|h| h == hit)
+        nav_hits_of_parts(filter, group, page, std::slice::from_ref(part), sample, &|_| true, false)
+            .iter()
+            .any(|h| h == hit)
     })
 }
 
@@ -9525,6 +9606,7 @@ fn nav_hits_of_parts(
     parts: &[&str],
     sample: bool,
     shown: &dyn Fn(&str) -> bool,
+    hobosec: bool,
 ) -> Vec<String> {
     use versekit_core::language::t;
     let filter = search_form(filter.trim());
@@ -9536,7 +9618,10 @@ fn nav_hits_of_parts(
     let mut hits = Vec::new();
     let parts = parts.to_vec();
     let named = |part: &str| matches(&t(part)) || search_words(part).iter().any(|word| matches(word));
-    if matches(&name) || matches(&t(group)) || search_words(page).iter().any(|word| matches(word)) {
+    if matches(&name)
+        || matches(&t(group))
+        || (!(hobosec && page == "hf_verbindungen") && search_words(page).iter().any(|word| matches(word)))
+    {
         hits.push(name.clone());
     }
     // A page of parts finds what each part has, under its own name, and each part by its heading.
@@ -9548,7 +9633,7 @@ fn nav_hits_of_parts(
         }
         for (title, rows) in searched_settings(page, sample) {
             for (row, hint, choices) in rows.iter() {
-                if !sample && SITUATIONAL_ROWS.contains(&(page, *row)) {
+                if (hobosec && retired_row(row)) || (!sample && SITUATIONAL_ROWS.contains(&(page, *row))) {
                     continue;
                 }
                 if let Some((.., setting)) = AREA_ROWS.iter().find(|(p, r, _)| *p == page && r == row)
@@ -9574,7 +9659,7 @@ fn nav_hits_of_parts(
                 hits.push(hit);
             }
         }
-        for info in search_infos(page, sample, shown) {
+        for info in search_infos(page, sample, shown).into_iter().filter(|info| !hobosec || !retired_info(info)) {
             let hit = format!("{name} › {info}");
             if matches(&info) && !hits.contains(&hit) {
                 hits.push(hit);
@@ -9582,7 +9667,10 @@ fn nav_hits_of_parts(
         }
         for (_, shown, words) in SECTION_HITS.iter().filter(|(p, ..)| *p == page) {
             let hit = format!("{name} › {}", t(shown));
-            if std::iter::once(shown).chain(words.iter()).any(|key| matches(&t(key))) && !hits.contains(&hit) {
+            if (!hobosec || !retired_info(&t(shown)))
+                && std::iter::once(shown).chain(words.iter()).any(|key| matches(&t(key)))
+                && !hits.contains(&hit)
+            {
                 hits.push(hit);
             }
         }

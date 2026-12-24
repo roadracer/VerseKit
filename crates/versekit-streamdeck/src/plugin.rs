@@ -2838,8 +2838,11 @@ impl Plugin {
     fn inspector(&self, context: &str) -> Vec<Value> {
         let Some(key) = self.keys.get(context) else { return Vec::new() };
         let lang = self.lang();
-        let pages: Vec<Value> =
-            streamdeck::PAGES.iter().map(|p| json!({"id": p, "name": language::t_in(lang, p)})).collect();
+        let pages: Vec<Value> = streamdeck::PAGES
+            .iter()
+            .filter(|page| !versekit_core::hobosec::retired_page(page))
+            .map(|p| json!({"id": p, "name": language::t_in(lang, p)}))
+            .collect();
         let offered = self.offered_actions();
         let mut actions: Vec<(&String, &Binding)> = offered.iter().map(|(id, b)| (id, b)).collect();
         actions.sort_by(|a, b| (a.1.group.as_str(), a.1.name.as_str()).cmp(&(b.1.group.as_str(), b.1.name.as_str())));

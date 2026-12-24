@@ -340,7 +340,6 @@ fn main() -> eframe::Result {
         &autostart_command(&[]),
         custom_home(),
         versekit_core::paths::Host::current(),
-        versekit_core::edition::VERSION,
     );
     let upstream_updates = versekit_core::edition::MANUAL_RELEASE_PAGE.is_none();
     let mut after_update_start = false;
@@ -375,12 +374,10 @@ fn main() -> eframe::Result {
     };
     let data = overlay.data.clone();
     open_main_window_at_start(&mut overlay, kind, || main_window_wanted(data.as_deref()));
-    // The catalog of the shops follows the patch and the range of goods in the process that runs all the time.
     if overlay.probe.is_none()
         && (overlay.real || overlay.data.is_some())
         && let Some(paths) = run_paths(overlay.data.as_deref())
     {
-        versekit_ui::trade::start_catalog_sync(&paths);
         // The book of the game telemetry (balance, flights, deaths) is kept by the process that runs all the time;
         // it reads nothing while the game serves no telemetry.
         let balance = versekit_ui::finance_telemetry::listener(&paths);
@@ -527,8 +524,6 @@ fn start_diagnostics(role: versekit_core::diagnostics::Role, data: Option<&str>)
         None => Some(Paths::new(Host::current())),
     };
     let Some(paths) = paths else { return false };
-    // The player's own UEX token for the requests of this process; a copy of the data loads none.
-    versekit_core::uex_token::start(&paths);
     versekit_core::telemetry::passphrase::start(&paths);
     let ready = versekit_core::diagnostics::init_for(Box::leak(Box::new(paths)), role, versekit_core::edition::VERSION);
     if ready {
@@ -594,22 +589,17 @@ fn take_over_own_data(
     true
 }
 
-/// What the start does for the player's own data, and only for it: the real files, the start with the system
-/// of 4.12 taken over ([`take_over_own_data`]), and once a day "the program runs", on unless the player
-/// switches it off (`usage::SETTING`) or `VERSEKIT_NO_NET` is set. Not for a copy of the data, a check, or a data
-/// folder named from outside.
+/// Adopts the local data and desktop entry on a regular start.
 fn begin_own_run(
     overlay: &mut versekit_overlay::Args,
     store: &dyn versekit_core::autostart::Store,
     command: &str,
     custom_home: bool,
     host: versekit_core::paths::Host,
-    version: &str,
 ) -> bool {
     let own = take_over_own_data(overlay, store, command, custom_home);
     if own {
         versekit_core::desktop_entry::follow(&host);
-        start_usage(host, version);
     }
     own
 }
@@ -623,17 +613,6 @@ fn align_telemetry_variable(host: versekit_core::paths::Host) {
     let _ = std::thread::Builder::new().name("telemetrie-variable".into()).spawn(move || {
         variable::at_start(&paths, env.as_ref());
     });
-}
-
-/// The daily report "the program runs" with the counters of the pages (they are kept in a file by the main
-/// window, which another process of this program draws): started with the overlay, which is the part that
-/// runs all the time, so a day without the main window is reported too.
-fn start_usage(host: versekit_core::paths::Host, version: &str) {
-    use versekit_core::paths::Paths;
-    use versekit_core::usage::{PageUsage, spawn_ping};
-    let paths = Paths::new(host);
-    let usage = std::sync::Arc::new(PageUsage::new(Paths::new(paths.host.clone()), version));
-    spawn_ping(paths, usage);
 }
 
 /// At the start on the player's own data: what became of the last update, the leftovers of an update in the
@@ -1070,11 +1049,6 @@ mod tests {
         (address, rx)
     }
 
-    /// How long a report that goes out is waited for: it comes from a thread of its own, which reads the settings
-    /// and writes the day first, and on a loaded computer beside the other checks of the program that took more
-    /// than 15 s. The wait ends as soon as it is there.
-    const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
     /// The host of a throwaway home with a target for the report.
     fn host_for(name: &str, extra: &[(&str, &str)], address: &str) -> (versekit_core::paths::Host, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("versekit-nutzung-{}-{name}", versekit_core::testdir::run_tag()));
@@ -1092,71 +1066,21 @@ mod tests {
     }
 
     #[test]
-    fn the_one_start_reports_that_the_program_runs_once_a_day_to_the_receiver() {
-        let (address, rx) = receiver();
-        let (host, dir) = host_for("meldet", &[], &address);
-        agree(&host);
-        start_usage(host, "5.0.0");
-        let body = rx.recv_timeout(REPORT_WAIT).expect("the start reports to the receiver");
-        assert!(body.contains("\"v\": \"5.0.0\"") && body.contains("\"os\""), "{body}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// The player said yes to the question (`usage::answer`), as the window keeps it.
-    fn agree(host: &versekit_core::paths::Host) {
-        assert!(versekit_core::usage::answer(&versekit_core::paths::Paths::new(host.clone()), true));
-    }
-
-    /// Before the answer nothing goes out from the start.
-    #[test]
-    fn the_start_reports_nothing_before_the_answer() {
-        let (address, rx) = receiver();
-        let (host, dir) = host_for("ungefragt", &[], &address);
-        start_usage(host, "5.0.0");
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).is_err(), "not asked yet: nothing goes out");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn the_start_reports_only_on_the_players_own_data() {
+    fn legacy_usage_consent_and_destination_do_not_start_a_report() {
         use std::time::Duration;
         let command = "\"C:/neu/versekit.exe\"";
-        // The player's own data: it reports (the receiver here stands for the real one).
-        let (address, rx) = receiver();
-        let (host, dir) = host_for("start-eigen", &[], &address);
-        agree(&host);
-        let mut own = versekit_overlay::Args::parse(Vec::<String>::new());
-        assert!(begin_own_run(&mut own, &old_system(), command, false, host, "5.0.0"));
-        assert!(rx.recv_timeout(REPORT_WAIT).is_ok(), "the one start reports");
-        let _ = std::fs::remove_dir_all(dir);
-        // A copy of the data, a check, a data folder named from outside: nothing goes out.
-        let cases = [
-            ("kopie", vec!["--daten", "C:/kopie"], false),
-            ("pruefung", vec!["--probe", "p.json"], false),
-            ("fremder-ordner", vec![], true),
-        ];
-        for (name, args, custom) in cases {
+        for (name, args, custom, own) in [
+            ("own", vec![], false, true),
+            ("copy", vec!["--daten", "C:/kopie"], false, false),
+            ("probe", vec!["--probe", "p.json"], false, false),
+            ("custom", vec![], true, false),
+        ] {
             let (address, rx) = receiver();
             let (host, dir) = host_for(name, &[], &address);
-            agree(&host);
+            assert!(versekit_core::usage::answer(&versekit_core::paths::Paths::new(host.clone()), true));
             let mut run = versekit_overlay::Args::parse(args.iter().map(|a| (*a).to_string()));
-            assert!(!begin_own_run(&mut run, &old_system(), command, custom, host, "5.0.0"), "{name}");
-            assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "{name}: nothing may go out");
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-
-    #[test]
-    fn nothing_is_reported_where_no_report_goes_out() {
-        use std::time::Duration;
-        // The switch off the net, and a version the receiver does not take (a build of the source).
-        for (name, extra, version) in
-            [("ohne-netz", vec![(versekit_core::envvars::ENV_NO_NET, "1")], "5.0.0"), ("dev", Vec::new(), "5.0.0-dev")]
-        {
-            let (address, rx) = receiver();
-            let (host, dir) = host_for(name, &extra, &address);
-            start_usage(host, version);
-            assert!(rx.recv_timeout(Duration::from_secs(2)).is_err(), "{name}: nothing may go out");
+            assert_eq!(begin_own_run(&mut run, &old_system(), command, custom, host), own, "{name}");
+            assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "{name}");
             let _ = std::fs::remove_dir_all(dir);
         }
     }

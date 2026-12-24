@@ -43,14 +43,7 @@ pub fn web_address(url: &str) -> bool {
 
 /// Opens a web address; false when it is none or nothing could open it.
 pub fn open_in_browser(url: &str) -> bool {
-    if !web_address(url) {
-        crate::errors::record(
-            "browser.open_in_browser",
-            &format!("keine Webadresse: {:?}", url.chars().take(80).collect::<String>()),
-        );
-        return false;
-    }
-    open_native(url)
+    crate::hobosec::browser_url(url) && open_native(url)
 }
 
 /// Opens the plugin file of the Stream Deck (`….streamDeckPlugin`) with the Stream Deck program, which asks the

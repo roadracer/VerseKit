@@ -28,14 +28,12 @@ use crate::pack::PLUGIN_ID;
 const PAGE_CONTRACT_LOG: &str = "hf_auftragslog";
 
 /// The actions of the Stream Deck that are a tile of Touch Portal too, in the order of the menu.
-pub const ACTIONS: [Action; 18] = [
+pub const ACTIONS: [Action; 16] = [
     Action::Overlay,
     Action::Main,
     Action::RefineryScan,
     Action::Blueprint,
     Action::Stock,
-    Action::UnitStock,
-    Action::Search,
     Action::Picture,
     Action::MiningScanner,
     Action::ClickThrough,
@@ -51,7 +49,9 @@ pub const ACTIONS: [Action; 18] = [
 
 /// The actions of the Stream Deck without a tile of their own, and why.
 #[cfg(test)]
-const LEFT_OUT: [(Action, &str); 20] = [
+const LEFT_OUT: [(Action, &str); 22] = [
+    (Action::UnitStock, "the legacy organization integration is retired"),
+    (Action::Search, "the legacy player lookup is retired"),
     (Action::AutoPage, "Touch Portal switches its pages itself"),
     (Action::Colour, "the colour scheme of the Stream Deck keys; Touch Portal has its own colours per button"),
     (Action::CrimeStat, "a display: the state „straftat“ of the telemetry"),
@@ -120,7 +120,10 @@ pub fn page_choice(page: &str) -> String {
 }
 
 fn page_of(choice: &str) -> Option<&'static str> {
-    streamdeck::PAGES.iter().copied().find(|page| page_choice(page) == choice)
+    streamdeck::PAGES
+        .iter()
+        .copied()
+        .find(|page| !versekit_core::hobosec::retired_page(page) && page_choice(page) == choice)
 }
 
 /// What VerseKit is asked for a press, as the Stream Deck plugin asks it. `data` is the `data` of the message.
@@ -271,11 +274,14 @@ mod tests {
     }
 
     #[test]
-    fn every_page_of_the_list_is_found_again_by_its_word() {
+    fn only_a_supported_page_is_found_by_its_word() {
         for page in streamdeck::PAGES {
-            assert_eq!(page_of(&page_choice(page)), Some(*page), "two pages with one word, or no text");
+            let expected = (!versekit_core::hobosec::retired_page(page)).then_some(*page);
+            assert_eq!(page_of(&page_choice(page)), expected, "{page}");
             assert!(!page_choice(page).contains(page), "{page}: no text");
         }
+        assert_eq!(page_of(&page_choice("hf_handlesuche")), None);
+        assert_eq!(page_of(&page_choice("hf_bank")), None);
         assert_eq!(command(Action::Page, &json!([{"id": page_data_id(), "value": ""}])), None);
     }
 

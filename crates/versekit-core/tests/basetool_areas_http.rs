@@ -131,7 +131,7 @@ fn a_pass_through_the_real_transport_carries_token_and_proof_and_ends_as_in_memo
     let keys = Arc::new(StoredKey { secrets: secrets.clone() });
     let conn = Connection::new(
         Config::from_host(&host),
-        Arc::new(HttpTransport::new("", &host).expect("transport")),
+        Arc::new(HttpTransport::loopback_fixture(&host).expect("transport")),
         secrets,
         keys,
         "5.0.0",

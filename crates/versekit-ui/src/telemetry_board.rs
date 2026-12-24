@@ -86,6 +86,7 @@ pub struct TelemetryBoard {
     seat: SeatWatch,
     /// The passphrase of the telemetry: the field to paste it and which one counts.
     key: passphrase_card::PassphraseCard,
+    local_only: bool,
     /// The debug switch of the game profile as last read and when: read at most every [`DEBUG_SWITCH_EVERY`].
     debug_switch: Option<(Instant, Option<bool>)>,
 }
@@ -104,6 +105,11 @@ enum Undo {
 }
 
 impl TelemetryBoard {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
+    }
+
     /// The sample of the preview: the values of a flight, shown always.
     pub fn sample() -> Self {
         TelemetryBoard {
@@ -120,6 +126,7 @@ impl TelemetryBoard {
             body_read: true,
             seat: SeatWatch::default(),
             key: Default::default(),
+            local_only: false,
             debug_switch: None,
         }
     }
@@ -148,6 +155,7 @@ impl TelemetryBoard {
             body_read: false,
             seat: SeatWatch::default(),
             key: Default::default(),
+            local_only: false,
             debug_switch: None,
         }
     }
@@ -498,7 +506,7 @@ impl TelemetryBoard {
 
     fn passphrase_card(&mut self, ui: &mut Ui, scheme: &Scheme, refused: Option<&str>) {
         let paths = self.paths.as_ref().filter(|_| self.saves);
-        self.key.show(ui, scheme, paths, refused);
+        self.key.show(ui, scheme, paths, refused, self.local_only);
     }
 
     /// The seat at `now` (`None` without telemetry): when it changed and the switch is on, the preset of the new seat

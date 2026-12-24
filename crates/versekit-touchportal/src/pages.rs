@@ -117,8 +117,6 @@ pub const PAGES: [(&str, &str, &[&str]); 4] = [
             "vk:scan",
             "vk:bauplan",
             "vk:lager",
-            "vk:staffellager",
-            "vk:suche",
             "vk:bild",
             "vk:mining_scanner",
             "vk:durchklick",

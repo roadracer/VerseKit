@@ -598,7 +598,6 @@ pub fn run(args: Args) -> eframe::Result {
     if let Some(paths) = paths.as_ref().filter(|_| args.probe.is_none()) {
         let own: &'static Paths = Box::leak(Box::new(paths.working_copy()));
         // The player's own UEX token for the requests of the overlay; a copy of the data loads none.
-        versekit_core::uex_token::start(own);
         versekit_core::telemetry::passphrase::start(own);
         diagnostics::init_for(own, diagnostics::Role::Overlay, versekit_core::edition::VERSION);
     }

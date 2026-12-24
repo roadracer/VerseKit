@@ -61,6 +61,11 @@ pub(crate) fn pages_of(group: &str) -> String {
 
 /// Draws the page; a switch is saved at once.
 pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ModulesState, paths: &Paths) {
+    show_available(ui, scheme, state, paths, false);
+}
+
+pub(crate) fn show_available(ui: &mut Ui, scheme: &Scheme, state: &mut ModulesState, paths: &Paths, hobosec: bool) {
+    let groups: Vec<_> = modules::SWITCHABLE.iter().filter(|(group, _)| !hobosec || *group != "basetool").collect();
     ui.label(RichText::new(t("s_mo_lead")).small().color(color(scheme.sub)));
     ui.add_space(8.0);
     // One card: the title, a row with a switch for each module, the hint at the end.
@@ -69,11 +74,11 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ModulesState, paths: 
         ui.add_space(4.0);
         // In a wide window the rows stand in two to four columns, read from top to bottom, instead of one row over
         // the whole width.
-        let count = modules::SWITCHABLE.len();
+        let count = groups.len();
         let columns = crate::layout::columns_that_fit(ui.available_width(), crate::layout::ROW_CELL, 4);
         let per_column = count.div_ceil(columns);
         crate::layout::columns_or_stack(ui, crate::layout::ROW_CELL, columns, |ui, column| {
-            for (group, _) in modules::SWITCHABLE.iter().skip(column * per_column).take(per_column) {
+            for (group, _) in groups.iter().skip(column * per_column).take(per_column) {
                 let title = t(modules::label(group));
                 let mut on = modules::enabled(paths, group);
                 let mut flipped = false;

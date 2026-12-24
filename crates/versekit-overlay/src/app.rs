@@ -296,6 +296,10 @@ fn estimated_default(points: i64, percent: i64, scale: f32) -> (i32, i32) {
 
 /// What the command line and the control file set over the settings: mode, seconds, corner, bar.
 fn apply_overrides(settings: &mut Settings, args: &Args) {
+    if args.probe.is_none() {
+        settings.search_hotkey = None;
+        settings.unit_stock_hotkey = None;
+    }
     if let Some(mode) = &args.mode {
         settings.mode = Mode::from_setting(Some(mode));
     }
@@ -458,8 +462,6 @@ pub struct OverlayApp {
     /// The hotkeys of the stock scan into the own stock and into the stock of the unit, and the scans they started.
     stock_own: crate::stock_keys::StockKey,
     stock_unit: crate::stock_keys::StockKey,
-    /// The bridge to scmdb.net (`apply_scmdb`).
-    scmdb: versekit_core::scmdb_bridge::Bridge,
     started: Instant,
     /// The visible part of the window now and the place it has when open,
     /// in screen pixels.
@@ -1127,7 +1129,6 @@ impl OverlayApp {
             *self.blueprint.hotkey.lock().unwrap_or_else(|e| e.into_inner()) = fresh.blueprint_hotkey;
             *self.stock_own.hotkey.lock().unwrap_or_else(|e| e.into_inner()) = fresh.stock_hotkey;
             *self.stock_unit.hotkey.lock().unwrap_or_else(|e| e.into_inner()) = fresh.unit_stock_hotkey;
-            let scmdb_changed = fresh.scmdb != self.settings.scmdb;
             let sizes = (self.settings.size_percent, fresh.size_percent);
             self.settings = fresh;
             if layout_changed {
@@ -1136,54 +1137,6 @@ impl OverlayApp {
             if sizes.0 != sizes.1 {
                 self.size_changed(sizes.0, sizes.1);
             }
-            if scmdb_changed {
-                self.apply_scmdb();
-            }
-        }
-    }
-
-    /// The bridge to scmdb.net as the switch says (`scmdb_bridge.apply_setting`): only on own data, never in the
-    /// self-check. A port in use or refused says so once in a hint row; what came of it goes into the start trail,
-    /// so that a report shows it.
-    pub fn apply_scmdb(&mut self) {
-        self.start_scmdb();
-        let line = versekit_core::scmdb_bridge::trail_line(self.settings.scmdb, &self.scmdb.status());
-        versekit_core::trail::step(&line);
-    }
-
-    fn start_scmdb(&mut self) {
-        use versekit_core::scmdb_bridge::State;
-        let on = self.settings.scmdb && self.args.probe.is_none();
-        // The switch off: turned on again, the scmdb page gets the whole stock once more.
-        if !self.settings.scmdb
-            && self.args.probe.is_none()
-            && let Some(paths) = self.paths.as_ref()
-        {
-            versekit_core::scmdb_bridge::forget_stock(paths);
-        }
-        let Some(paths) = self.paths.as_ref().filter(|_| on) else {
-            self.scmdb.stop();
-            return;
-        };
-        let setup = versekit_core::scmdb_bridge::Setup {
-            host: paths.host.clone(),
-            version: versekit_core::edition::VERSION.to_string(),
-            namer: Box::new(|paths: &Paths| {
-                let catalog = versekit_gamedata::list::list_catalog_offline(paths);
-                let known = versekit_core::collection::Known::new(
-                    catalog.iter().flat_map(|c| c.blueprints.iter()).map(|b| (b.key.clone(), Some(b.name.clone()))),
-                );
-                versekit_core::scmdb_bridge::namer(paths, known)
-            }),
-            poll: versekit_core::scmdb_bridge::POLL,
-        };
-        if !self.scmdb.start(setup) {
-            let status = self.scmdb.status();
-            let text = match status.state {
-                State::Refused => Phrase::new("s_scmdb_gesperrt").with("0", status.port.to_string()),
-                _ => Phrase::new("s_scmdb_belegt"),
-            };
-            self.rows.push(Row::Hint { text: text.into(), contract: None }, self.settings.rows);
         }
     }
 
@@ -1517,7 +1470,10 @@ impl OverlayApp {
         for target in [versekit_core::scan_notice::Target::Own, versekit_core::scan_notice::Target::Unit] {
             let (key, other_busy) = match target {
                 versekit_core::scan_notice::Target::Own => (&mut self.stock_own, self.stock_unit.running()),
-                versekit_core::scan_notice::Target::Unit => (&mut self.stock_unit, self.stock_own.running()),
+                versekit_core::scan_notice::Target::Unit if self.args.probe.is_some() => {
+                    (&mut self.stock_unit, self.stock_own.running())
+                }
+                versekit_core::scan_notice::Target::Unit => continue,
             };
             let mut pressed = false;
             let paths = self.paths.as_ref().map(|p| Paths::new(p.host.clone()));
@@ -1555,7 +1511,7 @@ impl OverlayApp {
         while self.search_presses.try_recv().is_ok() {
             search_asked = true;
         }
-        if search_asked {
+        if search_asked && self.args.probe.is_some() {
             if self.info_bar_on() {
                 self.info.type_by_key();
             } else {
@@ -3736,7 +3692,8 @@ impl OverlayApp {
         let zoom = self.settings.info_bar_size_percent as f32 / self.settings.size_percent.max(1) as f32;
         self.info.set_zoom(ctx, zoom);
         self.info.set_auto_through(self.settings.auto_through);
-        let step = self.info.step(ctx, on, &content, pointer, Some(&mut self.search));
+        let search = self.args.probe.is_some().then_some(&mut self.search);
+        let step = self.info.step(ctx, on, &content, pointer, search);
         if let Some(places) = step.store {
             self.store(versekit_core::info_bar::keys::PLACES, places.value());
             self.settings.info_bar_places = places.clone();
@@ -4177,7 +4134,6 @@ impl OverlayApp {
             blueprint: p.blueprint,
             stock_own: p.stock_own,
             stock_unit: p.stock_unit,
-            scmdb: versekit_core::scmdb_bridge::Bridge::new(),
             started: Instant::now(),
             current: start,
             last_open: start,
@@ -4460,7 +4416,6 @@ pub fn run(args: Args, paths: Option<Paths>, points: i64) -> eframe::Result {
             window_signal::send_to(Role::Main, Signal::DemandWanted);
             let (news_tx, news_rx) = mpsc::channel();
             let texts_news = news_tx.clone();
-            let stock_news = news_tx.clone();
             let (game_tx, game_rx) = mpsc::channel();
             let (hotkey_tx, hotkey_rx) = mpsc::channel();
             let deck_overlay = hotkey_tx.clone();
@@ -4508,10 +4463,6 @@ pub fn run(args: Args, paths: Option<Paths>, points: i64) -> eframe::Result {
                     let ctx = cc.egui_ctx.clone();
                     let texts = watcher::thread_paths(paths, archive);
                     watcher::keep_texts(texts, guard.clone(), texts_news, move || ctx.request_repaint());
-                    // The live game build and the goods list, for every list fetched in the session.
-                    let ctx = cc.egui_ctx.clone();
-                    let stock = watcher::thread_paths(paths, archive);
-                    watcher::keep_stock(stock, guard.clone(), stock_news, move || ctx.request_repaint());
                 }
                 let ctx = cc.egui_ctx.clone();
                 let host = paths.as_ref().map(|p| p.host.clone());
@@ -4893,8 +4844,6 @@ pub fn run(args: Args, paths: Option<Paths>, points: i64) -> eframe::Result {
                 };
                 app.rows.push(hint, app.settings.rows);
             }
-            // The bridge to scmdb.net, only when switched on.
-            app.apply_scmdb();
             let _ = (guard_ok, &mut app);
             Ok(Box::new(app))
         }),

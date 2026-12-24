@@ -211,13 +211,9 @@ pub fn check(token: &Token, send: Send<'_>) -> Check {
     }
 }
 
-/// [`check`] against the real UEX, named `user_agent`.
-pub fn check_live(token: &Token, user_agent: &str) -> Check {
-    if crate::net::offline() {
-        return Check::Offline;
-    }
-    let agent = crate::scmdb::agent(user_agent);
-    check(token, &|url, bearer| crate::scmdb::fetch_answer(&agent, url, bearer))
+/// The HoboSec client does not contact the token provider.
+pub fn check_live(_token: &Token, _user_agent: &str) -> Check {
+    Check::Offline
 }
 
 /// The stored token, or `None` without one, for a copy of the data, or where the store fails (reported).

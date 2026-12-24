@@ -335,16 +335,17 @@ pub struct Keeper {
     paths: Paths,
     secrets: Box<dyn SecretStore>,
     pasted: Mutex<Loaded>,
+    local_only: bool,
 }
 
 impl Keeper {
     pub fn new(paths: Paths) -> Keeper {
         let secrets = Box::new(SystemSecrets::from_host(&paths.host));
-        Keeper::with_store(paths, secrets)
+        Keeper { paths, secrets, pasted: Mutex::new(None), local_only: true }
     }
 
     pub fn with_store(paths: Paths, secrets: Box<dyn SecretStore>) -> Keeper {
-        Keeper { paths, secrets, pasted: Mutex::new(None) }
+        Keeper { paths, secrets, pasted: Mutex::new(None), local_only: false }
     }
 
     /// The store is asked only at first and after a change: asking can open a window of the system's wallet.
@@ -358,8 +359,12 @@ impl Keeper {
     }
 
     pub fn offer(&self) -> Offer {
-        let typed = self.paths.setting(super::remote::SETTING).unwrap_or_default();
-        let (host, port) = super::remote::resolve(&typed);
+        let (host, port) = if self.local_only {
+            (Host::Here, None)
+        } else {
+            let typed = self.paths.setting(super::remote::SETTING).unwrap_or_default();
+            super::remote::resolve(&typed)
+        };
         // The game on another computer: what this one has of the game does not count, only the pasted passphrase.
         if host != Host::Here {
             return Offer { passphrase: self.pasted(), port, host };

@@ -104,6 +104,7 @@ struct InFlight {
 
 /// The background of the game's texts.
 pub struct Watch {
+    local_only: bool,
     upkeep: Upkeep,
     net: Arc<dyn Net>,
     archive: Arc<dyn Archive>,
@@ -245,6 +246,7 @@ impl Watch {
             net,
             archive,
             recipes,
+            local_only: false,
             game_version: Arc::new(crate::stock_fetch::live_build),
             game_running: crate::mission_log::game_running,
             archive_free: crate::archive_lock::may_read_installed,
@@ -274,6 +276,13 @@ impl Watch {
             #[cfg(test)]
             fail_spawn: false,
         }
+    }
+
+    /// Keeps the local catalog and game notes current without remote translation or catalog maintenance.
+    pub fn with_local_only(mut self) -> Self {
+        self.local_only = true;
+        self.upkeep.local_only = true;
+        self
     }
 
     /// The same watch, which builds the catalog of the contract data anew once after each finished patch, before
@@ -378,7 +387,7 @@ impl Watch {
         if recipes && crate::net::offline_in(&paths.host) {
             self.recipes_next = now + RECIPES_RETRY_SECONDS;
         }
-        let offline = crate::net::offline_in(&paths.host);
+        let offline = self.local_only || crate::net::offline_in(&paths.host);
         let recipes = recipes && !offline;
         let craft = match (&self.craft, &self.catalog) {
             (Some(behind), Some(build)) if now >= self.craft_next && !offline => {

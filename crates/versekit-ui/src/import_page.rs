@@ -71,6 +71,7 @@ enum Answer {
 
 /// The part of the page that reads in a stand.
 pub struct ImportState {
+    pub(crate) local_only: bool,
     stage: Stage,
     dialog: Option<file_dialog::Pending>,
     working: Option<Receiver<Answer>>,
@@ -82,7 +83,7 @@ pub struct ImportState {
 
 impl Default for ImportState {
     fn default() -> Self {
-        ImportState { stage: Stage::Empty, dialog: None, working: None, taking: false, notice: None }
+        ImportState { local_only: false, stage: Stage::Empty, dialog: None, working: None, taking: false, notice: None }
     }
 }
 
@@ -263,7 +264,9 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ImportState, host: &Host) 
         let filters: file_dialog::Filters = &[("JSON", &["json"]), (every.as_str(), &["*"])];
         state.dialog = Some(file_dialog::open_file(ui.ctx(), &t("s_be_ein"), filters, None));
     }
-    ui.add(egui::Label::new(RichText::new(t("s_be_erkannt")).small().color(color(scheme.sub))).wrap());
+    if !state.local_only {
+        ui.add(egui::Label::new(RichText::new(t("s_be_erkannt")).small().color(color(scheme.sub))).wrap());
+    }
     ui.add_space(10.0);
     // A thread reads the file or takes the entries over: the line stands where the preview will.
     let reading = state.working.is_some() && !state.taking;
@@ -281,14 +284,8 @@ pub fn show(ui: &mut Ui, scheme: &Scheme, state: &mut ImportState, host: &Host) 
             ui.add(egui::Label::new(RichText::new(t("s_vorschau_leer_h")).small().color(color(scheme.sub))).wrap());
         }
         Stage::Unknown => {
-            widgets::status_box(
-                ui,
-                scheme,
-                scheme.red_text(),
-                "circle-x",
-                &t("s_be_unbekannt"),
-                &t("s_be_unbekannt_h"),
-            );
+            let help = if state.local_only { String::new() } else { t("s_be_unbekannt_h") };
+            widgets::status_box(ui, scheme, scheme.red_text(), "circle-x", &t("s_be_unbekannt"), &help);
         }
         Stage::Wishlist => {
             widgets::status_box(ui, scheme, scheme.gold, "triangle-alert", &t("s_be_leer"), &t("s_be_leer_h"));
@@ -307,9 +304,11 @@ fn show_preview(ui: &mut Ui, scheme: &Scheme, state: &mut ImportState, host: &Ho
     ui.scope(|ui| {
         ui.horizontal(|row| {
             row.label(RichText::new(t("s_be_vorschau")).strong());
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                row.label(RichText::new(kind_name(kind)).small().color(color(scheme.accent)));
-            });
+            if !state.local_only || kind == Kind::Own {
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    row.label(RichText::new(kind_name(kind)).small().color(color(scheme.accent)));
+                });
+            }
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|row| {

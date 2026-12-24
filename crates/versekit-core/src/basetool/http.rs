@@ -18,9 +18,8 @@
 //! Sending one request (`basetool._http`). Refusals come back as a status,
 //! not as an error; only a network failure is `NETWORK`.
 //!
-//! TLS through rustls with the ring provider; the certificate is checked by
-//! the system (Windows, macOS) or against the system's root store (Linux).
-//! Plain `http` only to the own computer, where the test server runs.
+//! TLS through rustls with the ring provider and the Mozilla server roots.
+//! Local fixtures use plain HTTP on numeric loopback addresses.
 //! Redirects are not followed: the proof names exactly one address, and a
 //! redirect must not carry a token elsewhere.
 
@@ -28,7 +27,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::basetool::error::ApiError;
-use crate::basetool::jose::UrlParts;
 use crate::paths::Host;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -84,24 +82,38 @@ pub trait Transport: Send + Sync {
     fn send(&self, request: &Request) -> Result<Response, ApiError>;
 }
 
-fn loopback(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
 /// The real network.
 pub struct HttpTransport {
     agent: ureq::Agent,
-    /// For the own computer: no proxy of the environment.
-    local_agent: ureq::Agent,
-    /// The house switch "no network": only the own computer stays reachable.
     offline: bool,
+    loopback_only: bool,
 }
 
 impl HttpTransport {
     /// `ca`: certificate file of the test environment, otherwise empty.
     pub fn new(ca: &str, host: &Host) -> Result<HttpTransport, ApiError> {
+        Self::with_destination(ca, host, false)
+    }
+
+    /// Socket transport for local fixtures. Numeric loopback addresses keep DNS out of these tests.
+    pub fn loopback_fixture(host: &Host) -> Result<HttpTransport, ApiError> {
+        Self::with_destination("", host, true)
+    }
+
+    fn with_destination(ca: &str, host: &Host, loopback_only: bool) -> Result<HttpTransport, ApiError> {
         let roots = if ca.is_empty() {
-            ureq::tls::RootCerts::PlatformVerifier
+            // Chain and hostname validation use local trust anchors. OS verification can make its own requests
+            // for certificate metadata, even when the HTTP client itself never follows redirects.
+            static ROOTS: std::sync::OnceLock<ureq::tls::RootCerts> = std::sync::OnceLock::new();
+            ROOTS
+                .get_or_init(|| {
+                    let certs: Vec<_> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                        .iter()
+                        .map(|cert| ureq::tls::Certificate::from_der(cert.as_ref()))
+                        .collect();
+                    ureq::tls::RootCerts::new_with_certs(&certs)
+                })
+                .clone()
         } else {
             let pem = std::fs::read(ca).map_err(|e| ApiError::internal("CA_UNREADABLE", &e.to_string()))?;
             let certs: Vec<_> = ureq::tls::parse_pem(&pem)
@@ -120,35 +132,40 @@ impl HttpTransport {
             .root_certs(roots)
             .unversioned_rustls_crypto_provider(Arc::new(crate::net::tls_provider()))
             .build();
-        let agent = |proxy: bool| {
-            let builder = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .max_redirects(0)
-                // Only the headers the request names, none of ureq's own.
-                .accept(ureq::config::AutoHeaderValue::None)
-                .user_agent(ureq::config::AutoHeaderValue::None)
-                .accept_encoding(ureq::config::AutoHeaderValue::None)
-                .timeout_global(Some(TIMEOUT))
-                .tls_config(tls.clone());
-            // The own computer is never reached through a proxy of the
-            // environment: a made-up server stays on this computer.
-            let builder = if proxy { builder } else { builder.proxy(None) };
-            builder.build().new_agent()
-        };
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(!loopback_only)
+            .max_redirects(0)
+            .proxy(None)
+            .accept(ureq::config::AutoHeaderValue::None)
+            .user_agent(ureq::config::AutoHeaderValue::None)
+            .accept_encoding(ureq::config::AutoHeaderValue::None)
+            .timeout_global(Some(TIMEOUT))
+            .tls_config(tls)
+            .build()
+            .new_agent();
         let offline = host.var(crate::envvars::ENV_NO_NET).is_some_and(|v| !v.is_empty() && v != "0");
-        Ok(HttpTransport { agent: agent(true), local_agent: agent(false), offline })
+        Ok(HttpTransport { agent, offline, loopback_only })
     }
 }
 
 impl Transport for HttpTransport {
     fn send(&self, request: &Request) -> Result<Response, ApiError> {
-        let parts = UrlParts::split(&request.url).map_err(|_| ApiError::network("ValueError"))?;
-        let host = parts.hostname().unwrap_or_default();
-        if self.offline && !loopback(&host) {
+        if self.offline && !self.loopback_only {
             return Err(ApiError::network(crate::envvars::ENV_NO_NET));
         }
-        if parts.scheme != "https" && !(parts.scheme == "http" && loopback(&host)) {
-            return Err(ApiError::network("InsecureAddress"));
+        let allowed = if self.loopback_only {
+            request.url.strip_prefix("http://").is_some_and(|rest| {
+                rest.split(['/', '?'])
+                    .next()
+                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+                    .is_some_and(|addr| addr.ip().is_loopback())
+            })
+        } else {
+            crate::hobosec::org_url(&request.url)
+        };
+        if !allowed {
+            return Err(ApiError::network("UnapprovedAddress"));
         }
         let mut builder = ureq::http::Request::builder().method(request.method.as_str()).uri(request.url.as_str());
         for (name, value) in &request.headers {
@@ -156,8 +173,7 @@ impl Transport for HttpTransport {
         }
         let built =
             builder.body(request.body.clone().unwrap_or_default()).map_err(|_| ApiError::network("ValueError"))?;
-        let agent = if loopback(&host) { &self.local_agent } else { &self.agent };
-        let mut answer = agent.run(built).map_err(|e| ApiError::network(error_kind(&e)))?;
+        let mut answer = self.agent.run(built).map_err(|e| ApiError::network(error_kind(&e)))?;
         let status = answer.status().as_u16();
         let headers = answer
             .headers()
@@ -196,11 +212,14 @@ mod tests {
     use super::*;
     use crate::pypath::Flavor;
 
+    fn request(url: &str) -> Request {
+        Request { method: "GET".into(), url: url.into(), headers: vec![], body: None }
+    }
+
     #[test]
     fn no_net_and_plain_http_stay_local() {
         let host = Host::new(Flavor::Posix, &[(crate::envvars::ENV_NO_NET, "1")], "/");
         let transport = HttpTransport::new("", &host).unwrap();
-        let request = |url: &str| Request { method: "GET".into(), url: url.into(), headers: vec![], body: None };
         let refused = transport.send(&request("https://ingest.profit-base.online/exchange/v1")).unwrap_err();
         assert_eq!(
             (refused.code.as_str(), refused.problem_text("detail")),
@@ -208,6 +227,48 @@ mod tests {
         );
         let online = HttpTransport::new("", &Host::new(Flavor::Posix, &[], "/")).unwrap();
         let insecure = online.send(&request("http://example.org/")).unwrap_err();
-        assert_eq!(insecure.problem_text("detail"), Some("InsecureAddress"));
+        assert_eq!(insecure.problem_text("detail"), Some("UnapprovedAddress"));
+    }
+
+    #[test]
+    fn production_rejects_non_org_destinations_before_connecting() {
+        let transport = HttpTransport::new("", &Host::new(Flavor::native(), &[], "/")).unwrap();
+        for url in [
+            "http://127.0.0.1:9/ping",
+            "https://orga.hobosec.space:444/token",
+            "https://external.orga.hobosec.space/token",
+            "https://github.com/roadracer/VerseKit/releases",
+            "https://discord.gg/K8ECyhf4",
+        ] {
+            let error = transport.send(&request(url)).unwrap_err();
+            assert_eq!(error.problem_text("detail"), Some("UnapprovedAddress"), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_transport_returns_a_redirect_without_contacting_its_target() {
+        use std::io::{BufRead, Write};
+        use std::net::{Ipv4Addr, TcpListener};
+        let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        target.set_nonblocking(true).unwrap();
+        let from = format!("http://{}/device", origin.local_addr().unwrap());
+        let to = format!("http://{}/token", target.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = origin.accept().unwrap();
+            let reader = std::io::BufReader::new(&socket);
+            for line in reader.lines().map_while(Result::ok) {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            write!(socket, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let transport = HttpTransport::loopback_fixture(&Host::new(Flavor::native(), &[], "/")).unwrap();
+        let reply = transport.send(&request(&from)).unwrap();
+        assert_eq!(reply.status, 302);
+        assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        worker.join().unwrap();
     }
 }

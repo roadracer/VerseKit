@@ -711,14 +711,16 @@ impl SamplePage {
         }
         lap.lap("bauplaene");
 
-        // Translation: the source of each channel and how it stands; worked out again when the settings or the
-        // notes of the translation changed, else beside the window once a minute.
-        let files = [paths.settings_file(), paths.app_file(translation::NOTE_FILE)];
-        let key = (stamps(&files), lang);
-        let tile =
-            self.translation_memo.get_fresh(paths, key, TRANSLATION_FRESH, move |own| translation_tile(own, lang));
-        out.insert("uebersetzung", tile);
-        lap.lap("uebersetzung");
+        if !self.hobosec {
+            // Translation: the source of each channel and how it stands; worked out again when the settings or the
+            // notes of the translation changed, else beside the window once a minute.
+            let files = [paths.settings_file(), paths.app_file(translation::NOTE_FILE)];
+            let key = (stamps(&files), lang);
+            let tile =
+                self.translation_memo.get_fresh(paths, key, TRANSLATION_FRESH, move |own| translation_tile(own, lang));
+            out.insert("uebersetzung", tile);
+            lap.lap("uebersetzung");
+        }
 
         // Play time: all of it, and the last seven days.
         let spans = played_spans(paths);
@@ -744,40 +746,42 @@ impl SamplePage {
             .figure(playtime::as_text(total)),
         );
 
-        // Services: the servers of CIG (asked beside the window at most every five minutes), the Basetool,
-        // the update.
-        // The colors of 4.12: the accent where all is well, gold where something asks for a look.
-        let (cig, cig_tone) = match self.status_look.poll(paths, now as f64) {
-            Some(state) => (one("s_uv_cig", Arg::from(cig_word(lang, &state.word))), cig_tone(&state.word)),
-            // Not asked yet, or being asked right now: said apart, the tile shows a spinner for the second.
-            None if self.status_look.busy() => (t_in(lang, "s_uv_cig_fragt"), Tone::Plain),
-            None => (t_in(lang, "s_uv_cig_unbekannt"), Tone::Plain),
-        };
-        let mut details = Vec::new();
-        let mut tones = Vec::new();
-        let (basetool, linked) = match self.connection.wire() {
-            Some(wire) if wire.sync.linked() => match wire.sync.status().get().1.and_then(|s| s.last_sync) {
-                Some(at) => (one("s_uv_basetool", Arg::from(relative_age_in(lang, now as f64 - at))), true),
-                None => (t_in(lang, "s_uv_basetool_neu"), true),
-            },
-            _ => (t_in(lang, "s_uv_basetool_aus"), false),
-        };
-        // Whoever never switched an area of the Basetool on is told nothing about it.
-        if linked || versekit_core::basetool::scopes::enabled(paths) {
-            details.push(basetool);
-            tones.push(if linked { Tone::Good } else { Tone::Plain });
+        if !self.hobosec {
+            // Services: the servers of CIG (asked beside the window at most every five minutes), the Basetool,
+            // the update.
+            // The colors of 4.12: the accent where all is well, gold where something asks for a look.
+            let (cig, cig_tone) = match self.status_look.poll(paths, now as f64) {
+                Some(state) => (one("s_uv_cig", Arg::from(cig_word(lang, &state.word))), cig_tone(&state.word)),
+                // Not asked yet, or being asked right now: said apart, the tile shows a spinner for the second.
+                None if self.status_look.busy() => (t_in(lang, "s_uv_cig_fragt"), Tone::Plain),
+                None => (t_in(lang, "s_uv_cig_unbekannt"), Tone::Plain),
+            };
+            let mut details = Vec::new();
+            let mut tones = Vec::new();
+            let (basetool, linked) = match self.connection.wire() {
+                Some(wire) if wire.sync.linked() => match wire.sync.status().get().1.and_then(|s| s.last_sync) {
+                    Some(at) => (one("s_uv_basetool", Arg::from(relative_age_in(lang, now as f64 - at))), true),
+                    None => (t_in(lang, "s_uv_basetool_neu"), true),
+                },
+                _ => (t_in(lang, "s_uv_basetool_aus"), false),
+            };
+            // Whoever never switched an area of the Basetool on is told nothing about it.
+            if linked || versekit_core::basetool::scopes::enabled(paths) {
+                details.push(basetool);
+                tones.push(if linked { Tone::Good } else { Tone::Plain });
+            }
+            let own_version = versekit_core::edition::VERSION;
+            let on_offer = self.update_name();
+            let newer = !on_offer.is_empty() && versekit_core::version::is_newer(&on_offer, own_version);
+            details.push(if newer {
+                one("s_uv_update_da", Arg::from(on_offer.as_str()))
+            } else {
+                one("s_uv_update_aktuell", Arg::from(own_version))
+            });
+            tones.push(if newer { Tone::Warn } else { Tone::Good });
+            out.insert("dienste", Glance { tones, line_tone: cig_tone, ..glance(cig, details) });
+            lap.lap("dienste");
         }
-        let own_version = versekit_core::edition::VERSION;
-        let on_offer = self.update_name();
-        let newer = !on_offer.is_empty() && versekit_core::version::is_newer(&on_offer, own_version);
-        details.push(if newer {
-            one("s_uv_update_da", Arg::from(on_offer.as_str()))
-        } else {
-            one("s_uv_update_aktuell", Arg::from(own_version))
-        });
-        tones.push(if newer { Tone::Warn } else { Tone::Good });
-        out.insert("dienste", Glance { tones, line_tone: cig_tone, ..glance(cig, details) });
-        lap.lap("dienste");
 
         out.insert("raffinerie", refinery_tile_with_scan(paths, lang, now));
         lap.lap("raffinerie");

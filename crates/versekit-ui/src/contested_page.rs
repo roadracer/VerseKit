@@ -103,6 +103,7 @@ impl Tab {
 
 /// What the page keeps: the start of the cycle, the fetch of it, the typed start and the self timers.
 pub struct ContestedState {
+    local_only: bool,
     /// The tab that stands open (the window keeps it in a setting).
     pub tab: Tab,
     /// Where the start is kept; without it (the preview) it lives in the window only.
@@ -151,6 +152,14 @@ impl Default for ContestedState {
 }
 
 impl ContestedState {
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        if local_only {
+            self.net = None;
+        }
+        self
+    }
+
     /// The start and the typed start of the data folder; the page fetches over the real net.
     pub fn with_files(paths: &Paths) -> ContestedState {
         #[cfg(not(test))]
@@ -248,6 +257,7 @@ impl ContestedState {
         }
         ContestedState {
             tab: Tab::Hangar,
+            local_only: false,
             paths,
             net,
             kept,
@@ -665,8 +675,10 @@ fn maps_card(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         row.label(sub(scheme, t("s_cz_karte_von")));
-        if widgets::external_link(row, scheme, map.creator).clicked() {
-            row.ctx().open_url(egui::OpenUrl::new_tab(map.url));
+        if state.local_only {
+            row.label(map.creator);
+        } else if widgets::external_link(row, scheme, map.creator).clicked() {
+            crate::links::open_browser(row.ctx(), map.url);
         }
     });
 }
@@ -863,35 +875,37 @@ fn start_card(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
         if let Some(start) = state.start() {
             ui.add(egui::Label::new(tf("s_cz_abgeglichen", &[("0", Arg::from(contested::stamp(lang, start)))])).wrap());
         }
-        ui.horizontal_wrapped(|row| {
-            row.label(sub(scheme, t("s_cz_quelle")));
-            if state.kept.source() == Some(contested::StartSource::Hand) {
-                row.label(t("s_cz_quelle_hand"));
-            } else if widgets::external_link(row, scheme, &source_name).clicked() {
-                row.ctx().open_url(egui::OpenUrl::new_tab(contested::SOURCE_URL));
-            }
-        });
-        if state.kept.source() == Some(contested::StartSource::Hand) {
+        if !state.local_only {
             ui.horizontal_wrapped(|row| {
-                row.label(sub(scheme, t("s_cz_quelle_seite")));
-                if widgets::external_link(row, scheme, &source_name).clicked() {
-                    row.ctx().open_url(egui::OpenUrl::new_tab(contested::SOURCE_URL));
+                row.label(sub(scheme, t("s_cz_quelle")));
+                if state.kept.source() == Some(contested::StartSource::Hand) {
+                    row.label(t("s_cz_quelle_hand"));
+                } else if widgets::external_link(row, scheme, &source_name).clicked() {
+                    crate::links::open_browser(row.ctx(), contested::SOURCE_URL);
                 }
             });
+            if state.kept.source() == Some(contested::StartSource::Hand) {
+                ui.horizontal_wrapped(|row| {
+                    row.label(sub(scheme, t("s_cz_quelle_seite")));
+                    if widgets::external_link(row, scheme, &source_name).clicked() {
+                        crate::links::open_browser(row.ctx(), contested::SOURCE_URL);
+                    }
+                });
+            }
+            let line = if state.job.is_some() {
+                t("s_cz_holt")
+            } else if state.failed {
+                t("s_cz_holen_fehl")
+            } else if state.offline && state.kept.site.is_none() {
+                t("s_cz_netz_aus")
+            } else if state.kept.site.is_none() {
+                t("s_cz_nie")
+            } else {
+                let at = contested::when(lang, state.kept.fetched as i64, contested::now() as i64);
+                tf("s_cz_geholt", &[("0", Arg::from(at))])
+            };
+            ui.add(egui::Label::new(sub(scheme, line)).wrap());
         }
-        let line = if state.job.is_some() {
-            t("s_cz_holt")
-        } else if state.failed {
-            t("s_cz_holen_fehl")
-        } else if state.offline && state.kept.site.is_none() {
-            t("s_cz_netz_aus")
-        } else if state.kept.site.is_none() {
-            t("s_cz_nie")
-        } else {
-            let at = contested::when(lang, state.kept.fetched as i64, contested::now() as i64);
-            tf("s_cz_geholt", &[("0", Arg::from(at))])
-        };
-        ui.add(egui::Label::new(sub(scheme, line)).wrap());
         ui.add_space(6.0);
         ui.add(egui::Label::new(sub(scheme, t("s_cz_hand_kopf"))).wrap());
         ui.horizontal_wrapped(|row| {

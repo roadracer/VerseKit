@@ -32,7 +32,7 @@ pub const IS_TEST_BUILD: bool = cfg!(feature = "test-build");
 pub const VERSION: &str = env!("VERSEKIT_VERSION");
 
 /// This fork distributes manual releases. A manual release page disables the upstream updater for the build.
-pub const MANUAL_RELEASE_PAGE: Option<&str> = Some("https://github.com/roadracer/VerseKit/releases");
+pub const MANUAL_RELEASE_PAGE: Option<&str> = Some(crate::hobosec::RELEASES);
 
 /// Whether `own` is the version of this test build, which stands for the coming release: the updater treats it like a
 /// finished version that lies below that release.

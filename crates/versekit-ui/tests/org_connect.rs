@@ -95,7 +95,7 @@ fn check_org_connection(choice: Choice, connected: &str, rights: &str) {
     theme::set_thread_current("krt");
     let (server, url) = start();
     let dir = versekit_core::testdir::Dir::new("orga-seite");
-    let transport = Arc::new(HttpTransport::new("", &Host::new(Flavor::native(), &[], "/")).unwrap());
+    let transport = Arc::new(HttpTransport::loopback_fixture(&Host::new(Flavor::native(), &[], "/")).unwrap());
     let client = OrgClient::new(transport, "5.4.0");
     let store = Store::in_folder(&dir.path().to_string_lossy());
     let hub = Hub::with_min_interval(client, store, system_clock(), Duration::from_millis(50));
@@ -192,7 +192,7 @@ fn a_member_connects_an_org_server_outside_the_test() {
     set_thread_language(Choice::De);
     theme::set_thread_current("krt");
     let dir = versekit_core::testdir::Dir::new("orga-seite-extern");
-    let transport = Arc::new(HttpTransport::new("", &Host::new(Flavor::native(), &[], "/")).unwrap());
+    let transport = Arc::new(HttpTransport::loopback_fixture(&Host::new(Flavor::native(), &[], "/")).unwrap());
     let client = OrgClient::new(transport, "5.4.0");
     let store = Store::in_folder(&dir.path().to_string_lossy());
     let hub = Hub::with_min_interval(client, store, system_clock(), Duration::from_millis(50));

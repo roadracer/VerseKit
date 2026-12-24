@@ -87,7 +87,9 @@ impl SamplePage {
         self.stats = stats;
         // The sync reads and writes its files in the folder of the window: it follows. A connection
         // an embedding program gave the storage stays as it is.
-        if !self.storage_given {
+        if self.hobosec {
+            self.connect_orgs(&paths);
+        } else if !self.storage_given {
             match self.real_basetool.clone() {
                 // A tool connected the real Basetool under its own name: it stays so, bookings lock included.
                 Some((keyname, book_lock)) => {

@@ -565,17 +565,12 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     // The scheme is decided by the settings that are loaded below.
     theme::set_current(theme::DEFAULT);
     let copy = root.is_some();
-    let mut page = match paths {
-        Some(paths) => SamplePage::with_settings(paths),
-        None => SamplePage::preview(),
-    };
+    let mut page = SamplePage::hobosec_window(paths);
     let wiring = wiring(args, crate::custom_home(), &Host::current());
     // On the user's own data the switch for the start with the system writes the real entry; on a copy it
     // writes into the copy, with a command that starts the program on the copy; elsewhere there is none.
     if wiring.own {
         page.use_autostart(autostart::real(), crate::autostart_command(&[]));
-        // What this window recognises counts for the daily report (off with the switch, as the report).
-        page.count_usage_here();
     } else if !page
         .use_copy_autostart(&std::env::current_exe().unwrap_or_default(), std::env::var("APPIMAGE").ok().as_deref())
     {
@@ -602,9 +597,6 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     if first_start.is_none() || !page.open_setup_if_needed() {
         // The browser extension can send the hangar (Mein Hangar › Kopplung verwalten).
         page.start_hangar_delivery();
-        if args.iter().any(|a| a == "--test-empfaenger") {
-            page.use_test_receiver();
-        }
         // The mission log reads the game logs in the background.
         page.start_contract_scan();
     }
@@ -615,16 +607,6 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     }
     // The backup made at the first start of this version is told once (after the assistant, when one is open).
     page.open_first_backup_hint();
-    // A crash of the last run is told once, after the notes above; sending its report is up to the player.
-    page.open_crash_hint();
-    // What a removed feature left is taken away; a player who used it gets one note why it is gone.
-    page.open_retired_notice();
-    // The one note about a star on GitHub, when it is due; it waits behind the notes above.
-    page.open_star_hint();
-    // The one question whether the daily usage report may go out: only for the player's own data, once.
-    if wiring.own {
-        page.open_usage_question();
-    }
     let (width, height) = font_size::BASE_MIN_SIZE;
     let mut viewport = base_viewport(copy, (width, height));
     let mut placing: Option<Placing> = None;
@@ -689,8 +671,8 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
 
 /// Where the report page sends to: the built-in target on the player's own data only; a copy of the data (`copy`)
 /// and a data folder named from outside (`custom_home`) send nothing.
-fn report_target(copy: bool, custom_home: bool, host: &Host) -> Target {
-    Target::for_run(host, !copy && !custom_home)
+fn report_target(_copy: bool, _custom_home: bool, _host: &Host) -> Target {
+    Target::off()
 }
 
 /// What the main window of a start with `args` is wired to: `own` when it runs on the player's own data (the
@@ -986,8 +968,8 @@ mod tests {
     #[test]
     fn the_report_is_sent_only_from_the_players_own_data() {
         let host = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
-        assert!(report_target(false, false, &host).available(), "own data: the report can be sent");
-        assert_eq!(report_target(false, false, &host), Target::from_host(&host));
+        assert!(!report_target(false, false, &host).available(), "own data: reports are disabled");
+        assert_eq!(report_target(false, false, &host), Target::off());
         assert!(!report_target(true, false, &host).available(), "a copy of the data sends nothing");
         assert!(!report_target(false, true, &host).available(), "a data folder named from outside sends nothing");
         assert!(!report_target(true, true, &host).available());
@@ -998,7 +980,7 @@ mod tests {
     fn the_window_of_a_copy_sends_no_report_and_touches_nothing_of_the_player() {
         let host = Host::new(versekit_core::pypath::Flavor::native(), &[], "/");
         let own = wiring(&["--hauptfenster".to_string()], false, &host);
-        assert!(own.own && own.report.available(), "own data: start with the system, updates, report");
+        assert!(own.own && !own.report.available(), "own data keeps restart wiring, reports are disabled");
         let copy = wiring(&crate::main_window_args(Some("C:/kopie")), false, &host);
         assert!(!copy.own && !copy.report.available(), "a copy of the data");
         let named = wiring(&["--hauptfenster".to_string()], true, &host);

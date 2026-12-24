@@ -930,6 +930,7 @@ pub struct Job {
 /// The clocks of the background (`texte_*` of the 4.12 watcher).
 #[derive(Clone, Debug, Default)]
 pub struct Upkeep {
+    pub(crate) local_only: bool,
     pub texts_next: f64,
     pub stock_next: f64,
     pub file_next: f64,
@@ -1017,7 +1018,7 @@ impl Upkeep {
             return None;
         }
         // Only for a player who finished the setup: the assistant asks them itself.
-        if now >= self.default_next && crate::setup::is_configured(paths) && default_due(paths) {
+        if !self.local_only && now >= self.default_next && crate::setup::is_configured(paths) && default_due(paths) {
             self.default_next = now + TEXTS_POLL_SECONDS;
             self.running = true;
             return Some(Job {

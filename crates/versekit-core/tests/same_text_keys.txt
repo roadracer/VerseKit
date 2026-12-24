@@ -194,6 +194,7 @@ s_al_autostart
 s_dk_fankit_kopf
 hf_discord
 hf_github
+hf_verbindungen
 b_system
 b_v_exe
 b_v_appimage

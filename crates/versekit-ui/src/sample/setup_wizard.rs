@@ -237,10 +237,16 @@ impl SamplePage {
         // Whoever went on without the game once and has it now starts with all the steps, as in 4.12.
         let without_game = found.is_none() && paths.is_some_and(|p| p.setting_bool(setup::WITHOUT_GAME, false));
         let game_text = found.clone().unwrap_or_default();
-        let steps =
+        let mut steps =
             if short { setup::short_steps(without_game) } else { setup::steps(without_game, self.start_possible()) };
+        if self.hobosec {
+            steps.retain(|step| *step != Step::Texts);
+        }
         // Whoever never chose a translation sees the switches of the notes as the default sets them.
-        if !short && let Some(p) = paths.filter(|p| game_texts::default_due(p)) {
+        if !short
+            && !self.hobosec
+            && let Some(p) = paths.filter(|p| game_texts::default_due(p))
+        {
             game_texts::set_default_notes(p);
         }
         let flag = |key: &str, default: bool| paths.map_or(default, |p| p.setting_bool(key, default));
@@ -567,7 +573,8 @@ impl SamplePage {
                 ui.add_space(8.0);
                 // What is new, in the words of the announcement (one place for the wording: the language files).
                 ui.label(RichText::new(tf("as_neu_titel", &[("0", Arg::from(setup::VERSION))])).strong());
-                for key in ["as_neu_1", "as_neu_2", "as_neu_3", "as_neu_4", "as_neu_5", "as_neu_6"] {
+                let news = ["as_neu_1", "as_neu_2", "as_neu_3", "as_neu_4", "as_neu_5", "as_neu_6"];
+                for key in news.into_iter().take(if self.hobosec { 4 } else { news.len() }) {
                     Self::paragraph(ui, scheme, &t(key), false);
                 }
                 ui.add_space(8.0);
@@ -626,7 +633,12 @@ impl SamplePage {
             Step::Start => self.step_start(ui, scheme, wizard),
             Step::Texts => self.step_texts(ui, scheme, wizard),
             Step::Connections => {
-                Self::step_connections(ui, scheme);
+                if self.hobosec {
+                    widgets::heading(ui, scheme, versekit_core::hobosec::NAME);
+                    Self::paragraph(ui, scheme, versekit_core::hobosec::ORG, false);
+                } else {
+                    Self::step_connections(ui, scheme);
+                }
                 self.streamdeck.consent_part(ui, scheme);
             }
             Step::Done => {
@@ -667,7 +679,9 @@ impl SamplePage {
                     }
                 }
                 ui.add_space(8.0);
-                Self::paragraph(ui, scheme, &t("as_datenschutz"), true);
+                if !self.hobosec {
+                    Self::paragraph(ui, scheme, &t("as_datenschutz"), true);
+                }
                 self.done_modules(ui, scheme);
                 ui.add_space(8.0);
                 // The gear of the overlay opens the window with the list.
@@ -804,6 +818,9 @@ impl SamplePage {
         let at = wizard.steps.get(wizard.state.step).copied();
         wizard.without_game = without_game;
         wizard.steps = setup::steps(without_game, self.start_possible());
+        if self.hobosec {
+            wizard.steps.retain(|step| *step != Step::Texts);
+        }
         wizard.state = settings::WizardState::new(wizard.steps.len());
         for (k, step) in wizard.steps.iter().enumerate() {
             wizard.state.done[k] = before.iter().any(|(s, done)| s == step && *done) && k + 1 < wizard.steps.len();
@@ -984,6 +1001,9 @@ impl SamplePage {
         Self::paragraph(ui, scheme, &t("s_mo_lead"), true);
         let mut flipped = false;
         for (group, _) in versekit_core::modules::SWITCHABLE {
+            if self.hobosec && group == "basetool" {
+                continue;
+            }
             let Some(store) = &self.store else { return };
             let title = t(versekit_core::modules::label(group));
             let hint = tf("s_mo_enthaelt", &[("0", Arg::from(crate::modules_page::pages_of(group).as_str()))]);

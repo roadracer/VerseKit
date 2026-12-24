@@ -178,23 +178,55 @@ pub fn shipped_title() -> String {
     format!("VerseKit {}", numbers_of(env!("CARGO_PKG_VERSION")))
 }
 
-/// The profile file with [`shipped_title`] as the name in its top manifest.
+/// The release profile with the shipped title and the supported keys.
 pub fn with_shipped_title(file: &[u8]) -> std::io::Result<Vec<u8>> {
     let entries = versekit_core::zip::entries(file).map_err(|e| std::io::Error::other(e.0))?;
     let mut zip = versekit_core::zip::Builder::new((2026, 1, 1, 0, 0, 0));
     for entry in &entries {
         let mut bytes = versekit_core::zip::read(file, entry).map_err(|e| std::io::Error::other(e.0))?;
         let parts: Vec<&str> = entry.name.split('/').collect();
-        if let [folder, "manifest.json"] = parts[..]
-            && folder.ends_with(".sdProfile")
-        {
+        if parts.last() == Some(&"manifest.json") {
             let mut value: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-            value["Name"] = json!(shipped_title());
+            if let [folder, "manifest.json"] = parts[..]
+                && folder.ends_with(".sdProfile")
+            {
+                value["Name"] = json!(shipped_title());
+            }
+            if let Some(controllers) = value.get_mut("Controllers").and_then(Value::as_array_mut) {
+                for controller in controllers {
+                    if let Some(actions) = controller.get_mut("Actions").and_then(Value::as_object_mut) {
+                        actions.retain(|_, key| supported_profile_key(key));
+                    }
+                }
+            }
             bytes = serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?;
         }
         zip.add(&entry.name, &bytes).map_err(|e| std::io::Error::other(e.0))?;
     }
     zip.finish().map_err(|e| std::io::Error::other(e.0))
+}
+
+fn supported_profile_key(key: &Value) -> bool {
+    let uuid = key.get("UUID").and_then(Value::as_str).unwrap_or_default();
+    if Action::ALL.into_iter().any(|action| !action.shipped() && action.uuid() == uuid)
+        || key.pointer("/Settings/seite").and_then(Value::as_str).is_some_and(versekit_core::hobosec::retired_page)
+    {
+        return false;
+    }
+    // Older supplied profiles used Stream Deck's generic hotkey for these two actions.
+    uuid != "com.elgato.streamdeck.system.hotkey"
+        || !key
+            .get("States")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|state| state.get("Title").and_then(Value::as_str))
+            .any(|title| {
+                matches!(
+                    title.replace('\n', " ").as_str(),
+                    "Handle suchen" | "Handle search" | "Staffellager scannen" | "Scan unit stock"
+                )
+            })
 }
 
 /// Why a source profile file (named as the first edition) may not be shipped; `None` when it may.
@@ -218,6 +250,7 @@ fn manifest_of(profiles: &[String], edition: u32) -> Value {
     let en = |key: &str| language::t_in(Lang::En, key);
     let actions: Vec<Value> = Action::ALL
         .iter()
+        .filter(|action| action.shipped())
         .map(|action| {
             let id = action.id();
             let mut entry = json!({
@@ -280,7 +313,7 @@ fn manifest_of(profiles: &[String], edition: u32) -> Value {
         "Version": version(),
         "Author": "Xharig",
         "Description": en("sd_m_beschreibung"),
-        "URL": "https://versekit.xharig.com",
+        "URL": versekit_core::hobosec::REPOSITORY,
         "UUID": streamdeck::PLUGIN_UUID,
         "Icon": "images/plugin",
         "Category": "VerseKit",
@@ -303,7 +336,7 @@ pub fn localization(lang: Lang) -> Value {
     out.insert("Name".into(), json!("VerseKit"));
     out.insert("Description".into(), json!(language::t_in(lang, "sd_m_beschreibung")));
     out.insert("Category".into(), json!("VerseKit"));
-    for action in Action::ALL {
+    for action in Action::ALL.into_iter().filter(|action| action.shipped()) {
         let mut entry = json!({
             "Name": language::t_in(lang, &action.label_key()),
             "Tooltip": language::t_in(lang, &action.tooltip_key()),
@@ -319,6 +352,7 @@ pub fn localization(lang: Lang) -> Value {
     let mut words = serde_json::Map::new();
     let keys = Action::ALL
         .iter()
+        .filter(|action| action.shipped())
         .flat_map(|a| [a.label_key(), a.tooltip_key()])
         .chain(trigger_text_keys().into_iter().map(String::from));
     for key in keys.chain(std::iter::once("sd_m_beschreibung".to_string())) {
@@ -404,7 +438,7 @@ pub fn files(profiles: &[String]) -> Vec<(String, Vec<u8>)> {
     for lang in Lang::ALL {
         out.push((format!("{}.json", lang.code()), pretty(&localization(lang))));
     }
-    for action in Action::ALL {
+    for action in Action::ALL.into_iter().filter(|action| action.shipped()) {
         out.push((format!("images/actions/{}.svg", action.id()), list_symbol(action.icon()).into_bytes()));
         out.push((format!("images/keys/{}.png", action.id()), key_picture(action)));
         if trigger_keys(action).is_some() {
@@ -508,9 +542,9 @@ mod tests {
     fn the_manifest_names_every_action_once_with_its_files() {
         let manifest = manifest(&[]);
         let actions = manifest["Actions"].as_array().expect("actions");
-        assert_eq!(actions.len(), Action::ALL.len());
+        assert_eq!(actions.len(), Action::ALL.into_iter().filter(|action| action.shipped()).count());
         let files: Vec<String> = files(&[]).into_iter().map(|(n, _)| n).collect();
-        for action in Action::ALL {
+        for action in Action::ALL.into_iter().filter(|action| action.shipped()) {
             let entry = actions.iter().find(|a| a["UUID"] == action.uuid()).expect("in the manifest");
             let icon = format!("{}.svg", entry["Icon"].as_str().expect("path"));
             assert!(files.contains(&icon), "{icon}");
@@ -651,7 +685,7 @@ mod tests {
     fn the_manifest_is_translated_into_german_and_english() {
         for lang in Lang::ALL {
             let local = localization(lang);
-            for action in Action::ALL {
+            for action in Action::ALL.into_iter().filter(|action| action.shipped()) {
                 assert_eq!(local[action.uuid()]["Name"], language::t_in(lang, &action.label_key()));
             }
         }

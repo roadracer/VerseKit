@@ -163,20 +163,9 @@ pub(crate) fn switched_off(host: &crate::paths::Host) -> bool {
     crate::net::offline_in(host)
 }
 
-/// The function object for real requests: one connection pool, the time limit
-/// of `scmdb`, `user_agent` as the name of the program. With `VERSEKIT_NO_NET`
-/// set for the process, nothing is requested.
-pub fn live_fetcher(user_agent: &str) -> impl Fn(&str) -> Result<Vec<u8>, FetchError> + Sync + use<> {
-    fetcher(user_agent, crate::net::offline())
-}
-
-fn fetcher(user_agent: &str, off: bool) -> impl Fn(&str) -> Result<Vec<u8>, FetchError> + Sync + use<> {
-    let agent = (!off).then(|| scmdb::agent(user_agent));
-    // The player's UEX token goes with the requests to UEX, where one is set (`uex_token`).
-    move |url: &str| match &agent {
-        Some(agent) => crate::uex_token::fetch_through(url, &|url, bearer| scmdb::fetch_answer(agent, url, bearer)),
-        None => Err(FetchError::Offline),
-    }
+/// Fetcher for catalog consumers. The HoboSec client uses only local catalogs.
+pub fn live_fetcher(_user_agent: &str) -> impl Fn(&str) -> Result<Vec<u8>, FetchError> + Sync + use<> {
+    |_: &str| Err(FetchError::Offline)
 }
 
 /// Fetches an address and returns the list of its `data` field (`uex.fetch`):
@@ -1398,7 +1387,7 @@ mod tests {
     #[test]
     fn the_network_switch_stops_everything() {
         // The function object of a switched-off program asks for nothing.
-        let off = fetcher("VerseKit/0", true);
+        let off = live_fetcher("VerseKit/0");
         assert_eq!(off("https://api.uexcorp.uk/2.0/categories"), Err(FetchError::Offline));
         let folder = Folder::new();
         assert_eq!(update_goods_with(&folder.paths, at(NOW), &off), Outcome::Offline);
@@ -1581,46 +1570,6 @@ mod tests {
         assert_eq!(jsonio::dumps(&jsonio::loads(&mining).unwrap(), None, false), mining);
         let build = fs::read_to_string(format!("{dir}/{BUILD_FILE}")).unwrap();
         assert_eq!(jsonio::dumps(&jsonio::loads(&build).unwrap(), None, false), build);
-    }
-
-    /// Fetches the real lists. Needs a network; run with `--ignored`.
-    #[test]
-    #[ignore = "needs the network"]
-    fn live_goods_and_build() {
-        let folder = Folder::new();
-        let fetch = live_fetcher("VerseKit-test");
-        assert_eq!(update_build_with(&folder.paths, SystemTime::now(), &fetch), Outcome::Fresh);
-        let live = live_build(&folder.paths);
-        assert!(!live.is_empty());
-        let started = std::time::Instant::now();
-        assert_eq!(update_goods_with(&folder.paths, SystemTime::now(), &fetch), Outcome::Fresh);
-        let took = started.elapsed();
-        let text = folder.text(CATALOG_FILE).unwrap();
-        let value = jsonio::loads(&text).unwrap();
-        let count = |key: &str| match value.get(key) {
-            Some(Value::Array(rows)) => rows.len(),
-            _ => 0,
-        };
-        eprintln!("live {live}: {} parts, {} goods, {:?}", count("teile"), count("waren"), took);
-        assert!(count("teile") > 1000 && count("waren") > 50);
-        if let Some(dir) = python_data() {
-            let theirs = jsonio::loads(&fs::read_to_string(format!("{dir}/{CATALOG_FILE}")).unwrap()).unwrap();
-            let rows = |value: &Value, key: &str| match value.get(key) {
-                Some(Value::Array(rows)) => rows.iter().map(compact).collect::<Vec<_>>(),
-                _ => Vec::new(),
-            };
-            for key in ["teile", "waren"] {
-                let (mine, old) = (rows(&value, key), rows(&theirs, key));
-                let new: Vec<_> = mine.iter().filter(|row| !old.contains(row)).collect();
-                let gone: Vec<_> = old.iter().filter(|row| !mine.contains(row)).collect();
-                eprintln!("{key}: {} now, {} in 4.12, {} new, {} gone", mine.len(), old.len(), new.len(), gone.len());
-                eprintln!("  new: {:?}", &new[..new.len().min(10)]);
-                eprintln!("  gone: {:?}", &gone[..gone.len().min(10)]);
-                // What both have comes in the same order.
-                let shared: Vec<&String> = mine.iter().filter(|row| old.contains(row)).collect();
-                assert!(shared.iter().copied().eq(old.iter().filter(|row| mine.contains(row))), "{key}: order");
-            }
-        }
     }
 
     /// Fetches the real mining file of the build in `VERSEKIT_TEST_BUILD`.

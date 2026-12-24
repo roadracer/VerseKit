@@ -1072,51 +1072,16 @@ pub(crate) fn texts_phrase(notice: &versekit_core::game_texts::Notice) -> Phrase
     }
 }
 
-/// How often the thread of the stock lists looks at the live game build and the goods list.
-pub const STOCK_EVERY: Duration = Duration::from_secs(60);
-
 /// One round of the thread of the stock lists ([`stock_fetch::keep_with`]); nothing without the network. Whether
 /// the lock refused a write (a copy of the data): then asking again brings nothing.
 ///
 /// [`stock_fetch::keep_with`]: versekit_core::stock_fetch::keep_with
-pub(crate) fn keep_stock_once(
-    paths: &Paths,
-    now: std::time::SystemTime,
-    fetch: versekit_core::stock_fetch::Fetch<'_>,
-) -> bool {
+#[cfg(test)]
+fn keep_stock_once(paths: &Paths, now: std::time::SystemTime, fetch: versekit_core::stock_fetch::Fetch<'_>) -> bool {
     if versekit_core::net::offline_in(&paths.host) {
         return false;
     }
     versekit_core::stock_fetch::keep_with(paths, now, fetch).refused()
-}
-
-/// Keeps the live game build and the goods list current in a thread of its own, also while the main window is
-/// closed: the build in every round (asked for anew every twelve hours), so that every list fetched after it carries
-/// the build of the running game, and the goods list when it is due for that build. On a copy of the data, whose
-/// lock refuses the writes, the thread ends after telling them. `paths` are those of the thread ([`thread_paths`]).
-pub fn keep_stock(paths: Paths, guard: writeguard::State, news: Sender<News>, wake: impl Fn() + Send + 'static) {
-    let started = std::thread::Builder::new().name("lagerlisten".into()).spawn_with_language(move || {
-        writeguard::adopt(&guard);
-        let user_agent = versekit_core::basetool::config::user_agent(versekit_core::edition::VERSION);
-        let fetch = versekit_core::stock_fetch::live_fetcher(&user_agent);
-        loop {
-            let refused = keep_stock_once(&paths, std::time::SystemTime::now(), &fetch);
-            let denied = writeguard::take_denied();
-            if !denied.is_empty() {
-                if news.send(News::Denied(denied)).is_err() {
-                    return;
-                }
-                wake();
-            }
-            if refused {
-                return;
-            }
-            std::thread::sleep(STOCK_EVERY);
-        }
-    });
-    if let Err(error) = started {
-        errors::record("watcher.lagerlisten", &error);
-    }
 }
 
 /// Keeps the game's texts current in a thread of its own (`game_texts::watch`), also while the main window is
@@ -1204,7 +1169,7 @@ fn keep_texts_while(
             200 * 1024 * 1024,
         ));
         // The round of the log reads the catalog again when its file changed.
-        let mut watch = versekit_gamedata::texts_watch::watch(net);
+        let mut watch = versekit_gamedata::texts_watch::watch(net).with_local_only();
         let start = Instant::now();
         loop {
             let mut told = Vec::new();

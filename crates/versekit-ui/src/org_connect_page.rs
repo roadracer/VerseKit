@@ -29,6 +29,7 @@ use std::sync::Arc;
 use egui::{Align, Key, Layout, Rect, RichText, Ui, UiBuilder, vec2};
 use versekit_core::basetool::error::ApiError;
 use versekit_core::basetool::http::{HttpTransport, Request, Response, Transport};
+use versekit_core::hobosec;
 use versekit_core::language::{self, Arg, t, tf};
 use versekit_core::orgstd::areas::Areas;
 use versekit_core::orgstd::client::OrgClient;
@@ -70,6 +71,7 @@ pub struct OrgConnectState {
     areas: Areas,
     /// The preview with a made-up org: nothing goes out.
     sample: bool,
+    hobosec_only: bool,
     address: String,
     address_error: Option<String>,
     /// A login started from the field runs: when it connects, the field is emptied.
@@ -115,6 +117,7 @@ impl OrgConnectState {
             hub,
             areas: Areas::in_memory(),
             sample,
+            hobosec_only: false,
             address: String::new(),
             address_error: None,
             connecting: false,
@@ -156,7 +159,8 @@ impl OrgConnectState {
             Err(_) => Arc::new(Offline),
         };
         let client = OrgClient::new(transport, versekit_core::edition::VERSION).with_channel_gate(paths.sync_gate());
-        let mut state = OrgConnectState::with_hub(Hub::new(client, Store::in_folder(folder), system_clock()), false);
+        let mut state = OrgConnectState::with_hub(Hub::new(client, Store::hobosec(folder), system_clock()), false);
+        state.hobosec_only = true;
         state.paused = Some(paths.sync_gate());
         state
     }
@@ -239,7 +243,9 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut OrgConnectState) {
         _ => {}
     }
     let mut acts = Vec::new();
-    small(ui, &t("s_os_lead"), scheme.sub);
+    if !state.hobosec_only {
+        small(ui, &t("s_os_lead"), scheme.sub);
+    }
     if state.paused.as_ref().is_some_and(|paused| paused()) {
         small(ui, &t("s_os_f_testkanal"), scheme.yellow);
     }
@@ -312,6 +318,10 @@ fn privacy_card(ui: &mut Ui, scheme: &Scheme) {
 
 fn apply(state: &mut OrgConnectState, act: Act, ctx: &egui::Context, now: f64) {
     match act {
+        Act::Connect if state.hobosec_only => {
+            state.connecting = true;
+            state.hub.connect(hobosec::ORG);
+        }
         Act::Connect => match Origin::parse(&state.address) {
             Ok(_) => {
                 state.address_error = None;
@@ -350,7 +360,8 @@ fn apply(state: &mut OrgConnectState, act: Act, ctx: &egui::Context, now: f64) {
 fn new_card(ui: &mut Ui, scheme: &Scheme, state: &mut OrgConnectState, view: &View, now: f64, acts: &mut Vec<Act>) {
     widgets::card(ui, scheme, |ui| {
         ui.set_width(ui.available_width());
-        widgets::card_title(ui, scheme, &t("s_os_neu"));
+        let title = if state.hobosec_only { hobosec::NAME.to_string() } else { t("s_os_neu") };
+        widgets::card_title(ui, scheme, &title);
         if state.sample {
             small(ui, &t("s_os_beispiel"), scheme.sub);
         }
@@ -408,7 +419,15 @@ fn new_card(ui: &mut Ui, scheme: &Scheme, state: &mut OrgConnectState, view: &Vi
                     small(ui, &error_text(*error), scheme.yellow);
                     ui.add_space(6.0);
                 }
-                address_row(ui, scheme, state, acts);
+                if state.hobosec_only {
+                    small(ui, hobosec::ORG, scheme.sub);
+                    ui.add_space(6.0);
+                    if ui.add(button(&t("s_os_verbinden"), ButtonKind::Strong, scheme).icon("share-2")).clicked() {
+                        acts.push(Act::Connect);
+                    }
+                } else {
+                    address_row(ui, scheme, state, acts);
+                }
             }
         }
     });

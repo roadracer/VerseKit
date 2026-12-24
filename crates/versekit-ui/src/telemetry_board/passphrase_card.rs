@@ -72,9 +72,16 @@ impl PassphraseCard {
 
     /// `paths`: the program on its own data; the sample page stores and reads nothing. `refused`: the sentence of a
     /// refusal, where the page does not say it above.
-    pub(super) fn show(&mut self, ui: &mut Ui, scheme: &Scheme, paths: Option<&Paths>, refused: Option<&str>) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        scheme: &Scheme,
+        paths: Option<&Paths>,
+        refused: Option<&str>,
+        local_only: bool,
+    ) {
         let copy = paths.is_some_and(versekit_core::testmode::on_copy);
-        self.look(paths);
+        self.look(paths, local_only);
         crate::settings::setting_group(ui, scheme, &t("tm_kennwort_titel"));
         let mut wish = None;
         widgets::card(ui, scheme, |ui| {
@@ -87,7 +94,9 @@ impl PassphraseCard {
                 widgets::hint(ui, scheme, &t("tm_kennwort_kopie"));
                 return;
             }
-            self.address_field(ui, scheme, paths);
+            if !local_only {
+                self.address_field(ui, scheme, paths);
+            }
             let stored = matches!(self.stored, Some(Some(_)));
             ui.horizontal_wrapped(|row| {
                 let hint = t(if stored { "tm_kennwort_feld_gespeichert" } else { "tm_kennwort_feld" });
@@ -162,14 +171,14 @@ impl PassphraseCard {
         widgets::hint(ui, scheme, &t("tm_adresse_h"));
     }
 
-    fn look(&mut self, paths: Option<&Paths>) {
+    fn look(&mut self, paths: Option<&Paths>, local_only: bool) {
         let Some(paths) = paths else { return };
         if self.stored.is_none() {
             self.stored = Some(self.with_store(paths, |store| passphrase::load(paths, store)));
         }
         if self.source.is_none_or(|(at, _)| at.elapsed() >= LOOK_AGAIN) {
             let pasted = self.stored.as_ref().and_then(Option::as_ref);
-            let elsewhere = paths.setting(remote::SETTING).is_some();
+            let elsewhere = !local_only && paths.setting(remote::SETTING).is_some();
             let source = if elsewhere {
                 pasted.map(|_| Source::Pasted)
             } else {

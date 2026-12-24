@@ -104,7 +104,7 @@ fn writes_marks_blocks_tags_and_the_menu_line() {
     let lines: Vec<&str> = text.split('\n').collect();
     assert_eq!(
         lines[0],
-        "\u{feff}Frontend_PU_Version=Star Citizen 4.10\\nOther Tool v1\\nVerseKit v5.0.0 · versekit.xharig.com"
+        "\u{feff}Frontend_PU_Version=Star Citizen 4.10\\nOther Tool v1\\nVerseKit v5.0.0 · github.com/roadracer/VerseKit"
     );
     assert_eq!(lines[1], "Bounty_title_001=Kopfgeld <EM4>[BP 800 Rep +150 XP]</EM4>");
     assert!(lines[2].starts_with("Bounty_desc_001=Fang ihn.\\n\\n---"), "{}", lines[2]);
@@ -127,7 +127,7 @@ Bounty_title_001=Kopfgeld\n";
     let first = fx.text().lines().next().unwrap_or_default().to_string();
     assert_eq!(
         first,
-        "Frontend_PU_Version=Luftwerft 4.3\\nEnglish, Source: Data.p4k\\nVerseKit v5.0.0 · versekit.xharig.com"
+        "Frontend_PU_Version=Luftwerft 4.3\\nEnglish, Source: Data.p4k\\nVerseKit v5.0.0 · github.com/roadracer/VerseKit"
     );
     assert_eq!(menu_base("Kopf\\nVerseKit · versekit.xharig.com"), "Kopf", "without a version too");
     assert_eq!(
