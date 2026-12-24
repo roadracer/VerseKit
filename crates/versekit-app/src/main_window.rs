@@ -391,6 +391,7 @@ impl eframe::App for MainWindow {
             // folder locked): the overlay follows. Only a program that was never set up ends with the
             // assistant, as 4.12 does.
             if end.finished || self.page.is_set_up() {
+                versekit_overlay::release_startup_instance();
                 start_overlay(data.as_deref(), false);
             }
             if end.finished && end.overview {
@@ -423,8 +424,8 @@ fn start_overlay(data: Option<&str>, reopen: bool) {
     let _ = std::process::Command::new(program).args(overlay_args(data, reopen)).spawn();
 }
 
-/// The command line of the overlay this window starts: the mark that this window started it (this process holds
-/// the single instance, see `versekit_overlay::already_running`), the mark that it opens the main window again
+/// The command line of the overlay this window starts: the mark that this window started it (it should not hand
+/// over to this window), the mark that it opens the main window again
 /// (`reopen`, [`crate::REOPEN_MAIN_WINDOW`]), and the copy of the data if there is one.
 fn overlay_args(data: Option<&str>, reopen: bool) -> Vec<String> {
     let mut out = vec![crate::BY_MAIN_WINDOW.to_string()];

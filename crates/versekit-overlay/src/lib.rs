@@ -290,18 +290,23 @@ fn first_instance() -> bool {
 /// has nothing left to do. The first start of a sign-in takes the single instance here and goes on; a later one
 /// waits a little for the window of the first. ⚠ Never an end without a word: a window that takes no messages
 /// would neither come to the front nor bring up the main window.
-/// ⚠ Before anything else a start does (the assistant of a first start too): two quick starts would both get
-/// through otherwise. `by_main_window`: the overlay was started by the main window of this run (the end of the
-/// assistant, a restart); that main window holds the single instance and is no other run to hand over to.
+/// Before anything else a start does (the assistant of a first start too). An overlay started by the main window
+/// does not hand over to that main window. On Windows it takes the mutex the assistant or the old overlay releases.
 pub fn already_running(by_main_window: bool, log_to: LogTo<'_>) -> bool {
     let found = look_for_first(
         first_instance(),
-        by_main_window,
+        by_main_window && !cfg!(windows),
         || window_signal::find(Role::Overlay),
-        || window_signal::find(Role::Main).or_else(|| window_signal::find(Role::FirstBackup)),
+        || {
+            if by_main_window {
+                None
+            } else {
+                window_signal::find(Role::Main).or_else(|| window_signal::find(Role::FirstBackup))
+            }
+        },
         || std::thread::sleep(std::time::Duration::from_millis(200)),
     );
-    if found == Found::Silent {
+    if !cfg!(windows) && found == Found::Silent {
         NO_ANSWER.store(true, std::sync::atomic::Ordering::Relaxed);
         trail_start_notes();
     }
@@ -311,7 +316,32 @@ pub fn already_running(by_main_window: bool, log_to: LogTo<'_>) -> bool {
         return true;
     }
     let send = |overlay| window_signal::send(overlay, Signal::Overview);
-    settle(found, window_signal::answers, send, raise_with_front, |window| no_answer(window, log_to))
+    let overlay_found = matches!(found, Found::Overlay(_));
+    if settle(found, window_signal::answers, send, raise_with_front, |window| no_answer(window, log_to)) {
+        return true;
+    }
+    // If the previous start ended while we looked, the mutex can be acquired on this last attempt. A failed
+    // signal or a mutex still held without a window must never grant a second Windows instance.
+    if cfg!(windows) && (overlay_found || !first_instance()) {
+        tell_instance_unavailable(log_to);
+        return true;
+    }
+    false
+}
+
+/// The setup assistant keeps its main window while a separate overlay process takes over the startup mutex.
+pub fn release_startup_instance() {
+    #[cfg(windows)]
+    win::let_go_of_instance();
+}
+
+fn tell_instance_unavailable(log_to: LogTo<'_>) {
+    if let LogTo::Data(Some(root)) = log_to
+        && let Some(paths) = Paths::for_copy(Host::current(), root)
+    {
+        language::set_language(language::choice_of(&paths.settings()));
+    }
+    tell_with_title("VerseKit", &language::t("zweitstart_nicht_erreichbar"));
 }
 
 /// Brings the window `hwnd` of a running start up and gives it the front and the keyboard.
@@ -324,9 +354,8 @@ fn raise_with_front(hwnd: isize) {
 /// What a start does with what it found of a running start ([`look_for_first`]); true when it has nothing left to
 /// do. A window that does not take its messages (`answers`) is told to the player (`tell`, with that window). An
 /// overlay that
-/// answers is asked for the main window (`hand_over`); when it cannot be reached (it runs with more rights) this
-/// start goes on by itself, as the overlay does for a start after the first. Any other window that answers is
-/// brought to the front (`raise`).
+/// answers is asked for the main window (`hand_over`); a failed handover is left to the instance check. Any other
+/// window that answers is brought to the front (`raise`).
 fn settle(
     found: Found,
     answers: impl Fn(isize) -> bool,
@@ -401,8 +430,7 @@ fn end_run(window: isize) -> versekit_core::hung_end::Ending {
 /// Starts this program anew with the arguments of this start, which then ends: it lets go of the single instance
 /// first, which the new start takes.
 fn start_anew() {
-    #[cfg(windows)]
-    win::let_go_of_instance();
+    release_startup_instance();
     if let Ok(program) = std::env::current_exe() {
         let _ = std::process::Command::new(program).args(std::env::args().skip(1)).spawn();
     }
@@ -463,7 +491,7 @@ enum Found {
     /// A window of it without an overlay: the backup of the first start, or the main window with the setup
     /// assistant.
     Window(isize),
-    /// Nothing, although the single instance was taken and this start waited for its window: this start goes on.
+    /// Nothing, although the single instance was taken and this start waited for its window.
     Silent,
     /// Nothing: this start goes on.
     Nothing,
@@ -512,21 +540,28 @@ pub fn run(args: Args) -> eframe::Result {
     // Before the scale and any place are asked.
     #[cfg(windows)]
     win::dpi_aware();
-    // An overlay runs already: it brings up the main window, no second one
-    // starts. One started a moment before may not have its window yet: a
-    // later start waits for it a little.
+    // The standalone overlay also hands over to an existing overlay of its run.
     if args.probe.is_none() {
         let tries = if first_instance() { 1 } else { 10 };
         let log_to = if args.real || args.data.is_some() { LogTo::Data(args.data.as_deref()) } else { LogTo::Nowhere };
         for n in 0..tries {
             let found = window_signal::find(Role::Overlay).map_or(Found::Nothing, Found::Overlay);
+            let overlay_found = matches!(found, Found::Overlay(_));
             let send = |overlay| window_signal::send(overlay, Signal::Overview);
             if settle(found, window_signal::answers, send, |_| {}, |window| no_answer(window, log_to)) {
+                return Ok(());
+            }
+            if cfg!(windows) && overlay_found {
+                tell_instance_unavailable(log_to);
                 return Ok(());
             }
             if n + 1 < tries {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
+        }
+        if cfg!(windows) && !first_instance() {
+            tell_instance_unavailable(log_to);
+            return Ok(());
         }
     }
     // Where no close message of the system reaches this window from another process (all but Windows), the main

@@ -6678,6 +6678,7 @@
   "sich_datei_info": "Created on {0} with VerseKit {1}.\nContains {2} files: blueprint inventory, stock,\nmission log, watchlist and settings.\n\nTo restore: click \"Backup\" at the bottom of the\nprogram and pick this file. The folders inside\nmatch the program data folder; in an emergency,\nunpacking by hand works too.",
   "erst_sich_fenster": "VerseKit: backing up your data",
   "zweitstart_haengt_titel": "VerseKit is not responding",
+  "zweitstart_nicht_erreichbar": "VerseKit is already starting or its window cannot be reached. Try again in a moment.",
   "zweitstart_haengt_text": "VerseKit is already running but not responding.\n\nEnd and restart: End the old VerseKit and start it again. It is first asked to close; if it is still there after 10 seconds, it is ended forcibly. Anything not yet saved in the old window is lost.\n\nWait: The old VerseKit is left as it is; start VerseKit again later.",
   "zweitstart_andere_daten_text": "VerseKit is already running, but with another data folder (for example a test copy). A second VerseKit does not start next to it.\n\nEnd the running VerseKit (icon next to the clock, right click, Exit) and start VerseKit again afterwards.",
   "hauptfenster_haengt_titel": "The VerseKit window is not responding",

@@ -6678,6 +6678,7 @@
   "sich_datei_info": "Erstellt am {0} mit VerseKit {1}.\nEnthaelt {2} Dateien: Bauplan-Bestand, Lager,\nAuftrags-Protokoll, Merkliste und Einstellungen.\n\nZurueckholen: im Programm unten auf \"Sicherung\"\nklicken und diese Datei auswaehlen. Die Ordner\ndarin entsprechen dem Ablage-Ordner des Programms;\nim Notfall reicht auch Entpacken von Hand.",
   "erst_sich_fenster": "VerseKit: Sicherung deiner Daten",
   "zweitstart_haengt_titel": "VerseKit antwortet nicht",
+  "zweitstart_nicht_erreichbar": "VerseKit startet bereits oder sein Fenster ist gerade nicht erreichbar. Versuche es in einem Moment erneut.",
   "zweitstart_haengt_text": "VerseKit läuft schon, antwortet aber nicht.\n\nBeenden und neu starten: Das alte VerseKit beenden und neu starten. Es wird zuerst gebeten, sich zu schließen; ist es nach 10 Sekunden noch da, wird es hart beendet. Was im alten Fenster noch nicht gespeichert war, geht dabei verloren.\n\nWarten: Das alte VerseKit bleibt, wie es ist; starte VerseKit später noch einmal.",
   "zweitstart_andere_daten_text": "VerseKit läuft schon, aber mit einer anderen Datenablage (zum Beispiel einer Testkopie). Ein zweites VerseKit startet nicht daneben.\n\nBeende das laufende VerseKit (Symbol neben der Uhr, Rechtsklick, Beenden) und starte VerseKit danach neu.",
   "hauptfenster_haengt_titel": "Das VerseKit-Fenster antwortet nicht",

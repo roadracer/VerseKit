@@ -2501,7 +2501,7 @@ impl OverlayApp {
             (page && self.counter.as_deref() != Some("seite_vergessen")).then(|| (signal, Instant::now()));
         // Started a moment ago, still running and not yet marked: a second click starts no second one.
         let running = self.main_child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if running && self.started_main.is_some_and(|t| t.elapsed() < MAIN_STARTING) {
+        if running && (cfg!(windows) || self.started_main.is_some_and(|t| t.elapsed() < MAIN_STARTING)) {
             return;
         }
         // Counter check: the program given on the command line is passed over.

@@ -51,7 +51,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use versekit_core::overlay::{Hotkey, Pointer, Rect};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute, DwmSetWindowAttribute,
@@ -667,17 +669,31 @@ fn instance_name(desktop: &str, key: &str) -> String {
 /// Whether this is the first overlay of this run (sign-in, desktop, data folder): it holds a named mutex until
 /// it ends. A later start finds the mutex taken, also while the first one's window does not stand yet.
 pub fn first_instance() -> bool {
-    // Asked once per process: a second ask would find the mutex this process made itself.
-    static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FIRST.get_or_init(|| {
-        let name = wide(&instance_name(&desktop_name(), &versekit_core::window_signal::key()));
-        // SAFETY: the name lives for the call; the handle is kept until the process ends or lets it go.
-        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        // SAFETY: reads the error of the call just made.
-        let first = !handle.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
-        INSTANCE.store(handle as isize, Ordering::SeqCst);
-        first
-    })
+    if INSTANCE.load(Ordering::SeqCst) != 0 {
+        return true;
+    }
+    let Some(handle) = create_instance(&instance_name(&desktop_name(), &versekit_core::window_signal::key())) else {
+        return false;
+    };
+    INSTANCE.store(handle as isize, Ordering::SeqCst);
+    true
+}
+
+/// Keeps only the handle that created the object. A contender must not keep the mutex alive after the owner ends.
+fn create_instance(name: &str) -> Option<HANDLE> {
+    let name = wide(name);
+    // SAFETY: the name lives for the call. A returned handle belongs to the caller.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(handle)
+    }
 }
 
 /// The handle of the mutex of [`first_instance`], 0 before it was asked or after [`let_go_of_instance`].
@@ -689,7 +705,7 @@ pub fn let_go_of_instance() {
     let handle = INSTANCE.swap(0, Ordering::SeqCst);
     if handle != 0 {
         // SAFETY: the handle made by `first_instance`, closed once (the swap takes it).
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle as windows_sys::Win32::Foundation::HANDLE) };
+        unsafe { CloseHandle(handle as HANDLE) };
     }
 }
 
@@ -1316,27 +1332,19 @@ mod tests {
         assert_ne!(instance_name("Default", &a), instance_name("Default", &b), "two copies, two programs");
         assert_ne!(instance_name("Default", &a), instance_name("Default", ""), "a copy is not the user's own data");
         assert_eq!(instance_name("D", &a), format!("Local\\VerseKit.Overlay.{a}.D"));
-        // The names as the system takes them: a second mutex of the same name exists already, one of another
-        // key does not. (Names of this test alone: the mutex of a running program is never touched.)
-        let take = |name: &str| {
-            let wide = wide(name);
-            // SAFETY: the name lives for the call; the handle is closed by the caller.
-            let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
-            // SAFETY: reads the error of the call just made.
-            let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-            (handle, existed)
-        };
+        // The names of this test alone: the mutex of a running program is never touched.
         let run = std::process::id();
-        let first = take(&instance_name("Default", &format!("pruefung-{run}-a")));
-        let same = take(&instance_name("Default", &format!("pruefung-{run}-a")));
-        let other = take(&instance_name("Default", &format!("pruefung-{run}-b")));
-        assert!(!first.0.is_null() && !first.1, "the first one makes it");
-        assert!(same.1, "a second start on the same data finds it taken");
-        assert!(!other.1, "a start on another copy does not");
-        for (handle, _) in [first, same, other] {
-            // SAFETY: handles made above.
-            unsafe { CloseHandle(handle) };
-        }
+        let name = instance_name("Default", &format!("pruefung-{run}-a"));
+        let first = create_instance(&name).expect("first start takes the mutex");
+        assert!(create_instance(&name).is_none(), "a second start on the same data finds it taken");
+        let other = create_instance(&instance_name("Default", &format!("pruefung-{run}-b")))
+            .expect("a start on another copy takes another mutex");
+        // SAFETY: handles made above, each closed once.
+        unsafe { CloseHandle(first) };
+        unsafe { CloseHandle(other) };
+        let next = create_instance(&name).expect("the unsuccessful start did not keep the mutex alive");
+        // SAFETY: handle made above, closed once.
+        unsafe { CloseHandle(next) };
     }
 
     #[test]
