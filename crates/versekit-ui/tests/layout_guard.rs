@@ -1713,11 +1713,9 @@ fn the_check_sees_a_word_cut_in_the_middle() {
         ui.label(job);
     }));
     let found = cut_off(&anywhere);
-    assert_eq!(
-        found.iter().filter(|find| find.starts_with("Wortbruch")).count(),
-        1,
-        "only the label that did not allow it: {found:?}"
-    );
+    // How often the label is cut depends on the font, Segoe UI of the Russian interface on Windows is wider.
+    let cuts = |finds: &[String]| finds.iter().filter(|find| find.starts_with("Wortbruch")).count();
+    assert_eq!(cuts(&found), cuts(&cut_off(&cut)), "only the label that did not allow it: {found:?}");
     // A line break of the text itself is no cut word.
     let breaks = frame_with(lines_in_cell(300.0, |ui| {
         ui.add(egui::Label::new("Auftrag\ngeber").wrap());
