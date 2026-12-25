@@ -3236,8 +3236,8 @@ impl OverlayApp {
         }
     }
 
-    /// The seat changed to the one of `page`: while the board follows the seat, the dashboard shows the flight preset
-    /// in a seat and the one on foot out of it. A preset chosen by hand stays until the seat changes again.
+    /// The seat changed to the one of `page`: while the board follows the seat, the dashboard shows the preset made
+    /// for the seat and the one on foot out of it. A preset chosen by hand stays until the seat changes again.
     pub(crate) fn preset_for_seat(&mut self, page: versekit_core::streamdeck::DevicePage) {
         let board = &self.settings.telemetry_board;
         if board.follow_seat
@@ -3536,6 +3536,9 @@ impl OverlayApp {
         // The working mode of the ship (fight, mining, salvage, scanning, refuelling) asks for its page too.
         if let Some(page) = self.work_watch.step(versekit_core::streamdeck::work_page(&state, now), now) {
             self.device_page_asked(page, true);
+            if seat == Some(versekit_core::streamdeck::Seat::Ship) {
+                self.preset_for_seat(page);
+            }
         }
         // The Stream Deck takes every value; the plugin picks what its keys and dials show.
         if let Some(host) = deck.filter(|_| self.telemetry_told != Some(state.messages())) {
@@ -5246,7 +5249,10 @@ mod tests {
         bench.app.preset_for_seat(DevicePage::Back);
         assert_eq!(bench.app.settings.telemetry_tab, on_foot, "out of the seat: the preset on foot");
         bench.app.preset_for_seat(DevicePage::Turret);
-        assert_eq!(bench.app.settings.telemetry_tab, flight, "a turret is a seat in a ship too");
+        assert_eq!(Some(bench.app.settings.telemetry_tab), at(&bench, Kind::Combat), "a turret: the one of the fight");
+        bench.app.preset_for_seat(DevicePage::Vehicle);
+        assert_eq!(Some(bench.app.settings.telemetry_tab), at(&bench, Kind::Ground), "a ground vehicle has its own");
+        bench.app.preset_for_seat(DevicePage::Flight);
         bench.app.settings.telemetry_board.follow_seat = false;
         bench.app.preset_for_seat(DevicePage::Back);
         assert_eq!(bench.app.settings.telemetry_tab, flight, "switched off: nothing follows");

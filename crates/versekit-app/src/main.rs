@@ -224,6 +224,7 @@ fn main() -> eframe::Result {
         if on_own_data(&args) {
             let digest = hobokit_install::cleanup_after_start(&mut args);
             hobokit_install::hold_running_executable(digest.as_deref());
+            hobokit_install::rename_former_shortcut();
         }
         args
     };

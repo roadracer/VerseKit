@@ -16,11 +16,13 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The presets of the telemetry: tabs of the dashboard page and of the overlay, each a list of values from the
-//! catalogue in the order the player chose. Three ship with VerseKit as a suggestion (general, flight, on foot);
-//! the player changes them or adds own ones.
+//! catalogue in the order the player chose. Several ship with HoboKit as a suggestion ([`Kind::SHIPPED`]); the player
+//! changes, renames, moves or removes them and adds own ones.
 //!
 //! Saved as one setting, `telemetrie_presets`: a list of `{"art", "name", "werte", "overlay"}`, where `werte` holds
-//! catalogue keys, a size after a colon where it is not the small one (`"tempo:breit"`).
+//! catalogue keys, a size after a colon where it is not the small one (`"tempo:breit"`). A shipped preset the player
+//! removed leaves `{"geloescht": "<art>"}` in the list, so a kind that is new in a version is told apart from one
+//! that was removed: the new one is added for everybody, the removed one never comes back by itself.
 
 use super::catalog::{self, CATALOG, Entry};
 use crate::jsonio::Value;
@@ -37,8 +39,10 @@ pub const SETTING_OVERLAY_TAB: &str = "overlay_telemetrie_reiter";
 pub const SETTING_HIDE_EMPTY: &str = "telemetrie_leere_ausblenden";
 /// The setting of the switch that lets the chosen preset follow the seat of the player.
 pub const SETTING_FOLLOW_SEAT: &str = "telemetrie_preset_sitz";
+/// The field of an entry of [`SETTING`] that names a shipped preset the player removed.
+const REMOVED: &str = "geloescht";
 /// The most presets a player can have.
-pub const MOST: usize = 12;
+pub const MOST: usize = 20;
 
 /// The sizes a tile has by name, in cells of the board across and down; the first one is saved without a name.
 /// Other sizes are saved as `<across>x<down>` in cells.
@@ -52,21 +56,39 @@ pub enum Kind {
     General,
     Flight,
     OnFoot,
+    /// Driving a ground vehicle.
+    Ground,
+    /// Fighting in a ship, and the seat of a gunner.
+    Combat,
+    /// Travelling by quantum drive.
+    Travel,
+    /// Mining and salvage: the ship around the work (the game sends no values of the laser or the rock).
+    Mining,
     Own,
 }
 
 impl Kind {
+    /// The kinds HoboKit ships, in the order of the tabs of a new player.
+    pub const SHIPPED: [Kind; 7] =
+        [Kind::General, Kind::Flight, Kind::OnFoot, Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    /// The kinds that came after the first three: a list saved before them gets them once.
+    const LATER: [Kind; 4] = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+
     fn saved(self) -> &'static str {
         match self {
             Kind::General => "generell",
             Kind::Flight => "flug",
             Kind::OnFoot => "zu_fuss",
+            Kind::Ground => "boden",
+            Kind::Combat => "kampf",
+            Kind::Travel => "reise",
+            Kind::Mining => "bergbau",
             Kind::Own => "eigen",
         }
     }
 
     fn of(saved: &str) -> Option<Kind> {
-        [Kind::General, Kind::Flight, Kind::OnFoot, Kind::Own].into_iter().find(|k| k.saved() == saved)
+        Kind::SHIPPED.into_iter().chain([Kind::Own]).find(|k| k.saved() == saved)
     }
 
     /// The text key of the name of a shipped preset.
@@ -75,6 +97,10 @@ impl Kind {
             Kind::General => "tm_preset_generell",
             Kind::Flight => "tm_preset_flug",
             Kind::OnFoot => "tm_preset_zu_fuss",
+            Kind::Ground => "tm_preset_boden",
+            Kind::Combat => "tm_preset_kampf",
+            Kind::Travel => "tm_preset_reise",
+            Kind::Mining => "tm_preset_bergbau",
             Kind::Own => "tm_preset_eigen",
         }
     }
@@ -123,6 +149,63 @@ impl Kind {
                 "atemluft",
                 "strahlung",
             ],
+            Kind::Ground => &[
+                "tempo",
+                "zustand",
+                "schilde",
+                "wasserstoff",
+                "kompass",
+                "licht",
+                "waffen",
+                "aussentemperatur",
+                "atemluft",
+                "warn_tafel",
+                "ort",
+            ],
+            Kind::Combat => &[
+                "schilde",
+                "schild_vorn",
+                "schild_hinten",
+                "schild_links",
+                "schild_rechts",
+                "zustand",
+                "tempo",
+                "g_kraft",
+                "boost_vorrat",
+                "waffen_bereit",
+                "taeuschkoerper",
+                "stoerer",
+                "warn_tafel",
+            ],
+            Kind::Travel => &[
+                "quantum",
+                "quantum_status",
+                "quantum_strecke",
+                "quantum_ankunft",
+                "quantum_kalibrierung",
+                "quantum_aufladen",
+                "wasserstoff",
+                "modus",
+                "tempo",
+                "quantum_ziel",
+                "ort",
+                "hoheitsgebiet",
+            ],
+            Kind::Mining => &[
+                "zustand",
+                "schilde",
+                "tempo",
+                "radarhoehe",
+                "modus",
+                "wasserstoff",
+                "quantum",
+                "strom_alle",
+                "aussentemperatur",
+                "warn_tafel",
+                "arbeitsmodus",
+                "ort",
+                "konto",
+            ],
             Kind::Own => &[],
         }
     }
@@ -136,6 +219,11 @@ impl Kind {
             (Kind::OnFoot, "gesundheit" | "sauerstoff" | "puls" | "koerpertemperatur" | "aussentemperatur" | "ort") => {
                 (2, 1)
             }
+            (Kind::Ground, "tempo") | (Kind::Combat, "schilde") | (Kind::Travel, "quantum") => (2, 2),
+            (Kind::Ground | Kind::Combat | Kind::Mining, "warn_tafel")
+            | (Kind::Ground | Kind::Travel | Kind::Mining, "ort")
+            | (Kind::Travel, "quantum_ziel" | "hoheitsgebiet")
+            | (Kind::Mining, "zustand" | "arbeitsmodus" | "konto") => (2, 1),
             _ => SIZES[0].1,
         }
     }
@@ -190,7 +278,7 @@ impl Kind {
                     "strahlung",
                 ],
             ],
-            Kind::Own => &[],
+            Kind::Ground | Kind::Combat | Kind::Travel | Kind::Mining | Kind::Own => &[],
         }
     }
 }
@@ -236,7 +324,7 @@ impl Tile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
     pub kind: Kind,
-    /// The name the player gave; empty for a shipped preset that keeps its name.
+    /// The name the player gave; empty for a preset that keeps the name of its kind.
     pub name: String,
     pub tiles: Vec<Tile>,
     /// Whether the overlay shows this preset as a tab.
@@ -335,9 +423,11 @@ impl Preset {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Board {
     pub presets: Vec<Preset>,
+    /// The shipped kinds the player removed.
+    removed: Vec<Kind>,
     /// A tile whose value the game does not send is left out (saved in [`SETTING_HIDE_EMPTY`]).
     pub hide_empty: bool,
-    /// Sitting down chooses the flight preset, getting up the one on foot (saved in [`SETTING_FOLLOW_SEAT`]).
+    /// Sitting down chooses the preset of the seat, getting up the one on foot (saved in [`SETTING_FOLLOW_SEAT`]).
     pub follow_seat: bool,
 }
 
@@ -348,23 +438,39 @@ impl Default for Board {
 }
 
 impl Board {
-    /// The three presets VerseKit ships.
+    /// The presets HoboKit ships.
     pub fn shipped() -> Board {
-        Board::with([Kind::General, Kind::Flight, Kind::OnFoot].into_iter().map(Preset::shipped).collect())
+        Board::with(Kind::SHIPPED.into_iter().map(Preset::shipped).collect(), Vec::new())
     }
 
     /// These presets, with both switches on as shipped.
-    fn with(presets: Vec<Preset>) -> Board {
-        Board { presets, hide_empty: true, follow_seat: true }
+    fn with(presets: Vec<Preset>, removed: Vec<Kind>) -> Board {
+        Board { presets, removed, hide_empty: true, follow_seat: true }
     }
 
-    /// The presets as saved; the shipped ones where nothing usable is saved.
+    /// The presets as saved; the shipped ones where nothing usable is saved. A kind that is newer than the saved list
+    /// comes at its end, once: the next list saved holds it or tells that it was removed.
     pub fn of_value(value: Option<&Value>) -> Board {
-        let presets: Vec<Preset> = match value {
-            Some(Value::Array(items)) => items.iter().filter_map(Preset::of).take(MOST).collect(),
-            _ => Vec::new(),
+        let items: &[Value] = match value {
+            Some(Value::Array(items)) => items,
+            _ => &[],
         };
-        if presets.is_empty() { Board::shipped() } else { Board::with(presets) }
+        let mut presets: Vec<Preset> = items.iter().filter_map(Preset::of).take(MOST).collect();
+        if presets.is_empty() {
+            return Board::shipped();
+        }
+        let mut removed: Vec<Kind> = Vec::new();
+        for kind in items.iter().filter_map(|item| Kind::of(item.get(REMOVED)?.as_str()?)) {
+            if kind != Kind::Own && !removed.contains(&kind) && !presets.iter().any(|p| p.kind == kind) {
+                removed.push(kind);
+            }
+        }
+        for kind in Kind::LATER {
+            if presets.len() < MOST && !removed.contains(&kind) && !presets.iter().any(|p| p.kind == kind) {
+                presets.push(Preset::shipped(kind));
+            }
+        }
+        Board::with(presets, removed)
     }
 
     /// The presets and the two switches as saved.
@@ -375,45 +481,79 @@ impl Board {
         board
     }
 
-    /// The preset to choose for a page of the seat the player just took or left: the flight preset for any seat in a
-    /// vehicle, the one on foot when the seats were left; `None` for a kind of preset that was deleted.
+    /// The preset to choose for a page of the seat the player took or left, or of the working mode of the ship. Where
+    /// the player removed the preset made for it, the flight preset serves any seat; `None` where that one is gone too.
     pub fn preset_for_seat(&self, page: crate::streamdeck::DevicePage) -> Option<usize> {
         use crate::streamdeck::DevicePage;
         let kind = match page {
-            DevicePage::Flight
-            | DevicePage::Vehicle
-            | DevicePage::Turret
-            | DevicePage::Combat
-            | DevicePage::Mining
-            | DevicePage::Salvage
-            | DevicePage::Scanning
-            | DevicePage::Ship => Kind::Flight,
+            DevicePage::Vehicle => Kind::Ground,
+            DevicePage::Turret | DevicePage::Combat => Kind::Combat,
+            DevicePage::Mining | DevicePage::Salvage => Kind::Mining,
+            DevicePage::Flight | DevicePage::Scanning | DevicePage::Ship => Kind::Flight,
             DevicePage::OnFoot | DevicePage::Back => Kind::OnFoot,
         };
-        self.presets.iter().position(|preset| preset.kind == kind)
+        let at = |kind: Kind| self.presets.iter().position(|preset| preset.kind == kind);
+        at(kind).or_else(|| if kind == Kind::OnFoot { None } else { at(Kind::Flight) })
     }
 
     pub fn to_value(&self) -> Value {
-        Value::Array(self.presets.iter().map(Preset::to_value).collect())
+        let removed = self.removed.iter().map(|k| Value::Object(vec![(REMOVED.into(), Value::str(k.saved()))]));
+        Value::Array(self.presets.iter().map(Preset::to_value).chain(removed).collect())
     }
 
     /// Adds an own preset with this name and no values; its place, `None` at [`MOST`].
     pub fn add_own(&mut self, name: &str) -> Option<usize> {
+        self.add(Preset { kind: Kind::Own, name: name.to_string(), tiles: Vec::new(), overlay: true })
+    }
+
+    /// Brings back a shipped preset that is not on the board, as it comes; its place, `None` where it stands already
+    /// or at [`MOST`].
+    pub fn add_shipped(&mut self, kind: Kind) -> Option<usize> {
+        if kind == Kind::Own || self.presets.iter().any(|p| p.kind == kind) {
+            return None;
+        }
+        self.add(Preset::shipped(kind))
+    }
+
+    fn add(&mut self, preset: Preset) -> Option<usize> {
         if self.presets.len() >= MOST {
             return None;
         }
-        self.presets.push(Preset { kind: Kind::Own, name: name.to_string(), tiles: Vec::new(), overlay: true });
+        self.insert(self.presets.len(), preset);
         Some(self.presets.len() - 1)
     }
 
-    /// Removes an own preset; the shipped ones stay (they can be reset instead), and the last one stays.
+    /// Puts a preset at `index` (at the end where that is beyond it), such as one whose removal is taken back.
+    pub fn insert(&mut self, index: usize, preset: Preset) {
+        self.removed.retain(|kind| *kind != preset.kind);
+        self.presets.insert(index.min(self.presets.len()), preset);
+    }
+
+    /// The shipped presets that are not on the board, to offer them again.
+    pub fn missing(&self) -> Vec<Kind> {
+        Kind::SHIPPED.into_iter().filter(|kind| !self.presets.iter().any(|p| p.kind == *kind)).collect()
+    }
+
+    /// Removes a preset, own or shipped; the last one stays.
     pub fn remove(&mut self, index: usize) -> bool {
-        if self.presets.len() > 1 && self.presets.get(index).is_some_and(|p| p.kind == Kind::Own) {
-            self.presets.remove(index);
-            true
-        } else {
-            false
+        if self.presets.len() <= 1 || index >= self.presets.len() {
+            return false;
         }
+        let kind = self.presets.remove(index).kind;
+        if kind != Kind::Own && !self.presets.iter().any(|p| p.kind == kind) {
+            self.removed.push(kind);
+        }
+        true
+    }
+
+    /// Moves the preset at `from` to `to`; `false` when that changes nothing.
+    pub fn move_preset(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.presets.len() || to >= self.presets.len() || from == to {
+            return false;
+        }
+        let preset = self.presets.remove(from);
+        self.presets.insert(to, preset);
+        true
     }
 
     /// Puts a shipped preset back as it came.
@@ -431,4 +571,27 @@ impl Board {
     pub fn in_overlay(&self) -> Vec<(usize, &Preset)> {
         self.presets.iter().enumerate().filter(|(_, p)| p.overlay).collect()
     }
+}
+
+/// The place of a tab after the preset at `from` moved to `to`.
+pub fn place_after_move(place: usize, from: usize, to: usize) -> usize {
+    if place == from {
+        to
+    } else if from < place && place <= to {
+        place - 1
+    } else if to <= place && place < from {
+        place + 1
+    } else {
+        place
+    }
+}
+
+/// The place of a tab after the preset at `at` was removed: the chosen one gives way to the one before it.
+pub fn place_after_removal(place: usize, at: usize) -> usize {
+    if place >= at { place.saturating_sub(1) } else { place }
+}
+
+/// The place of a tab after a preset was put in at `at`.
+pub fn place_after_insertion(place: usize, at: usize) -> usize {
+    if place >= at { place + 1 } else { place }
 }

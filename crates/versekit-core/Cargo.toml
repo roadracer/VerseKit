@@ -49,6 +49,10 @@ windows = { workspace = true, features = [
     "Media_Ocr",
     "Security_Cryptography",
     "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 
 [target.'cfg(unix)'.dependencies]

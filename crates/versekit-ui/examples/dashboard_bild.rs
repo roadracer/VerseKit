@@ -16,10 +16,10 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Pictures of the dashboard of the overview and of very wide windows: the tiles with the game running and without
-//! it, the tab "Anpassen" with the hidden values as small tiles, and single-card pages in a wide window, in German or
-//! English.
+//! it, the settings of the preset with the hidden values as small tiles, and single-card pages in
+//! a wide window, in German, English or Russian.
 //!
-//! `cargo run -p versekit-ui --example dashboard_bild -- <folder> [en]`
+//! `cargo run -p versekit-ui --example dashboard_bild -- <folder> [en|ru]`
 //!
 //! The window is for the pictures only and has to run on an own desktop (`tools/eigener_desktop.py`), never on
 //! the screen of whoever works. Nothing is read from or written to the data of the program.
@@ -39,7 +39,7 @@ const SETTLE: u32 = 18;
 /// What a picture shows.
 #[derive(Clone, Copy)]
 enum Scene {
-    /// The overview: on the tab "Anpassen" or not, the game serving the telemetry or not, the preset chosen.
+    /// The overview: with the settings of the preset open or not, the game serving the telemetry or not, the preset chosen.
     Overview { customize: bool, game: bool, preset: usize },
     /// A page of the settings.
     Page(&'static str),
@@ -111,11 +111,14 @@ impl eframe::App for Shots {
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let folder = PathBuf::from(args.next().expect("folder for the pictures"));
-    let english = args.next().is_some_and(|word| word == "en");
+    let (choice, word) = match args.next().as_deref() {
+        Some("en") => (Choice::En, "en"),
+        Some("ru") => (Choice::Ru, "ru"),
+        _ => (Choice::De, "de"),
+    };
     std::fs::create_dir_all(&folder).expect("folder");
     theme::set_current(theme::DEFAULT);
     let page = SamplePage::preview_still();
-    let word = if english { "en" } else { "de" };
     let normal = vec2(1280.0, 1000.0);
     let wide = vec2(2560.0, 1200.0);
     let plan_of = |scene, window, name: &str| Plan { scene, window, name: format!("dashboard_{name}_{word}") };
@@ -151,7 +154,6 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     versekit_ui::renderer::apply(&mut options);
-    let choice = if english { Choice::En } else { Choice::De };
     eframe::run_native(
         "versekit-dashboard-bild",
         options,

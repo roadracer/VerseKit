@@ -372,3 +372,6 @@ sd_rg_t_fps
 
 # The area "Wikelo" of the changed game values: the name of the trader, the same in every language.
 s_pa_bereich_wikelo
+
+# The groups of the ship panel: the displays of the ship, named alike in every language.
+ov_ga_g_mfd

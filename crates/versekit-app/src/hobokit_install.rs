@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use versekit_core::hobokit_release::{self as releases, Release, ReleaseError};
 use versekit_core::windows_pinned::{pin_directories, pinned, rename_pinned};
-use versekit_core::{backup, edition, game_start, paths, update_run, writeguard};
+use versekit_core::{backup, edition, game_start, own_shortcut, paths, update_run, writeguard};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 const APPLY: &str = "--hobokit-apply-update";
@@ -45,6 +45,7 @@ const MANIFEST: &str = "manifest";
 const SIGNATURE: &str = "signature";
 const ZIP: &str = "release.zip";
 const NEXT: &str = "next.exe";
+const COMPANION: &str = "companion";
 const ROLLBACK: &str = "rollback";
 const ROLLBACK_PREFIX: &str = "HoboKit.rollback-";
 const SNAPSHOT: &str = "HoboKit.data-archive.txt";
@@ -164,7 +165,7 @@ fn install_lock(parent: &Path) -> io::Result<File> {
 
 fn clean(stage: &Path) -> bool {
     let Ok(stage_pin) = pinned(stage, true, false) else { return !stage.exists() };
-    for name in [MANIFEST, SIGNATURE, ZIP, NEXT, HELPER] {
+    for name in [MANIFEST, SIGNATURE, ZIP, NEXT, HELPER, COMPANION] {
         let file = stage.join(name);
         if plain(&file, false) {
             let _ = fs::remove_file(file);
@@ -520,18 +521,72 @@ pub(crate) fn cleanup_after_start(args: &mut Vec<String>) -> Option<String> {
     let parent = target.parent()?;
     let stage = parent.join(name);
     std::thread::spawn(move || {
+        let mut refreshed = false;
         for _ in 0..30 {
             if let Some(parent) = stage.parent()
                 && let Ok(_dirs) = pin_directories(parent, None)
                 && let Ok(_lock) = install_lock(parent)
-                && clean(&stage)
             {
-                return;
+                // The update exchanged the program alone: the plugins and texts beside it follow from its archive.
+                // After an update that failed, the archive is not the one of this program and nothing is written.
+                if !refreshed {
+                    refreshed = true;
+                    refresh_companions(parent, &stage);
+                    own_shortcut::refresh_icons(&target);
+                }
+                if clean(&stage) {
+                    return;
+                }
             }
             std::thread::sleep(Duration::from_secs(1));
         }
     });
     digest
+}
+
+/// Writes the files beside the program from the archive of the update in `stage`; how many. One that is in use stays
+/// as it is.
+fn refresh_companions(parent: &Path, stage: &Path) -> usize {
+    let read = |file, limit| read_limited(&stage.join(file), limit);
+    let (Ok(manifest), Ok(signature), Ok(archive)) =
+        (read(MANIFEST, releases::MANIFEST_LIMIT), read(SIGNATURE, 64), read(ZIP, releases::ARCHIVE_LIMIT))
+    else {
+        return 0;
+    };
+    releases::companions(manifest, &signature, &archive).map_or(0, |files| write_companions(parent, stage, &files))
+}
+
+fn write_companions(parent: &Path, stage: &Path, files: &[(String, Vec<u8>)]) -> usize {
+    let next = stage.join(COMPANION);
+    let written = files.iter().filter(|(name, bytes)| {
+        let target = parent.join(name);
+        let Some(folder) = target.parent() else { return false };
+        if fs::read(&target).is_ok_and(|before| before == *bytes) {
+            return false;
+        }
+        let _ = fs::create_dir(folder);
+        // Never through a link that leads out of the folder of the program.
+        if !plain(folder, true) || (target.exists() && !plain(&target, false)) {
+            return false;
+        }
+        let _ = fs::remove_file(&next);
+        write_new(&next, bytes).is_ok() && fs::rename(&next, &target).is_ok()
+    });
+    written.count()
+}
+
+/// The shortcut `VerseKit` of this program on the desktop takes the name of now; looked for at every start, so the
+/// players who updated before this did it get it too.
+pub(crate) fn rename_former_shortcut() {
+    if versekit_core::edition::IS_TEST_BUILD {
+        return;
+    }
+    let Some(program) = std::env::current_exe().ok().filter(|path| is_program(path)) else { return };
+    std::thread::spawn(move || {
+        if own_shortcut::desktop().is_some_and(|desktop| own_shortcut::rename_former(&desktop, &program)) {
+            own_shortcut::refresh_icons(&program);
+        }
+    });
 }
 
 pub(crate) fn take_notice() -> Option<String> {
@@ -556,6 +611,29 @@ pub(crate) fn take_notice() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_files_beside_the_program_follow_the_update_and_nothing_outside_is_written() {
+        let folder = versekit_core::testdir::Dir::new("hobokit-companions");
+        let (parent, stage) = (folder.path().join("HoboKit"), folder.path().join("stage"));
+        for path in [&parent, &stage] {
+            fs::create_dir(path).expect("folder");
+        }
+        fs::write(parent.join("README.txt"), b"r4").expect("old");
+        let file = |name: &str, bytes: &[u8]| (name.to_string(), bytes.to_vec());
+        let files = [file("README.txt", b"r7"), file("licenses/icons.txt", b"new"), file("VerseKit.tpp", b"plugin")];
+        assert_eq!(write_companions(&parent, &stage, &files), 3);
+        for (name, bytes) in &files {
+            assert_eq!(&fs::read(parent.join(name)).expect("written"), bytes);
+        }
+        assert_eq!(write_companions(&parent, &stage, &files), 0, "the same again changes nothing");
+        assert!(!stage.join(COMPANION).exists());
+        // Without the signed archive of this very version nothing happens.
+        fs::write(stage.join(MANIFEST), b"{}").expect("manifest");
+        fs::write(stage.join(SIGNATURE), [0; 64]).expect("signature");
+        fs::write(stage.join(ZIP), b"PK").expect("archive");
+        assert_eq!(refresh_companions(&parent, &stage), 0);
+    }
 
     fn sandbox(label: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("versekit-hobokit-{label}-{}", versekit_core::testdir::run_tag()));

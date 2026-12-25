@@ -91,7 +91,8 @@ fn main() -> eframe::Result {
     if let Some(paths) = &paths {
         paths.share_saves();
     }
-    let page = paths.map(SamplePage::with_settings);
+    // The window of the program players get: its pages, links and updates, not those of the original.
+    let page = paths.map(|paths| SamplePage::hobosec_window(Some(paths)));
     let title = match (&root, &page) {
         (None, _) => "HoboKit · Предпросмотр (примерные данные, ничего не сохраняется)",
         (Some(_), Some(_)) => "HoboKit · Предпросмотр (настройки в тестовой копии)",
@@ -100,7 +101,7 @@ fn main() -> eframe::Result {
     let mut page = page.unwrap_or_else(|| {
         // The sample page starts in Russian and names no made-up update.
         versekit_core::language::set_language(versekit_core::language::Choice::Ru);
-        SamplePage::preview_still()
+        SamplePage::hobosec_window(None)
     });
     // The settings file may lie on a network share: written in a thread of its own.
     page.write_in_background();

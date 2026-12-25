@@ -45,6 +45,8 @@ DisableProgramGroupPage=yes
 AllowNoIcons=yes
 CloseApplications=no
 RestartApplications=no
+; The shell reads the icons again when the installation replaced an older HoboKit.
+ChangesAssociations=yes
 SetupMutex={#InstallationId}.Setup
 UninstallDisplayIcon={app}\HoboKit.exe
 SetupIconFile=..\icon.ico
@@ -66,6 +68,9 @@ russian.CannotAccessExecutable=Не удалось получить доступ
 russian.CannotReadVersion=Не удалось определить версию файла %1. Укажите другой каталог установки.
 russian.NewerVersion=В выбранном каталоге уже установлена более новая версия HoboKit (%1). Укажите другой каталог установки.
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Files]
 Source: "{#PayloadDir}\HoboKit.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "{#PayloadDir}\*"; Excludes: "\HoboKit.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -73,8 +78,10 @@ Source: "{#PayloadDir}\*"; Excludes: "\HoboKit.exe"; DestDir: "{app}"; Flags: ig
 [Icons]
 #ifdef SmokeRoot
 Name: "{#SmokeRoot}\menu\HoboKit"; Filename: "{app}\HoboKit.exe"; WorkingDir: "{app}"
+Name: "{#SmokeRoot}\desktop\HoboKit"; Filename: "{app}\HoboKit.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 #else
 Name: "{group}\HoboKit"; Filename: "{app}\HoboKit.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\HoboKit"; Filename: "{app}\HoboKit.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 #endif
 
 [Code]

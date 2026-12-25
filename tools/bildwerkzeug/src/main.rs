@@ -1036,7 +1036,10 @@ fn overview_tabs_pictures(dir: &str, english: bool) {
         let name = format!("{width}-{name}");
         s.snap(&format!("pruefbild-uebersicht-{name}{end}"), None);
         if name.ends_with("reiter-karten") && width < 1100.0 {
-            let tab = versekit_core::language::t("s_ub_reiter_anpassen");
+            let tab = versekit_core::language::tf(
+                "tm_einstellen",
+                &[("0", versekit_core::language::Arg::from(versekit_core::language::t("tm_preset_generell")))],
+            );
             let at = s.first_named(&tab);
             s.click(at.center());
             s.steps(8);
