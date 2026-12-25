@@ -540,7 +540,7 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
         None => Some(Paths::new(Host::current())),
     };
     // Apply the stored choice before constructing the pages or the native window title.
-    let choice = paths.as_ref().map_or(language::Choice::De, |paths| language::choice_of(&paths.settings()));
+    let choice = paths.as_ref().map_or(language::Choice::Ru, |paths| language::choice_of(&paths.settings()));
     language::set_language(choice);
     // The overlay writes the same files: one write lock for both processes.
     if let Some(paths) = &paths {

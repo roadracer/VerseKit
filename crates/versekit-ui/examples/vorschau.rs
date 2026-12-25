@@ -89,11 +89,15 @@ fn main() -> eframe::Result {
     }
     let page = paths.map(SamplePage::with_settings);
     let title = match (&root, &page) {
-        (None, _) => "VerseKit 5 · Vorschau (Beispielinhalte, nichts wird gespeichert)",
-        (Some(_), Some(_)) => "VerseKit 5 · Vorschau (Einstellungen in der Testkopie)",
-        (Some(_), None) => "VerseKit 5 · Vorschau (Testkopie nicht gefunden, nichts wird gespeichert)",
+        (None, _) => "HoboKit · Предпросмотр (примерные данные, ничего не сохраняется)",
+        (Some(_), Some(_)) => "HoboKit · Предпросмотр (настройки в тестовой копии)",
+        (Some(_), None) => "HoboKit · Предпросмотр (тестовая копия не найдена, ничего не сохраняется)",
     };
-    let mut page = page.unwrap_or_else(SamplePage::preview);
+    let mut page = page.unwrap_or_else(|| {
+        // The sample page starts in Russian and names no made-up update.
+        versekit_core::language::set_language(versekit_core::language::Choice::Ru);
+        SamplePage::preview_still()
+    });
     // The settings file may lie on a network share: written in a thread of its own.
     page.write_in_background();
     // With own data the browser extension can send the hangar (Mein Hangar › Kopplung verwalten).
@@ -133,7 +137,7 @@ fn main() -> eframe::Result {
         "versekit-vorschau",
         options,
         Box::new(move |cc| {
-            // The stored language on real data, German on the sample page; without
+            // The stored language on real data, Russian on the sample page; without
             // this the names from the language file follow the system language.
             versekit_core::language::set_language(language);
             versekit_ui::install(&cc.egui_ctx);

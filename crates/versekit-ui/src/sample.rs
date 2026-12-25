@@ -5362,10 +5362,10 @@ impl SamplePage {
         self.real() && self.page == "hf_achsen" && self.axes.reading()
     }
 
-    /// The language to start in: the stored one on real data, German on the sample
-    /// page (its sample texts are German). The program sets it once at start.
+    /// The language to start in: the stored one on real data, Russian on the sample
+    /// page. The program sets it once at start.
     pub fn start_language(&self) -> language::Choice {
-        if self.real() { self.ui_language } else { language::Choice::De }
+        if self.real() { self.ui_language } else { language::Choice::Ru }
     }
 
     /// The version the head button and the update bar name: on real data the one on offer in the remembered list
@@ -6721,7 +6721,8 @@ impl SamplePage {
                             self.news.show(page, scheme, self.updates.releases());
                         }
                         "hf_wasistneu" => {
-                            let title = tf("s_mu_neu_in", &[("version", Arg::from(SAMPLE_UPDATE))]);
+                            let title =
+                                tf("s_mu_neu_in", &[("version", Arg::from(versekit_core::edition::hobokit_version()))]);
                             let (of, back, next, open, close) = (
                                 t("s_mu_von"),
                                 t("s_mu_galerie_zurueck"),
