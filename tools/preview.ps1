@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Continue'
 $env:GIT_TERMINAL_PROMPT = '0'
 $source = Join-Path $Folder 'src'
 $program = Join-Path $Folder 'HoboKit.exe'
+$sample = Join-Path $Folder 'HoboKit-sample.exe'
 $copy = Join-Path $Folder 'data'
 function Stop-Here($text) { Write-Output "FAILED: $text"; exit 1 }
 
@@ -33,15 +34,18 @@ $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 Push-Location $source
 cmd /c "cargo build --release --locked -p versekit-app 2>&1" | Select-Object -Last 3
 $code = $LASTEXITCODE
+cmd /c "cargo build --release --locked -p versekit-ui --example vorschau 2>&1" | Select-Object -Last 3
+$code = $code + $LASTEXITCODE
 Pop-Location
 if ($code) { Stop-Here 'build' }
 
 $built = Join-Path $env:CARGO_TARGET_DIR 'release\versekit.exe'
 if (-not (Test-Path $built)) { Stop-Here "no $built" }
 
-Get-Process HoboKit -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program } | Stop-Process -Force
+Get-Process HoboKit, HoboKit-sample -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $program, $sample } | Stop-Process -Force
 Start-Sleep 1
 Copy-Item $built $program -Force -ErrorAction Stop
+Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release\examples\vorschau.exe') $sample -Force -ErrorAction Stop
 if (Test-Path $copy) { Remove-Item $copy -Recurse -Force -ErrorAction Stop }
 New-Item -ItemType Directory $copy | Out-Null
 if (Test-Path $Data) { robocopy $Data (Join-Path $copy 'VerseKit-Daten') /E /NFL /NDL /NJH /NJS /NP | Out-Null }
@@ -52,8 +56,10 @@ $start = @{ FilePath = $program; ArgumentList = '--daten', "`"$copy`""; WorkingD
 Start-Process @start
 Start-Sleep 5
 Start-Process @start
+# Without the game there is no telemetry and so no hologram: the same commit with sample telemetry beside it.
+Start-Process $sample -WorkingDirectory $Folder
 Start-Sleep 8
-$shown = Get-Process HoboKit -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program }
-if (-not $shown) { Stop-Here 'the program did not stay open' }
+$shown = Get-Process HoboKit, HoboKit-sample -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $program, $sample }
+if (@($shown | Group-Object Path).Count -ne 2) { Stop-Here 'the program did not stay open' }
 Write-Output "SHOWN $commit"
 $shown | ForEach-Object { Write-Output "$($_.Id) $($_.MainWindowTitle)" }
