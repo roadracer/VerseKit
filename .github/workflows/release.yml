@@ -28,6 +28,10 @@ on:
         description: 'Тег кандидата HoboKit, например hobokit-5.13.3-r4. Сборка выполняется из выбранной ветки без создания черновика.'
         type: string
         required: false
+      full_tests:
+        description: 'Полный набор проверок Windows для кандидата HoboKit, около получаса.'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       tag:
@@ -75,7 +79,8 @@ jobs:
           cargo test --locked -p versekit-touchportal
 
       - name: Сборка приложения
-        run: cargo build --release --locked -p versekit-app
+        # Together with the plugins: built one by one, each of them compiles versekit-core again.
+        run: cargo build --release --locked -p versekit-app -p versekit-streamdeck -p versekit-touchportal
 
       # The full symbol file of this very build (function names and lines) for the archive of the releases: only the
       # file of the same build fits a hang report of this version (its GUID). Not part of the release; kept 90 days
@@ -91,12 +96,12 @@ jobs:
       # The Stream Deck plugin with its profiles; the installer puts it beside the program.
       - name: Сборка плагина Stream Deck
         shell: pwsh
-        run: pwsh tools/streamdeck_paket.ps1
+        run: pwsh tools/streamdeck_paket.ps1 -NoBuild
 
       # The Touch Portal plugin; the installer puts it beside the program.
       - name: Сборка плагина Touch Portal
         shell: pwsh
-        run: pwsh tools/touchportal_paket.ps1
+        run: pwsh tools/touchportal_paket.ps1 -NoBuild
 
       - name: Проверка метаданных EXE и зависимости от среды выполнения C++
         shell: pwsh
@@ -195,9 +200,6 @@ jobs:
           rustc --version
 
       - name: Проверки выпуска HoboKit для Windows
-        env:
-          VERSEKIT_NO_NET: '1'
-          VERSEKIT_TESTUMGEBUNG: 'hobokit-checks'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -212,6 +214,17 @@ jobs:
           python -B -m unittest discover -s tools/hobokit-issue-relay
           python -B -m unittest discover -s tools/hobokit-release -p test_draft.py
           pwsh -NoProfile -File tools/hobokit-release/test-publish-r4.ps1
+
+      # The regress runs before the tag on the maintainer's Windows machine (tools/tests.py --regress); a tag does
+      # not repeat it. Here only on request.
+      - name: Полный набор проверок по запросу
+        if: inputs.full_tests
+        env:
+          VERSEKIT_NO_NET: '1'
+          VERSEKIT_TESTUMGEBUNG: 'hobokit-checks'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo clippy --release --workspace --locked -- -D warnings
           cargo test --locked --no-fail-fast -p versekit-core -p versekit-app -p versekit-orgserver -p versekit-streamdeck -p versekit-touchportal
           cargo test --locked -p versekit-gamedata --test no_key
