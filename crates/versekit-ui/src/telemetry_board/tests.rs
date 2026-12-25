@@ -222,8 +222,8 @@ fn the_biometrics_card_shows_the_figure_its_injuries_and_the_values_beside_it() 
     assert!(has_text(&nodes, &hurt("tm_bio_rumpf", 2)), "chest and belly are the torso");
     assert!(has_text(&nodes, &tf("tm_bio_heil", &[("0", Arg::from(t("tm_bio_kopf")))])), "an unhurt part says so");
     assert!(has_text(&nodes, &tf("tm_bio_bett", &[("0", Arg::from(2))])), "the worst injury below the figure");
-    // The strip under the figure begins with health, body temperature, pulse, side by side; no large tiles from the
-    // start.
+    // Under the figure the ring of the health and the pulse with its trace stand side by side, the strip of the other
+    // values below them; no large tiles from the start.
     let figure = find(&nodes, Role::Image, &figure_name).unwrap();
     let field = |key: &str| {
         let name = t(key);
@@ -231,8 +231,8 @@ fn the_biometrics_card_shows_the_figure_its_injuries_and_the_values_beside_it() 
     };
     let (health, pulse, warmth) =
         (field("tm_w_gesundheit").unwrap(), field("tm_w_puls").unwrap(), field("tm_w_koerpertemperatur").unwrap());
-    assert!(health.y > figure.y && (health.y - pulse.y).abs() < 1.0 && (pulse.y - warmth.y).abs() < 1.0);
-    assert!(health.x < warmth.x && warmth.x < pulse.x, "{health:?} {warmth:?} {pulse:?}");
+    assert!(health.y > figure.y && (health.y - pulse.y).abs() < 1.0 && warmth.y > pulse.y);
+    assert!(health.x < pulse.x, "{health:?} {pulse:?}");
     assert!(board.card.left.is_empty() && board.card.right.is_empty());
     // Switched off, the card goes; switched on, it comes back.
     let switch = find(&nodes, Role::CheckBox, &t("tm_bio_zeigen"))
@@ -724,7 +724,20 @@ fn the_presets_and_the_states_of_the_tiles_in_pictures() {
         for preset in 0..3 {
             let mut board = TelemetryBoard::sample();
             board.chosen = preset;
-            let image = frame(&fresh(), scheme, egui::vec2(1180.0, 760.0), 1.0, |ui| {
+            let ctx = fresh();
+            // A minute of made-up values behind the ones of the sample, so the trails show.
+            for (key, now, swing) in [("tempo", 123.0, 60.0), ("g_kraft", 6.4, 3.0), ("puls", 92.0, 14.0)] {
+                let entry = catalog::entry(key).expect("entry");
+                let trail: Vec<(f64, f32)> = (0..=110)
+                    .map(|i| {
+                        let back = (110 - i) as f32 / 110.0;
+                        let wave = (back * 9.0).sin() * 0.6 + (back * 23.0).sin() * 0.25;
+                        (-f64::from(back) * 55.0, now + swing * wave)
+                    })
+                    .collect();
+                ctx.data_mut(|data| data.insert_temp(trail_id(entry), trail));
+            }
+            let image = frame(&ctx, scheme, egui::vec2(1180.0, 760.0), 1.0, |ui| {
                 board.show_tabs(ui, scheme);
                 board.show(ui, scheme, &tile_texts);
             });

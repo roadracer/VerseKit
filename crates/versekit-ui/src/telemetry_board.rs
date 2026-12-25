@@ -294,6 +294,9 @@ impl TelemetryBoard {
         let shown = widgets::card(ui, scheme, |ui| {
             ui.set_width(ui.available_width());
             self.body(ui, scheme, texts, &state, &body, now, live);
+            if live && let Some(preset) = self.board.presets.get(self.chosen) {
+                status_line(ui, scheme, preset, &state, &body, now, &self.limits);
+            }
         });
         widgets::drawn_cards::note_board(shown.response.rect);
         ui.add_space(GAP);
@@ -815,6 +818,23 @@ pub(crate) fn lamp_board(ui: &Ui, scheme: &Scheme, rect: egui::Rect, states: [u8
     }
 }
 
+/// The ten lamps in one row in `rect`, for the line that closes the board.
+fn lamp_strip(ui: &Ui, scheme: &Scheme, rect: egui::Rect, states: [u8; 10], time: f64) {
+    let across = (rect.width() - LAMP_GAP * 9.0) / 10.0;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let lit = lamp_lit(time);
+    for (i, state) in states.into_iter().enumerate() {
+        let left = rect.left() + i as f32 * (across + LAMP_GAP);
+        let lamp = egui::Rect::from_min_size(pos2(left, rect.top()), vec2(across, rect.height()));
+        let (fill, ink) = lamp_look(scheme, state, lit);
+        ui.painter().rect_filled(lamp, crate::control_radius(scheme), color(fill));
+        ui.painter().text(lamp.center(), egui::Align2::CENTER_CENTER, LAMP_LABELS[i], font.clone(), color(ink));
+    }
+    if !versekit_core::motion::reduced() && states.iter().any(|state| matches!(state, 3 | 5)) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
 /// The lamps of the text of a reading of the board (all dark without one).
 pub(crate) fn lamp_states_of(reading: Option<&Reading>) -> [u8; 10] {
     match reading {
@@ -880,7 +900,7 @@ const TILE_GAP: f32 = 3.0;
 const HEAD_ICON: f32 = 15.0;
 const HEAD_GAP: f32 = 5.0;
 /// How tall the bar of a value is, and the segments of the bar of an armour or a shield.
-const GAUGE_TALL: f32 = 6.0;
+const GAUGE_TALL: f32 = 5.0;
 const GAUGE_SEGMENTS: usize = 10;
 const GAUGE_SEGMENT_GAP: f32 = 2.0;
 /// The writing of a value at most, in points, and its share of the height of the tile.
@@ -967,9 +987,11 @@ pub(crate) fn gauge_bar(ui: &Ui, scheme: &Scheme, rect: egui::Rect, gauge: Gauge
             painter.add(egui::Shape::mesh(mesh));
             // The mark: an upright bar in the colour of the text, edged in the ground, inside the ends of the scale.
             let x = (rect.left() + rect.width() * at.clamp(0.0, 1.0)).clamp(rect.left() + 2.0, rect.right() - 2.0);
-            let mark = egui::Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, rect.height() + 4.0));
-            painter.rect_filled(mark.expand(1.0), 2.0, color(scheme.surface));
-            painter.rect_filled(mark, 1.0, color(scheme.fg));
+            let (top, bottom) = (rect.top() - 4.0, rect.bottom() + 4.0);
+            let lean = if scheme.square { 0.0 } else { 2.0 };
+            let mark = [pos2(x + lean, top), pos2(x - lean, bottom)];
+            painter.line_segment(mark, Stroke::new(6.0, color(scheme.surface)));
+            painter.line_segment(mark, Stroke::new(3.0, color(scheme.fg)));
         }
     }
 }
@@ -980,7 +1002,161 @@ pub(crate) fn gauge_bar(ui: &Ui, scheme: &Scheme, rect: egui::Rect, gauge: Gauge
 /// hover with the value. A tall tile shows the ring in place of the bar, the compass its rose. A value that runs low or
 /// leaves its good range tints the tile.
 pub(crate) fn value_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, state: &State, now: Instant, limits: &Limits) {
-    reading_tile(ui, scheme, entry, state.read(entry, now), limits);
+    let reading = state.read(entry, now);
+    note_trail(ui, entry, reading.as_ref());
+    reading_tile(ui, scheme, entry, reading, limits);
+}
+
+/// How long the trail of a value reaches back, how often a point is noted, both in seconds, and the least height that
+/// shows a trail.
+const TRAIL_SECONDS: f64 = 60.0;
+const TRAIL_EVERY: f64 = 0.5;
+const TRAIL_LEAST: f32 = 22.0;
+
+fn trail_id(entry: &Entry) -> egui::Id {
+    egui::Id::unique(("telemetrie-spur", entry.key))
+}
+
+/// Notes a number for the trail of its tile, for the last minute; kept in memory alone, begun anew after a pause.
+fn note_trail(ui: &Ui, entry: &Entry, reading: Option<&Reading>) {
+    let Some(Reading::Number(value)) = reading else { return };
+    if !value.is_finite() {
+        return;
+    }
+    let time = ui.input(|i| i.time);
+    ui.data_mut(|data| {
+        let trail = data.get_temp_mut_or_default::<Vec<(f64, f32)>>(trail_id(entry));
+        match trail.last() {
+            Some((last, _)) if time - last < TRAIL_EVERY && time >= *last => return,
+            Some((last, _)) if time - last > 10.0 || time < *last => trail.clear(),
+            _ => {}
+        }
+        trail.push((time, *value as f32));
+        trail.retain(|(at, _)| time - at <= TRAIL_SECONDS);
+    });
+}
+
+/// The last minute of a value without a bar in `rect`: a fine line over a faint ground, now at the right. Nothing
+/// before there are two points.
+fn paint_trail(ui: &Ui, scheme: &Scheme, entry: &Entry, rect: egui::Rect) {
+    let trail = ui.data(|data| data.get_temp::<Vec<(f64, f32)>>(trail_id(entry))).unwrap_or_default();
+    let (Some(first), Some(last)) = (trail.first(), trail.last()) else { return };
+    if last.0 - first.0 < TRAIL_EVERY {
+        return;
+    }
+    let (low, high) = trail.iter().fold((f32::MAX, f32::MIN), |(a, b), (_, v)| (a.min(*v), b.max(*v)));
+    // A value that hardly moves stays a flat line: its small jitter is not blown up to the whole height.
+    let span = (high - low).max(high.abs() * 0.1).max(0.1);
+    let middle = (high + low) / 2.0;
+    let point = |(at, value): &(f64, f32)| {
+        let x = rect.right() - rect.width() * ((last.0 - at) / TRAIL_SECONDS) as f32;
+        pos2(x, rect.center().y - (value - middle) / span * (rect.height() - 4.0))
+    };
+    let line: Vec<egui::Pos2> = trail.iter().map(point).collect();
+    let tint = color(scheme.accent);
+    let mut ground = egui::Mesh::default();
+    for (i, at) in line.iter().enumerate() {
+        ground.colored_vertex(*at, tint.gamma_multiply(0.16));
+        ground.colored_vertex(pos2(at.x, rect.bottom()), tint.gamma_multiply(0.01));
+        if i > 0 {
+            let v = i as u32 * 2;
+            ground.add_triangle(v - 2, v - 1, v);
+            ground.add_triangle(v - 1, v, v + 1);
+        }
+    }
+    let end = line[line.len() - 1];
+    ui.painter().add(egui::Shape::mesh(ground));
+    ui.painter().add(egui::Shape::line(line, Stroke::new(1.5, tint)));
+    ui.painter().circle_filled(end, 2.5, tint);
+}
+
+/// The names of what a preset shows that needs the player: values at a warning, then the lamps that light; and whether
+/// one of them is red. Second, whether anything was there to judge.
+fn attention(preset: &board::Preset, state: &State, now: Instant, limits: &Limits) -> (Vec<(String, bool)>, bool) {
+    let mut found: Vec<(String, bool)> = Vec::new();
+    let mut judged = false;
+    for entry in preset.tiles.iter().filter_map(board::Tile::entry) {
+        let reading = state.read(entry, now);
+        let Some(gauge) = gauge_of(entry, reading.as_ref(), limits) else { continue };
+        judged = true;
+        if let tone @ (Tone::Orange | Tone::Red) = gauge.tone() {
+            found.push((entry.name(), tone == Tone::Red));
+        }
+    }
+    if let Some(reading) = state.read_key("warn_tafel", now) {
+        judged = true;
+        for (key, lamp) in catalog::LAMPS.iter().zip(lamp_states_of(Some(&reading))) {
+            if catalog::lamp_is_lit(lamp)
+                && let Some(entry) = catalog::entry(key)
+            {
+                found.push((entry.name(), lamp >= 5));
+            }
+        }
+    }
+    // The red ones first.
+    found.sort_by_key(|(_, red)| !red);
+    (found, judged)
+}
+
+/// The line that closes the board: a dot and one sentence on how things stand, the injuries first; at the right the
+/// warning lamps, where the preset has no tile for them and the ship sends them.
+fn status_line(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    preset: &board::Preset,
+    state: &State,
+    body: &Body,
+    now: Instant,
+    limits: &Limits,
+) {
+    let (found, judged) = attention(preset, state, now, limits);
+    let hurt = body.worst().map(|tier| {
+        let line = tf("tm_bio_bett", &[("0", Arg::from(i64::from(tier)))]);
+        (line, crate::biometrics_card::tier_tone(tier))
+    });
+    if !judged && hurt.is_none() {
+        return;
+    }
+    let warned = (!found.is_empty()).then(|| {
+        let names: Vec<&str> = found.iter().take(3).map(|(name, _)| name.as_str()).collect();
+        let more = found.len().saturating_sub(3);
+        let more = if more > 0 { format!(" +{more}") } else { String::new() };
+        tf("tm_lage_achtung", &[("0", Arg::from(format!("{}{more}", names.join(", "))))])
+    });
+    let tone = if found.iter().any(|(_, red)| *red) || hurt.as_ref().is_some_and(|(_, tone)| *tone == Tone::Red) {
+        scheme.red
+    } else if !found.is_empty() || hurt.is_some() {
+        ORANGE
+    } else {
+        scheme.good
+    };
+    let said = match (hurt, warned) {
+        (Some((hurt, _)), Some(warned)) => format!("{hurt} · {warned}"),
+        (Some((hurt, _)), None) => hurt,
+        (None, Some(warned)) => warned,
+        (None, None) => t("tm_lage_gut"),
+    };
+    ui.add_space(4.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, color(scheme.line)));
+    let middle = rect.center().y + 2.0;
+    let dot = pos2(rect.left() + 7.0, middle);
+    ui.painter().circle_filled(dot, 7.0, color(tone).gamma_multiply(0.22));
+    ui.painter().circle_filled(dot, 3.5, color(tone));
+    let lamps = state.read_key("warn_tafel", now).filter(|_| !preset.contains("warn_tafel") && rect.width() >= 800.0);
+    let lamps_wide = if lamps.is_some() { 430.0 } else { 0.0 };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let room = rect.width() - 22.0 - lamps_wide;
+    let line = crate::text_fit::in_rows(ui.painter(), &said, font, color(tone), room, 1);
+    ui.painter().galley(pos2(rect.left() + 20.0, middle - line.size().y / 2.0), line, color(tone));
+    if let Some(reading) = lamps {
+        let time = ui.input(|i| i.time);
+        let place =
+            egui::Rect::from_min_max(pos2(rect.right() - 420.0, middle - 9.0), pos2(rect.right(), middle + 9.0));
+        lamp_strip(ui, scheme, place, lamp_states_of(Some(&reading)), time);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+    response.on_hover_text(&said);
 }
 
 /// The name of a value at the top of its tile, in at most `width`: whole in one row, its short form, or whole in two
@@ -1150,6 +1326,14 @@ pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option
             {
                 scale.stops.first().zip(scale.stops.last()).map(|(first, last)| [first.0, last.0])
             }
+            Some(Gauge::Fill { .. })
+                if foot > 0.0
+                    && rect.height() >= ENDS_FROM
+                    && entry.unit == catalog::Unit::Share
+                    && head + value.size().y + foot + row + TILE_GAP <= room.height() =>
+            {
+                Some([0.0, 100.0])
+            }
             _ => None,
         };
         let ends_room = if ends.is_some() { row + TILE_GAP } else { 0.0 };
@@ -1167,9 +1351,19 @@ pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option
                 ui.painter().text(at(room.right()), egui::Align2::RIGHT_TOP, text(last), small, ink);
             }
         }
-        // The value stands in the middle of what the name and the bar leave, at the left like the name.
+        // A roomy tile keeps the value right below the name, a low one in the middle of what name and bar leave. Below
+        // a number without a bar stands its last minute.
         let (top, bottom) = (room.top() + head, room.bottom() - foot - ends_room);
-        let at = pos2(room.left(), ((top + bottom - value.size().y) / 2.0).max(top));
+        let roomy = head > 0.0 && rect.height() >= ENDS_FROM;
+        let middle = ((top + bottom - value.size().y) / 2.0).max(top);
+        let at = pos2(room.left(), if roomy { middle.min(top + TILE_GAP) } else { middle });
+        let below = at.y + value.size().y + TILE_GAP * 2.0;
+        let timed = matches!(entry.unit, catalog::Unit::Duration | catalog::Unit::Moment);
+        if roomy && gauge.is_none() && !compass && !timed && room.bottom() - below >= TRAIL_LEAST {
+            let place =
+                egui::Rect::from_min_max(pos2(room.left(), below), pos2(room.right() - 2.0, room.bottom() - 2.0));
+            paint_trail(ui, scheme, entry, place);
+        }
         ui.painter().galley(at, value, color(scheme.fg));
     }
     let mut said = format!("{name}: {whole}");

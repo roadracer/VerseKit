@@ -466,7 +466,9 @@ pub fn board_beside(
                         let floating = Rect::from_min_size(area.cursor().min, rect.size());
                         let mut child = area.new_child(egui::UiBuilder::new().max_rect(floating));
                         child.set_clip_rect(floating.expand(4.0));
-                        let _ = tile_card(&mut child, scheme, floating, base, &mut |inner| add(inner, &tiles[i].key));
+                        let _ = tile_card(&mut child, scheme, (floating, base), halves, &mut |inner| {
+                            add(inner, &tiles[i].key)
+                        });
                         let stroke = Stroke::new(2.0, color(scheme.accent));
                         area.painter().rect_stroke(floating, control_radius(scheme), stroke, StrokeKind::Outside);
                         area.allocate_rect(floating, Sense::hover());
@@ -476,7 +478,8 @@ pub fn board_beside(
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             // Nothing paints beyond the tile, whatever its content wants.
             child.set_clip_rect(rect.intersect(ui.clip_rect()));
-            let (over, need, _card) = tile_card(&mut child, scheme, rect, base, &mut |inner| add(inner, &tiles[i].key));
+            let (over, need, _card) =
+                tile_card(&mut child, scheme, (rect, base), halves, &mut |inner| add(inner, &tiles[i].key));
             #[cfg(test)]
             drawn_tiles::note(rect, ui.clip_rect(), _card);
             overflow = overflow.max(over);
@@ -753,11 +756,18 @@ const CARD_INSET: f32 = 26.0;
 
 /// A tile's box in `rect`; its content lays itself out in the room of the grid size `base` and may run
 /// lower. Returns how far the content sticks out of `rect`, the height the tile needs for all of it and the place
-/// of the box.
-fn tile_card(ui: &mut Ui, scheme: &Scheme, rect: Rect, base: Vec2, add: &mut dyn FnMut(&mut Ui)) -> (f32, f32, Rect) {
+/// of the box. The tiles of a board of `square` cells keep one narrow margin in every size, so their names stand in
+/// line, and quiet corner brackets, so the values stand out.
+fn tile_card(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    (rect, base): (Rect, Vec2),
+    square: bool,
+    add: &mut dyn FnMut(&mut Ui),
+) -> (f32, f32, Rect) {
     let (mut over, mut need): (f32, f32) = (0.0, 0.0);
     // A small tile (half a tile or half a row) keeps a narrow margin, so its symbol and value fit.
-    let compact = rect.width() < COMPACT_BELOW.x || base.y < COMPACT_BELOW.y;
+    let compact = square || rect.width() < COMPACT_BELOW.x || base.y < COMPACT_BELOW.y;
     let inset = if compact { COMPACT_INSET } else { CARD_INSET };
     let mut content = |inner: &mut Ui| {
         // Text in a tile is no text to select: a press on it takes the tile, to move it or to open it.
@@ -782,7 +792,13 @@ fn tile_card(ui: &mut Ui, scheme: &Scheme, rect: Rect, base: Vec2, add: &mut dyn
             .corner_radius(radius)
             .inner_margin(egui::Margin::same(((COMPACT_INSET - 2.0) / 2.0) as i8))
             .show(ui, |inner| content(inner));
-        widgets::paint_corner_marks(ui, scheme, shown.response.rect, radius);
+        if square {
+            let mut quiet = scheme.clone();
+            quiet.accent = scheme.line.mix(scheme.accent, 0.3);
+            widgets::paint_corner_marks(ui, &quiet, shown.response.rect, radius);
+        } else {
+            widgets::paint_corner_marks(ui, scheme, shown.response.rect, radius);
+        }
         shown.response.rect
     } else {
         widgets::card(ui, scheme, |inner| content(inner)).response.rect
