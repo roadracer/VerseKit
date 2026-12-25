@@ -16,7 +16,7 @@ function Stop-Here($text) { Write-Output "FAILED: $text"; exit 1 }
 if (Get-Process StarCitizen -ErrorAction SilentlyContinue) { Stop-Here 'Star Citizen is running' }
 if (-not (Test-Path (Join-Path $Folder 'holo\kit.json'))) { Stop-Here "no hologram models in $Folder\holo" }
 if (-not (Test-Path $source)) {
-    cmd /c "git clone -q https://github.com/roadracer/VerseKit.git `"$source`" 2>&1"
+    cmd /c "git -c credential.helper= clone -q https://github.com/roadracer/VerseKit.git `"$source`" 2>&1"
     if ($LASTEXITCODE) { Stop-Here 'clone' }
 }
 cmd /c "git -C `"$source`" -c credential.helper= fetch -q --no-tags origin `"$Branch`" 2>&1"
@@ -36,7 +36,7 @@ $code = $LASTEXITCODE
 Pop-Location
 if ($code) { Stop-Here 'build' }
 
-$built = Join-Path $env:CARGO_TARGET_DIR 'release\HoboKit.exe'
+$built = Join-Path $env:CARGO_TARGET_DIR 'release\versekit.exe'
 if (-not (Test-Path $built)) { Stop-Here "no $built" }
 
 Get-Process HoboKit -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program } | Stop-Process -Force
