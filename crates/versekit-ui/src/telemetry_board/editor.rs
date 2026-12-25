@@ -22,6 +22,9 @@ use std::time::Instant;
 
 use egui::{RichText, Sense, Ui, Vec2, pos2, vec2};
 use versekit_core::language::{Arg, t, tf};
+use versekit_core::overlay::{GRID, Rect};
+use versekit_core::overlay_tabs::{MIN_SIZE, Panes, Window, group_key};
+use versekit_core::paths::Paths;
 use versekit_core::telemetry::State;
 use versekit_core::telemetry::board::{self, CELLS, LABEL_MOST, Preset, Tile};
 use versekit_core::telemetry::warnings::Limits;
@@ -218,6 +221,76 @@ fn cells_of(tile: &tiles::Tile) -> (u8, u8) {
     (clamp(across), clamp(down))
 }
 
+/// Where the windows of the groups are kept: the overlay moves them, the window of a group here puts them exactly.
+pub(super) struct Places<'a> {
+    /// The settings; `None` on the sample.
+    pub paths: Option<&'a Paths>,
+    pub sample: &'a mut Panes,
+    /// A number no group has yet.
+    pub free: u16,
+}
+
+impl Places<'_> {
+    fn get(&self, number: u16) -> Option<Window> {
+        match self.paths {
+            Some(paths) => Panes::read(paths).group(number),
+            None => self.sample.group(number),
+        }
+    }
+
+    fn put(&mut self, number: u16, window: Window) {
+        match self.paths {
+            Some(paths) => {
+                paths.set_setting(&group_key(number), window.value());
+            }
+            None => {
+                self.sample.set_group(number, window);
+            }
+        }
+    }
+}
+
+/// Where the window of a group first stands: on the main screen, each number a little further down, as large as its
+/// tiles take in the overlay.
+fn first_place(group: &Tile, number: u16) -> Rect {
+    let (x, y, ..) = versekit_core::screen::primary_area(true).unwrap_or((0, 0, 1920, 1080));
+    let step = i32::from(number % 10) * GRID * 4;
+    let across = i32::from(group.cells.0.max(2));
+    let size = (((across * 92 + 24) / GRID * GRID).max(MIN_SIZE.0), 160.max(MIN_SIZE.1));
+    Rect::new(x + 80 + step, y + 80 + step, size.0, size.1)
+}
+
+/// Whether the group stands in a window of its own over the game, and where exactly.
+fn window_rows(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile, places: &mut Places) {
+    let kept = if edited.window > 0 { places.get(edited.window) } else { None };
+    let mut out = kept.is_some_and(|window| window.out);
+    if widgets::switch_row_help(ui, scheme, &t("tm_ed_fenster"), &t("tm_ed_fenster_h"), &mut out).changed() {
+        if edited.window == 0 {
+            edited.window = places.free;
+        }
+        let rect = kept.map_or_else(|| first_place(edited, edited.window), |window| window.rect);
+        places.put(edited.window, Window { rect, out });
+        return;
+    }
+    let Some(window) = kept.filter(|window| window.out) else { return };
+    let mut rect = window.rect;
+    ui.horizontal_wrapped(|row| {
+        for (word, value, least) in [
+            ("X".to_string(), &mut rect.x, -100_000),
+            ("Y".to_string(), &mut rect.y, -100_000),
+            (t("tm_ed_breite"), &mut rect.w, MIN_SIZE.0),
+            (t("tm_ed_hoehe"), &mut rect.h, MIN_SIZE.1),
+        ] {
+            row.label(RichText::new(&word).color(color(scheme.sub)));
+            let field = row.add(egui::DragValue::new(value).range(least..=100_000).speed(1.0));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, format!("{word}, px")));
+        }
+    });
+    if rect != window.rect {
+        places.put(edited.window, Window { rect, out: true });
+    }
+}
+
 /// What the window of a tile asks for.
 enum Act {
     Copy,
@@ -230,7 +303,13 @@ enum Act {
 }
 
 /// The window of the tile `id` of `preset`; the tile it shows next, `None` once it is closed.
-pub(super) fn window(ctx: &egui::Context, scheme: &Scheme, preset: &mut Preset, id: &str) -> Option<String> {
+pub(super) fn window(
+    ctx: &egui::Context,
+    scheme: &Scheme,
+    preset: &mut Preset,
+    id: &str,
+    places: &mut Places,
+) -> Option<String> {
     let tile = preset.tile(id)?.clone();
     let groups: Vec<(String, String)> =
         preset.tiles.iter().filter(|tile| tile.is_group()).map(|group| (group.id(), group.title())).collect();
@@ -249,6 +328,9 @@ pub(super) fn window(ctx: &egui::Context, scheme: &Scheme, preset: &mut Preset, 
             let mut pinned = edited.pinned;
             if widgets::switch_row_help(ui, scheme, &t("tm_ed_fest"), &t("tm_ed_fest_h"), &mut pinned).changed() {
                 edited.pinned = pinned;
+            }
+            if tile.is_group() {
+                window_rows(ui, scheme, &mut edited, places);
             }
             ui.add_space(GAP / 2.0);
             ui.horizontal_wrapped(|row| {

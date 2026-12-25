@@ -314,6 +314,9 @@ pub struct Tile {
     pub hidden: bool,
     /// Only the title of the group shows.
     pub folded: bool,
+    /// The number of the window of a group that ever stood in one ([`crate::overlay_tabs::group_key`]), else 0. No two
+    /// groups of a board have the same. Whether it stands there now is kept with the place of the window.
+    pub window: u16,
     /// The tiles of a group.
     pub inside: Vec<Tile>,
 }
@@ -410,6 +413,9 @@ impl Tile {
             }
         }
         if self.is_group() {
+            if self.window > 0 {
+                fields.push(("fenster".into(), Value::int(i64::from(self.window))));
+            }
             fields.push(("inhalt".into(), Value::Array(self.inside.iter().map(Tile::saved).collect())));
         }
         if fields.is_empty() {
@@ -436,6 +442,10 @@ impl Tile {
         tile.hidden = is("versteckt");
         if tile.is_group() {
             tile.folded = is("zu");
+            tile.window = match saved.get("fenster") {
+                Some(Value::Int(number)) => number.parse().unwrap_or(0),
+                _ => 0,
+            };
             if let Some(Value::Array(inside)) = saved.get("inhalt") {
                 tile.inside = inside.iter().filter_map(|tile| Tile::of_value(tile, true)).collect();
             }
@@ -645,6 +655,8 @@ impl Preset {
         }
         let mut taken: std::collections::HashSet<String> = self.all_tiles().map(Tile::id).collect();
         tile.copy = self.free_copy(&tile.key);
+        // A copy has a window of its own once the player gives it one.
+        tile.window = 0;
         taken.insert(tile.id());
         for inner in &mut tile.inside {
             inner.copy = 0;
@@ -794,7 +806,21 @@ impl Board {
                 presets.push(Preset::shipped(kind));
             }
         }
+        // Two groups never share a window.
+        let mut windows = std::collections::HashSet::new();
+        for tile in presets.iter_mut().flat_map(|preset| &mut preset.tiles) {
+            if tile.window > 0 && !windows.insert(tile.window) {
+                tile.window = 0;
+            }
+        }
         Board::with(presets, removed)
+    }
+
+    /// The first number no group has for its window.
+    pub fn free_window(&self) -> u16 {
+        let taken: std::collections::HashSet<u16> =
+            self.presets.iter().flat_map(|preset| &preset.tiles).map(|tile| tile.window).collect();
+        (1..u16::MAX).find(|number| !taken.contains(number)).unwrap_or(u16::MAX)
     }
 
     /// The presets and the two switches as saved.

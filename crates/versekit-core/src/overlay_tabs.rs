@@ -145,6 +145,13 @@ pub const DASH_ROWS_FROM_THE_START: bool = false;
 /// The smallest window of a part, in pixels.
 pub const MIN_SIZE: (i32, i32) = (180, 90);
 
+/// The key of the window of the group the board gave this number ([`crate::telemetry::board::Tile::window`]).
+pub fn group_key(number: u16) -> String {
+    format!("{GROUP_KEY}{number}")
+}
+
+const GROUP_KEY: &str = "overlay_fenster_gruppe_";
+
 /// How the parts of the overlay stand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Panes {
@@ -154,6 +161,8 @@ pub struct Panes {
     pub chosen: Pane,
     /// The window of each part that ever stood out, by part.
     pub windows: Vec<(Pane, Window)>,
+    /// The windows of the groups of the dashboard, by the number of the group.
+    pub groups: Vec<(u16, Window)>,
 }
 
 impl Default for Panes {
@@ -164,6 +173,7 @@ impl Default for Panes {
             compass: false,
             chosen: Pane::Blueprints,
             windows: Vec::new(),
+            groups: Vec::new(),
         }
     }
 }
@@ -185,7 +195,25 @@ impl Panes {
             Some(Value::Bool(stored)) => *stored,
             _ => TABS_FROM_THE_START,
         };
-        Panes { tabs, dashboard: on(keys::DASHBOARD), compass: on(keys::COMPASS), chosen, windows }
+        let groups = settings
+            .iter()
+            .filter_map(|(key, value)| Some((key.strip_prefix(GROUP_KEY)?.parse().ok()?, Window::of(value)?)))
+            .collect();
+        Panes { tabs, dashboard: on(keys::DASHBOARD), compass: on(keys::COMPASS), chosen, windows, groups }
+    }
+
+    /// The window of the group `number`.
+    pub fn group(&self, number: u16) -> Option<Window> {
+        self.groups.iter().find(|(n, _)| *n == number).map(|(_, w)| *w)
+    }
+
+    /// Puts the window of the group `number`; the key and value to save.
+    pub fn set_group(&mut self, number: u16, window: Window) -> (String, Value) {
+        match self.groups.iter_mut().find(|(n, _)| *n == number) {
+            Some((_, w)) => *w = window,
+            None => self.groups.push((number, window)),
+        }
+        (group_key(number), window.value())
     }
 
     /// Whether the part is there at all: the dashboard and the compass only with their switches.
@@ -256,6 +284,14 @@ impl Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::Host;
+    use crate::pypath::Flavor;
+
+    fn paths(name: &str) -> Paths {
+        let dir = crate::testdir::fresh(name);
+        let home = dir.to_string_lossy().into_owned();
+        Paths::new(Host::new(Flavor::Posix, &[("HOME", &home)], &home))
+    }
 
     #[test]
     fn every_part_has_its_own_names() {
@@ -281,13 +317,6 @@ mod tests {
     /// New settings: the tabs are on from the start; a player whose settings hold the choice keeps it, off or on.
     #[test]
     fn the_tabs_are_on_for_new_settings_and_a_stored_choice_stays() {
-        use crate::paths::Host;
-        use crate::pypath::Flavor;
-        let paths = |name: &str| {
-            let dir = crate::testdir::fresh(name);
-            let home = dir.to_string_lossy().into_owned();
-            Paths::new(Host::new(Flavor::Posix, &[("HOME", &home)], &home))
-        };
         let fresh = paths("reiter-neu");
         assert!(Panes::read(&fresh).tabs, "no stored value: on");
         let off = paths("reiter-aus");
@@ -335,6 +364,39 @@ mod tests {
         panes.compass = false;
         assert!(!panes.compass_inside() && panes.outside().is_empty(), "switched off it shows nowhere");
         assert!(!Panes::default().compass, "off from the start");
+    }
+
+    /// The window of a group is kept under its number and comes back after a restart; a strange key is passed over.
+    #[test]
+    fn the_window_of_a_group_is_kept_by_its_number() {
+        let paths = paths("gruppen-fenster");
+        let window = Window { rect: Rect::new(-1900, 40, 320, 200), out: true };
+        let (key, value) = Panes::default().set_group(3, window);
+        assert!(paths.set_setting(&key, value.clone()) && paths.set_setting("overlay_fenster_gruppe_x", value));
+        let read = Panes::read(&paths);
+        assert_eq!((read.group(3), read.group(1), read.groups.len()), (Some(window), None, 1));
+        assert!(read.windows.is_empty(), "no part of the overlay");
+    }
+
+    /// A window shows on a screen that is there: its own place while half of it can be seen, else wholly on the nearest
+    /// screen, and at its own place again once the screen is back or the resolution large enough.
+    #[test]
+    fn a_window_stays_in_sight_when_its_screen_goes() {
+        use crate::overlay::{in_sight, on_grid};
+        let (main, left) = (Rect::new(0, 0, 1920, 1080), Rect::new(-2560, 0, 2560, 1440));
+        let place = Rect::new(-1200, 1200, 320, 200);
+        assert_eq!(in_sight(place, &[main, left]), place);
+        let kept = in_sight(place, &[main]);
+        assert!(main.holds(kept) && (kept.w, kept.h) == (320, 200), "{kept:?}");
+        assert_eq!(in_sight(place, &[main, left]), place, "back with its screen");
+        let across = Rect::new(-100, 100, 400, 300);
+        assert_eq!(in_sight(across, &[main, left]), across, "over two screens as the player put it");
+        let small = Rect::new(0, 0, 800, 600);
+        let kept = in_sight(Rect::new(1500, 900, 1000, 700), &[small]);
+        assert!(small.holds(kept), "{kept:?}");
+        assert_eq!(in_sight(place, &[]), place, "no screens to ask");
+        // The grid counts from the corner of the screen, left of the main one too.
+        assert_eq!(on_grid(Rect::new(-2557, 11, 333, 99), (-2560, 0)), Rect::new(-2560, 8, 336, 96));
     }
 
     #[test]

@@ -31,6 +31,7 @@ use versekit_core::language::{Arg, t, tf};
 #[cfg(not(test))]
 use versekit_core::logsource::LogSource;
 use versekit_core::outfit::{Outfit, Slot};
+use versekit_core::overlay_tabs::Panes;
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck::{self, Seat, SeatWatch, WorkWatch};
 #[cfg(not(test))]
@@ -99,6 +100,8 @@ pub struct TelemetryBoard {
     name_wanted: bool,
     /// The tile whose window is open.
     editing: Option<String>,
+    /// The windows of the groups on the sample, which keeps its changes to itself.
+    sample_windows: Panes,
     /// The tab of the overlay in the settings, moved along when the presets changed their places, and the frame it
     /// was moved in: only that frame writes it, the overlay chooses it itself otherwise.
     overlay_tab: Option<(u64, usize)>,
@@ -150,6 +153,7 @@ impl TelemetryBoard {
             settings_open: false,
             name_wanted: false,
             editing: None,
+            sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
             key: Default::default(),
@@ -192,6 +196,7 @@ impl TelemetryBoard {
             settings_open: false,
             name_wanted: false,
             editing: None,
+            sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
             key: Default::default(),
@@ -367,6 +372,7 @@ impl TelemetryBoard {
         let card_size = (self.card.on && live).then(|| card_size(&self.card, ui.available_width()));
         // Without the game every tile stands, so each can be taken off the preset.
         let hide_empty = self.board.hide_empty && live;
+        let free_window = if self.editing.is_some() { self.board.free_window() } else { 0 };
         let Some(preset) = self.board.presets.get_mut(chosen) else { return };
         // A value the game does not send shows no tile while the switch leaves those out; it stays on the preset.
         let drawing = editor::Drawing { scheme, texts, state, now, live, hide_empty, limits: self.limits };
@@ -390,7 +396,9 @@ impl TelemetryBoard {
             widgets::hint(ui, scheme, &t(key));
         }
         if let Some(id) = self.editing.take() {
-            self.editing = editor::window(ui.ctx(), scheme, preset, &id);
+            let paths = self.paths.as_ref().filter(|_| self.saves);
+            let mut places = editor::Places { paths, sample: &mut self.sample_windows, free: free_window };
+            self.editing = editor::window(ui.ctx(), scheme, preset, &id, &mut places);
         }
         if let Some(size) = card_size {
             let limits = self.limits;
@@ -1736,6 +1744,8 @@ pub fn dashboard_of(
                 id: tile.id(),
                 title: tile.own_label().unwrap_or(&usual).to_string(),
                 folded: tile.folded,
+                window: tile.window,
+                pinned: tile.pinned,
             });
             let group = Some(groups.len() - 1);
             placed.extend(tile.inside.iter().filter(|tile| !tile.hidden).map(|tile| (tile, group)));
