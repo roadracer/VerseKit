@@ -40,6 +40,7 @@ use versekit_core::telemetry::biometrics::Tail;
 use versekit_core::telemetry::biometrics::{self, Body, Card};
 use versekit_core::telemetry::board::{self, Board, Kind};
 use versekit_core::telemetry::catalog::{self, Entry, Group, Reading};
+use versekit_core::telemetry::controls::{self, Control};
 use versekit_core::telemetry::look::{self, Gauge, Tone};
 use versekit_core::telemetry::warnings::Limits;
 use versekit_core::telemetry::{Link, Reader, State};
@@ -48,6 +49,7 @@ use versekit_core::theme::{Color, Scheme};
 mod passphrase_card;
 mod tabs;
 
+use crate::control_tile::{self, Reach};
 use crate::layout::GAP;
 use crate::tiles::{self, TileTexts};
 use crate::widgets::{self, ButtonKind};
@@ -365,7 +367,7 @@ impl TelemetryBoard {
         let shown: Vec<bool> = preset
             .tiles
             .iter()
-            .map(|tile| !hide_empty || tile.entry().is_some_and(|entry| state.read(entry, now).is_some()))
+            .map(|tile| !hide_empty || tile.entry().is_none_or(|entry| state.read(entry, now).is_some()))
             .collect();
         let mut list: Vec<tiles::Tile> =
             preset.tiles.iter().zip(&shown).filter(|(_, shown)| **shown).map(|(tile, _)| board_tile(tile)).collect();
@@ -384,9 +386,15 @@ impl TelemetryBoard {
                         tile.set_opacity(DIMMED);
                     }
                     value_tile(tile, scheme, entry, state, now, &limits);
+                } else if let Some(control) = controls::of_key(key) {
+                    let status = control.status(state, now);
+                    control_tile::tile(tile, scheme, &control_tile::Shown { control, status, reach: Reach::Elsewhere });
                 }
             };
-            let title = |key: &str| catalog::entry(key).map(Entry::name).unwrap_or_default();
+            let title = |key: &str| {
+                let value = catalog::entry(key).map(Entry::name);
+                value.or_else(|| controls::of_key(key).map(Control::name)).unwrap_or_default()
+            };
             let salt = format!("telemetrie-{chosen}");
             tiles::board_beside(ui, scheme, &salt, &mut list, texts, &mut add, &title, card_size, Some(CELL));
         }
@@ -479,6 +487,7 @@ impl TelemetryBoard {
         let chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
         self.board.presets.get(chosen).is_some_and(|preset| {
             Group::ALL.into_iter().any(|group| catalog::of_group(group).any(|e| !preset.contains(e.key)))
+                || controls::all().any(|control| !preset.contains(&control.key()))
         })
     }
 
@@ -1554,26 +1563,86 @@ fn card_size_name(card: &Card) -> String {
     format!("{} × {}", shown(tiles), shown(rows))
 }
 
-/// Every value the preset does not show, by group, each a small tile that adds it.
+/// What the player can add: the instruments and the controls the preset does not show, each kind under its own
+/// heading and by group, narrowed by the search; above them the buttons that can take the place of a value.
 fn hidden_values(ui: &mut Ui, scheme: &Scheme, preset: &mut board::Preset) {
-    let mut add: Option<&'static str> = None;
+    let mut add: Option<String> = None;
     let height = mini_height(ui);
+    let mut swap = None;
+    ui.horizontal_wrapped(|row| {
+        for (value, control) in preset.replaceable() {
+            let text = tf("tm_ersetzen", &[("0", Arg::from(control.name()))]);
+            let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("rotate-ccw");
+            if row.add(button).on_hover_text(t("tm_ersetzen_h")).clicked() {
+                swap = Some((value, control));
+            }
+        }
+    });
+    let id = egui::Id::unique("telemetrie-suche");
+    let mut search = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    let hint = t("tm_add_suche");
+    if ui.add(widgets::text_field(&mut search, &hint, scheme).desired_width(260.0)).on_hover_text(&hint).changed() {
+        ui.data_mut(|data| data.insert_temp(id, search.clone()));
+    }
+    let wanted = search.trim().to_lowercase();
+    let fits = |names: &[String]| wanted.is_empty() || names.iter().any(|name| name.to_lowercase().contains(&wanted));
+    let mut found = false;
+    let kind = |ui: &mut Ui, key: &str| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(t(key)).strong().color(color(scheme.fg)));
+    };
+    let mut headed = false;
     for group in Group::ALL {
-        let entries: Vec<&Entry> = catalog::of_group(group).filter(|e| !preset.contains(e.key)).collect();
+        let entries: Vec<&Entry> =
+            catalog::of_group(group).filter(|e| !preset.contains(e.key) && fits(&[e.name()])).collect();
         if entries.is_empty() {
             continue;
         }
+        if !std::mem::replace(&mut headed, true) {
+            kind(ui, "tm_add_geraete");
+        }
+        found = true;
         ui.label(RichText::new(t(group.text_key())).small().color(color(scheme.sub)));
         ui.horizontal_wrapped(|row| {
             for entry in entries {
                 if mini_tile(row, scheme, entry, height).clicked() {
-                    add = Some(entry.key);
+                    add = Some(entry.key.to_string());
                 }
             }
         });
     }
+    let mut headed = false;
+    for (group, buttons) in controls::GROUPS {
+        let buttons: Vec<&'static Control> = buttons
+            .iter()
+            .filter(|control| !preset.contains(&control.key()) && fits(&[control.name(), t(control.label)]))
+            .collect();
+        if buttons.is_empty() {
+            continue;
+        }
+        if !std::mem::replace(&mut headed, true) {
+            kind(ui, "tm_add_steuerung");
+        }
+        found = true;
+        ui.label(RichText::new(t(group)).small().color(color(scheme.sub)));
+        ui.horizontal_wrapped(|row| {
+            for control in buttons {
+                let name = control.name();
+                let button = widgets::Button::new(&name, ButtonKind::Normal, scheme).icon(control.icon());
+                if row.add(button).on_hover_text(t(control.label)).clicked() {
+                    add = Some(control.key());
+                }
+            }
+        });
+    }
+    if !found {
+        widgets::hint(ui, scheme, &t("tm_add_nichts"));
+    }
     if let Some(key) = add {
-        preset.show(key);
+        preset.show(&key);
+    }
+    if let Some((value, control)) = swap {
+        preset.replace(value, control);
     }
 }
 
@@ -1644,14 +1713,28 @@ pub fn dashboard_of(
     names: bool,
 ) -> crate::overlay::Dashboard {
     let presets: Vec<(usize, String)> = board.in_overlay().into_iter().map(|(i, p)| (i, p.title())).collect();
-    let chosen = if presets.iter().any(|(i, _)| *i == tab) { tab } else { presets.first().map_or(0, |(i, _)| *i) };
+    let chosen = board.overlay_choice(tab);
     let waiting = (link != Link::Reading).then(|| t(link.text_key()));
     let tiles = match board.presets.get(chosen) {
         Some(preset) => preset
             .tiles
             .iter()
-            .filter_map(board::Tile::entry)
-            .filter_map(|entry| {
+            .filter_map(|tile| {
+                if let Some(control) = tile.control() {
+                    let status = if waiting.is_some() { None } else { control.status(state, now) };
+                    let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere };
+                    return Some(crate::overlay::DashTile {
+                        icon: control.icon(),
+                        name: control.name(),
+                        value: shown.word(),
+                        gauge: None,
+                        lamps: None,
+                        whole: None,
+                        text: false,
+                        control: Some(shown),
+                    });
+                }
+                let entry = tile.entry()?;
                 let reading = if waiting.is_some() { None } else { state.read(entry, now) };
                 // A value the game does not send shows no tile while the switch leaves those out.
                 if waiting.is_none() && board.hide_empty && reading.is_none() {
@@ -1673,12 +1756,13 @@ pub fn dashboard_of(
                         place.as_ref().map(|_| catalog::shown(entry, r)).or_else(|| catalog::whole_text(entry, r))
                     }),
                     text: matches!(reading, Some(Reading::Text(_))),
+                    control: None,
                 })
             })
             .collect(),
         None => Vec::new(),
     };
-    crate::overlay::Dashboard { presets, chosen, tiles, waiting, names, rows: false }
+    crate::overlay::Dashboard { presets, chosen, tiles, waiting, names, rows: false, lock: None }
 }
 
 /// A value short enough for a small tile, in the language of this thread.

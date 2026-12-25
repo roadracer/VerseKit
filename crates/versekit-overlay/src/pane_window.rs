@@ -42,6 +42,10 @@ pub struct Step {
     pub put_back: bool,
     /// A preset of the dashboard was chosen in the window.
     pub preset: Option<usize>,
+    /// What the player did with the buttons of the ship, as in [`view::Output`].
+    pub control: Option<&'static str>,
+    pub unlock: Option<(bool, bool)>,
+    pub lock: bool,
 }
 
 /// What the window holds while a drag runs.
@@ -153,6 +157,7 @@ impl PaneWindow {
         });
         out.put_back = drawn.put_back;
         out.preset = drawn.preset;
+        (out.control, out.unlock, out.lock) = (drawn.control, drawn.unlock, drawn.lock_on);
         if let Some(p) = pointer {
             match drawn.drag {
                 Some(Drag::Move) if movable => self.hold = Some(Hold::Move(p.x - shown.x, p.y - shown.y)),

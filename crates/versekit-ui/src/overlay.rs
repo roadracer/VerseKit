@@ -215,6 +215,16 @@ pub struct DashTile {
     /// The value is a text (a place, a name): the row view gives it the room before the name where both do not fit,
     /// and it takes shorter forms of itself ([`versekit_core::telemetry::catalog::place_forms`]) before it is cut.
     pub text: bool,
+    /// The tile is a button of the ship, not a value.
+    pub control: Option<crate::control_tile::Shown>,
+}
+
+/// The lock of the buttons, the same one the ship panel has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lock {
+    pub armed: bool,
+    /// It can be taken off now: the game is in front and no key is stuck.
+    pub can_unlock: bool,
 }
 
 /// The dashboard of the overlay: the presets that show there, the chosen one and its tiles.
@@ -231,6 +241,8 @@ pub struct Dashboard {
     pub names: bool,
     /// Each value in a row of its own with its name, instead of the small tiles with their rings.
     pub rows: bool,
+    /// The lock of the buttons; `None` where no button stands.
+    pub lock: Option<Lock>,
 }
 
 /// The id under which a frame keeps [`View::hints_outside`] for the buttons of the bar.
@@ -410,6 +422,12 @@ pub struct Output {
     pub tile_rects: Vec<Rect>,
     /// A preset of the dashboard was chosen (its place on the board).
     pub preset: Option<usize>,
+    /// A button of the ship was clicked: its action.
+    pub control: Option<&'static str>,
+    /// The bar that takes the lock off: the pointer holds it, it was let go on it.
+    pub unlock: Option<(bool, bool)>,
+    /// The player put the lock on.
+    pub lock_on: bool,
     /// The window of a part alone: its head began a drag (the window moves), or its button puts it back.
     pub head_drag: bool,
     pub put_back: bool,
@@ -1739,6 +1757,9 @@ fn dashboard_tiles(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, kept: f32, ou
         });
         ui.add_space(2.0);
     }
+    if let Some(lock) = dashboard.lock {
+        lock_line(ui, s, lock, out);
+    }
     if let Some(waiting) = &dashboard.waiting {
         // The line above the tiles, which stay in their place dimmed and with "–" until the telemetry comes; an
         // empty one draws no line, the tiles stand directly under the presets.
@@ -1779,6 +1800,39 @@ fn dashboard_tiles(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, kept: f32, ou
     crate::widgets::scroll_area(ui, s, area, |ui| tile_rows(ui, s, dashboard, &grid, width, out));
 }
 
+/// The line that locks the buttons with a click and unlocks them while it is held.
+fn lock_line(ui: &mut Ui, s: &Scheme, lock: Lock, out: &mut Output) {
+    let (text, icon) = if lock.armed { ("ov_ga_sperren", "lock-open") } else { ("ov_ga_halten", "lock") };
+    let text = t(text);
+    let button = crate::widgets::Button::new(&text, crate::widgets::ButtonKind::Normal, s).icon(icon);
+    let response = ui.add_enabled(lock.armed || lock.can_unlock, button);
+    if lock.armed {
+        out.lock_on = response.clicked();
+    } else {
+        out.unlock = Some(ui.input(|input| {
+            let over = lock.can_unlock && input.pointer.interact_pos().is_some_and(|p| response.rect.contains(p));
+            (
+                over && input.pointer.primary_down() && response.is_pointer_button_down_on(),
+                over && input.pointer.button_released(egui::PointerButton::Primary),
+            )
+        }));
+    }
+    out.drawn.push(text);
+    ui.add_space(3.0);
+}
+
+/// A button of the ship in its place among the tiles.
+fn control_in(ui: &mut Ui, s: &Scheme, shown: &crate::control_tile::Shown, rect: Rect, out: &mut Output) {
+    let id = ui.make_persistent_id(("overlay-schiffsknopf", shown.control.action));
+    let response = crate::control_tile::button(ui, s, rect, id, shown);
+    out.tile_rects.push(rect);
+    out.drawn.push(shown.control.name());
+    if shown.reach == crate::control_tile::Reach::Ready && response.clicked_by(egui::PointerButton::Primary) {
+        out.control = Some(shown.control.action);
+    }
+    hover_hint(ui, response, &shown.meaning(), &mut out.hint);
+}
+
 /// The rows of tiles of `grid`, `width` wide; each row is laid out as a whole and its tiles placed in it, so the gaps
 /// and the right edge are exact.
 fn tile_rows(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, grid: &TileGrid, width: f32, out: &mut Output) {
@@ -1794,7 +1848,9 @@ fn tile_rows(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, grid: &TileGrid, wi
             let rect = Rect::from_min_size(pos2(left, line.top()), vec2(wide, height));
             column += span;
             let tile = &dashboard.tiles[index];
-            if dashboard.rows {
+            if let Some(shown) = &tile.control {
+                control_in(ui, s, shown, rect, out);
+            } else if dashboard.rows {
                 value_row(ui, s, tile, rect, index, dashboard, out);
             } else {
                 mini_tile(ui, s, tile, rect, index, dashboard, out);
@@ -2051,6 +2107,7 @@ mod tests {
     #[test]
     fn a_shortened_tile_names_the_whole_value_on_hover() {
         let mut tile = DashTile {
+            control: None,
             icon: "server",
             name: "Shard".into(),
             value: "PTU use1b · 010".into(),
@@ -2199,10 +2256,12 @@ mod tests {
 
     fn dashboard() -> Dashboard {
         Dashboard {
+            lock: None,
             presets: vec![(0, "Generell".into()), (2, "Zu Fuss".into())],
             chosen: 0,
             tiles: vec![
                 DashTile {
+                    control: None,
                     icon: "heart-pulse",
                     name: "Gesundheit".into(),
                     value: "97 %".into(),
@@ -2212,6 +2271,7 @@ mod tests {
                     text: false,
                 },
                 DashTile {
+                    control: None,
                     icon: "wallet",
                     name: "Kontostand".into(),
                     value: "1,3M".into(),
@@ -2236,6 +2296,7 @@ mod tests {
         language::set_thread_language(language::Choice::De);
         let (rows, status) = (rows(), Message::Plain("Status".into()));
         let tile = |name: &str, share: f32, tone: GaugeTone| DashTile {
+            control: None,
             icon: "heart-pulse",
             name: name.into(),
             value: format!("{:.0} %", share * 100.0),
@@ -2252,6 +2313,7 @@ mod tests {
                     crate::apply(&ctx, scheme);
                     let (share, tone) = if low { (0.09, GaugeTone::Red) } else { (0.97, GaugeTone::Accent) };
                     let board = Dashboard {
+                        lock: None,
                         tiles: vec![
                             tile("Gesundheit", share, tone),
                             tile("Sauerstoff", 0.18, GaugeTone::Orange),
@@ -2430,6 +2492,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, value)| DashTile {
+                    control: None,
                     icon: "gauge",
                     name: t(&format!("tm_w_{}", keys[i % keys.len()])),
                     value: (*value).into(),
@@ -2441,6 +2504,7 @@ mod tests {
                 .collect();
             for names in [false, true] {
                 let board = Dashboard {
+                    lock: None,
                     presets: vec![(0, t("tm_preset_generell")), (1, t("tm_preset_flug"))],
                     chosen: 0,
                     tiles: tiles.clone(),
@@ -2579,6 +2643,7 @@ mod tests {
             language::set_thread_language(choice);
             for place in LONGEST_PLACES.iter().chain(&["Lorville", "Everus Harbor"]) {
                 let text_tile = |key: &str, icon: &'static str, value: &str, whole: Option<String>| DashTile {
+                    control: None,
                     icon,
                     name: t(&format!("tm_w_{key}")),
                     value: value.into(),
@@ -2596,6 +2661,7 @@ mod tests {
                 tiles.push(DashTile { text: false, value: "97 %".into(), ..tiles[1].clone() });
                 for rows_view in [true, false] {
                     let board = Dashboard {
+                        lock: None,
                         presets: Vec::new(),
                         chosen: 0,
                         tiles: tiles.clone(),
@@ -2660,6 +2726,7 @@ mod tests {
         let scheme = theme::by_id("original").expect("scheme");
         let (rows, status) = (rows(), Message::Plain("Status".into()));
         let tile = |value: &str, text: bool| DashTile {
+            control: None,
             icon: "map-pin",
             name: "Name".into(),
             value: value.into(),
@@ -2699,6 +2766,7 @@ mod tests {
                 ];
                 for width in [200.0, 264.0, 420.0] {
                     let board = Dashboard {
+                        lock: None,
                         presets: Vec::new(),
                         chosen: 0,
                         tiles: tiles.clone(),
@@ -2762,6 +2830,7 @@ mod tests {
             ctx
         };
         let tile = |key: &str, icon: &'static str, value: &str, text: bool| DashTile {
+            control: None,
             icon,
             name: t(&format!("tm_w_{key}")),
             value: value.into(),
@@ -2779,6 +2848,7 @@ mod tests {
         for (rows_view, width) in [(true, 480.0), (false, 200.0), (false, 264.0)] {
             for place in ["People's Service Station Alpha", "Dupree Industrial Manufacturing Facility"] {
                 let board = Dashboard {
+                    lock: None,
                     presets: Vec::new(),
                     chosen: 0,
                     tiles: vec![
@@ -2851,6 +2921,7 @@ mod tests {
             let tiles: Vec<DashTile> = keys
                 .iter()
                 .map(|key| DashTile {
+                    control: None,
                     icon: "gauge",
                     name: t(&format!("tm_w_{key}")),
                     value: "36,5 °C".into(),
@@ -2860,7 +2931,15 @@ mod tests {
                     text: false,
                 })
                 .collect();
-            let board = Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: true, rows: false };
+            let board = Dashboard {
+                presets: Vec::new(),
+                chosen: 0,
+                tiles,
+                waiting: None,
+                names: true,
+                rows: false,
+                lock: None,
+            };
             let mut shown = view(scheme, &rows, &status, Shown::Open);
             shown.parts = Parts::only(Pane::Dashboard);
             shown.dashboard = Some(&board);
@@ -2930,6 +3009,7 @@ mod tests {
         let tiles: Vec<DashTile> = ["36,5 °C", "100 %", "60 bpm", "27,3M", "-0,0 °C"]
             .iter()
             .map(|value| DashTile {
+                control: None,
                 icon: "gauge",
                 name: "x".into(),
                 value: (*value).into(),
@@ -2939,7 +3019,8 @@ mod tests {
                 text: false,
             })
             .collect();
-        let board = Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: false, rows: false };
+        let board =
+            Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: false, rows: false, lock: None };
         let mut shown = view(scheme, &rows, &status, Shown::Open);
         shown.parts = Parts::only(Pane::Dashboard);
         shown.dashboard = Some(&board);
@@ -2960,6 +3041,7 @@ mod tests {
         let tiles: Vec<DashTile> = ["gesundheit", "puls", "durst"]
             .iter()
             .map(|key| DashTile {
+                control: None,
                 icon: "gauge",
                 name: t(&format!("tm_w_{key}")),
                 value: "–".into(),
@@ -2971,6 +3053,7 @@ mod tests {
             .collect();
         let waiting = t("tm_status_wartet");
         let board = Dashboard {
+            lock: None,
             presets: Vec::new(),
             chosen: 0,
             tiles,
@@ -2996,6 +3079,7 @@ mod tests {
         let scheme = theme::by_id("original").expect("scheme");
         let (rows, status) = (rows(), Message::Plain("Status".into()));
         let tile = |key: &str| DashTile {
+            control: None,
             icon: "gauge",
             name: t(&format!("tm_w_{key}")),
             value: "–".into(),
@@ -3005,6 +3089,7 @@ mod tests {
             text: false,
         };
         let board = |waiting: Option<String>| Dashboard {
+            lock: None,
             presets: vec![(0, "Eins".into()), (1, "Zwei".into())],
             chosen: 0,
             tiles: ["gesundheit", "puls", "durst"].iter().map(|key| tile(key)).collect(),
@@ -3271,6 +3356,7 @@ mod tests {
                 let tiles: Vec<DashTile> = preset
                     .iter()
                     .map(|entry| DashTile {
+                        control: None,
                         icon: "gauge",
                         name: entry.name(),
                         value: "36,5 °C".into(),
@@ -3280,8 +3366,15 @@ mod tests {
                         text: false,
                     })
                     .collect();
-                let board =
-                    Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: true, rows: false };
+                let board = Dashboard {
+                    presets: Vec::new(),
+                    chosen: 0,
+                    tiles,
+                    waiting: None,
+                    names: true,
+                    rows: false,
+                    lock: None,
+                };
                 for width in [220.0, 260.0, 300.0, 360.0, 440.0, 700.0] {
                     let mut shown = view(scheme, &rows, &status, Shown::Open);
                     shown.dashboard = Some(&board);
@@ -3350,6 +3443,7 @@ mod tests {
             let tiles: Vec<DashTile> = versekit_core::telemetry::catalog::CATALOG[..12]
                 .iter()
                 .map(|entry| DashTile {
+                    control: None,
                     icon: "gauge",
                     name: entry.name(),
                     value: "86 %".into(),
@@ -3360,6 +3454,7 @@ mod tests {
                 })
                 .collect();
             let board = Dashboard {
+                lock: None,
                 presets: vec![(0, t("tm_preset_generell")), (1, t("tm_preset_flug"))],
                 chosen: 0,
                 tiles,
@@ -3445,6 +3540,7 @@ mod tests {
         let tiles: Vec<DashTile> = [0.0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1.0]
             .into_iter()
             .map(|at| DashTile {
+                control: None,
                 icon: "weight",
                 name: t("tm_w_schwerkraft"),
                 value: "1,00".into(),
@@ -3454,7 +3550,8 @@ mod tests {
                 text: false,
             })
             .collect();
-        let board = Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: true, rows: false };
+        let board =
+            Dashboard { presets: Vec::new(), chosen: 0, tiles, waiting: None, names: true, rows: false, lock: None };
         let mut shown = view(scheme, &rows, &status, Shown::Open);
         shown.dashboard = Some(&board);
         shown.parts = Parts::only(Pane::Dashboard);
@@ -3505,6 +3602,75 @@ mod tests {
         shown.dashboard = Some(&empty);
         let (out, _) = frame(&shown, vec2(440.0, 300.0), None);
         assert!(out.drawn.contains(&t("ov_dash_leer")));
+    }
+
+    /// A click on a button of the ship is told once with its action; a click on an instrument beside it, on a locked
+    /// button or in any frame without a click tells nothing. Both views of the tiles, the lock line only with buttons.
+    #[test]
+    fn a_button_on_the_tab_tells_one_click_and_an_instrument_never_acts() {
+        use crate::control_tile::{Reach, Shown as Button};
+        let _language = crate::language_lock();
+        language::set_thread_language(language::Choice::Ru);
+        let scheme = theme::by_id("original").expect("scheme");
+        let (rows, status) = (rows(), Message::Plain("Status".into()));
+        let control = versekit_core::telemetry::controls::of_key("@v_lights").expect("lights");
+        let size = vec2(360.0, 260.0);
+        for (list, reach) in
+            [(false, Reach::Ready), (true, Reach::Ready), (false, Reach::Locked), (true, Reach::Unbound)]
+        {
+            let mut board = dashboard();
+            board.rows = list;
+            board.lock = Some(Lock { armed: reach == Reach::Ready, can_unlock: true });
+            let shown_button = Button { control, status: None, reach };
+            board
+                .tiles
+                .push(DashTile { control: Some(shown_button), name: "Свет".into(), ..board.tiles[0].clone() });
+            let mut shown = view(scheme, &rows, &status, Shown::Open);
+            shown.dashboard = Some(&board);
+            let ctx = egui::Context::default();
+            crate::install(&ctx);
+            crate::apply(&ctx, scheme);
+            let run = |events: Vec<egui::Event>| {
+                let mut out = Output::default();
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| out = show_alone(ui, &shown, Pane::Dashboard));
+                output.textures_delta.clear();
+                out
+            };
+            run(Vec::new());
+            let places = run(Vec::new()).tile_rects;
+            assert_eq!(places.len(), board.tiles.len());
+            let click = |at: Pos2| {
+                let press = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                };
+                let steps = [
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![press(true)],
+                    vec![],
+                    vec![press(false)],
+                    vec![],
+                    vec![],
+                ];
+                steps.into_iter().filter_map(|events| run(events).control).collect::<Vec<_>>()
+            };
+            assert!(click(places[0].center()).is_empty(), "an instrument sends nothing");
+            let told = click(places[places.len() - 1].center());
+            let expected: &[&str] = if reach == Reach::Ready { &["v_lights"] } else { &[] };
+            assert_eq!(told, expected, "rows {list}, {reach:?}");
+        }
+        let board = dashboard();
+        let mut shown = view(scheme, &rows, &status, Shown::Open);
+        shown.dashboard = Some(&board);
+        shown.parts = Parts::only(Pane::Dashboard);
+        assert!(!frame(&shown, size, None).0.drawn.contains(&t("ov_ga_halten")), "no buttons, no lock");
     }
 
     /// A part pulled out has no head: only its content and the grip, no name and no button while the pointer is

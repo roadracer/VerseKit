@@ -20,11 +20,13 @@
 //! changes, renames, moves or removes them and adds own ones.
 //!
 //! Saved as one setting, `telemetrie_presets`: a list of `{"art", "name", "werte", "overlay"}`, where `werte` holds
-//! catalogue keys, a size after a colon where it is not the small one (`"tempo:breit"`). A shipped preset the player
+//! catalogue keys, a size after a colon where it is not the small one (`"tempo:breit"`), and in the same order the
+//! buttons of the ship by their action (`"@v_lights:breit"`, see [`controls`]). A shipped preset the player
 //! removed leaves `{"geloescht": "<art>"}` in the list, so a kind that is new in a version is told apart from one
 //! that was removed: the new one is added for everybody, the removed one never comes back by itself.
 
 use super::catalog::{self, CATALOG, Entry};
+use super::controls::{self, Control};
 use crate::jsonio::Value;
 use crate::language;
 use crate::paths::Paths;
@@ -283,9 +285,10 @@ impl Kind {
     }
 }
 
-/// One value on a preset, with the size of its tile.
+/// One value or one button on a preset, with the size of its tile. A value only shows, a button acts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
+    /// The key of the catalogue, or the one of a button ([`Control::key`]).
     pub key: String,
     /// Cells of the board across and down, each within [`CELLS`].
     pub cells: (u8, u8),
@@ -300,6 +303,11 @@ impl Tile {
         catalog::entry(&self.key)
     }
 
+    /// The button it is; `None` for a value.
+    pub fn control(&self) -> Option<&'static Control> {
+        controls::of_key(&self.key)
+    }
+
     fn saved(&self) -> String {
         match SIZES.iter().position(|(_, cells)| *cells == self.cells) {
             Some(0) => self.key.clone(),
@@ -310,14 +318,21 @@ impl Tile {
 
     fn of(saved: &str) -> Option<Tile> {
         let (key, size) = saved.split_once(':').unwrap_or((saved, SIZES[0].0));
-        let entry = catalog::entry(key)?;
+        if !known(key) {
+            return None;
+        }
         let named = SIZES.iter().find(|(name, _)| *name == size).map(|(_, cells)| *cells);
         let counted = size.split_once('x').and_then(|(across, down)| {
             let cell = |n: &str| n.parse::<u8>().ok().filter(|n| CELLS.contains(n));
             Some((cell(across)?, cell(down)?))
         });
-        Some(Tile { key: entry.key.to_string(), cells: named.or(counted).unwrap_or(SIZES[0].1) })
+        Some(Tile { key: key.to_string(), cells: named.or(counted).unwrap_or(SIZES[0].1) })
     }
+}
+
+/// Whether a tile can stand for `key`: a value of the catalogue or a button.
+fn known(key: &str) -> bool {
+    catalog::entry(key).is_some() || controls::of_key(key).is_some()
 }
 
 /// One tab: a name and the values it shows.
@@ -354,9 +369,9 @@ impl Preset {
         self.tiles.iter().any(|t| t.key == key)
     }
 
-    /// Adds a value at the end; `false` when it is already there or not in the catalogue.
+    /// Adds a value or a button at the end; `false` when it is already there or not known.
     pub fn show(&mut self, key: &str) -> bool {
-        if self.contains(key) || catalog::entry(key).is_none() {
+        if self.contains(key) || !known(key) {
             return false;
         }
         self.tiles.push(Tile::new(key));
@@ -368,6 +383,26 @@ impl Preset {
         let before = self.tiles.len();
         self.tiles.retain(|t| t.key != key);
         self.tiles.len() != before
+    }
+
+    /// The buttons that can take the place of a value on this preset, each with the key of that value: both tell the
+    /// same, the button also switches it. Only ever an offer to the player.
+    pub fn replaceable(&self) -> Vec<(&'static str, &'static Control)> {
+        controls::all()
+            .filter_map(|control| Some((control.value()?, control)))
+            .filter(|(value, control)| self.contains(value) && !self.contains(&control.key()))
+            .collect()
+    }
+
+    /// Puts the button in the place of the value, in its size; `false` where the value is not there or the button is.
+    pub fn replace(&mut self, value: &str, control: &Control) -> bool {
+        let key = control.key();
+        if self.contains(&key) {
+            return false;
+        }
+        let Some(tile) = self.tiles.iter_mut().find(|tile| tile.key == value) else { return false };
+        tile.key = key;
+        true
     }
 
     /// Moves the value at `from` to `to`.
@@ -565,6 +600,12 @@ impl Board {
             }
             _ => false,
         }
+    }
+
+    /// The preset the overlay shows while `tab` is chosen: the first one shown there where that one is not.
+    pub fn overlay_choice(&self, tab: usize) -> usize {
+        let shown = |at: usize| self.presets.get(at).is_some_and(|preset| preset.overlay);
+        if shown(tab) { tab } else { (0..self.presets.len()).find(|at| shown(*at)).unwrap_or(0) }
     }
 
     /// The presets the overlay shows, with their places on the board.

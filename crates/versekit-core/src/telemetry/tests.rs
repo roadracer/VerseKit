@@ -1379,3 +1379,65 @@ fn the_reader_connects_to_the_port_of_the_offer_and_waits_at_least_a_second_betw
     // The game locks out a wrong passphrase for one second.
     assert!(RETRY >= Duration::from_secs(1));
 }
+
+/// Buttons stand among the values in the order of the player, keep their size and come back after a restart; a
+/// list saved before there were buttons is read and saved letter by letter as it was.
+#[test]
+fn buttons_are_kept_among_the_values_and_an_earlier_list_stays_as_it_was() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    let preset = &mut board.presets[own];
+    assert!(preset.show("tempo") && preset.show("@v_lights") && preset.show("schilde"));
+    assert!(!preset.show("@v_lights"), "each once");
+    assert!(!preset.show("@v_eject") && !preset.show("v_lights"), "only what the list of controls holds");
+    preset.tiles[1].cells = (3, 1);
+    preset.move_tile(1, 0);
+    let again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board);
+    let keys: Vec<&str> = again.presets[own].tiles.iter().map(|t| t.key.as_str()).collect();
+    assert_eq!(keys, ["@v_lights", "tempo", "schilde"]);
+    let tile = &again.presets[own].tiles[0];
+    assert!(tile.control().is_some() && tile.entry().is_none() && tile.cells == (3, 1));
+    assert!(again.presets[own].tiles[1].control().is_none(), "a value never acts");
+
+    let text = r#"[{"art":"eigen","name":"Alt","werte":["tempo:gross","fahrwerk","licht:3x2"],"overlay":false}]"#;
+    let saved = crate::jsonio::loads(text).expect("json");
+    let Value::Array(items) = Board::of_value(Some(&saved)).to_value() else { panic!("a list") };
+    let Value::Array(before) = saved else { panic!("a list") };
+    assert_eq!(items[0], before[0]);
+}
+
+/// The button for a value is offered, never put there by itself, and takes its place and size.
+#[test]
+fn a_button_takes_the_place_of_its_value_only_when_asked() {
+    let mut preset = Preset::shipped(Kind::Ground);
+    let (at, cells) = (preset.tiles.iter().position(|t| t.key == "licht").expect("licht"), (2, 1));
+    preset.tiles[at].cells = cells;
+    let (value, control) = preset.replaceable().into_iter().find(|(value, _)| *value == "licht").expect("offered");
+    assert!(preset.replace(value, control));
+    assert_eq!((preset.tiles[at].key.as_str(), preset.tiles[at].cells), ("@v_lights", cells));
+    assert!(!preset.contains("licht") && !preset.replaceable().iter().any(|(value, _)| *value == "licht"));
+    assert!(!preset.replace(value, control));
+}
+
+/// Each control names a value of the catalogue, none is told without telemetry, and none stays on once the last
+/// message is too old.
+#[test]
+fn a_control_tells_its_state_only_while_the_telemetry_is_fresh() {
+    use super::controls;
+    let now = Instant::now();
+    let mut state = State::default();
+    for control in controls::all() {
+        assert!(control.value().is_none_or(|key| super::catalog::entry(key).is_some()), "{}", control.action);
+        assert_eq!(control.status(&state, now), None, "{}", control.action);
+        assert_eq!(controls::of_key(&control.key()).map(|c| c.action), Some(control.action));
+    }
+    for message in super::sample::flying() {
+        state.take(&message, now);
+    }
+    let told: Vec<_> = controls::all().filter(|c| c.status(&state, now).is_some()).collect();
+    assert!(told.iter().any(|c| c.action == "v_toggle_landing_system"), "{told:?}");
+    let later = now + super::FRESH + std::time::Duration::from_millis(1);
+    assert!(controls::all().all(|c| c.status(&state, later).is_none()), "old values are no state");
+    assert!(controls::of_key("@v_atc_request").expect("atc").status(&state, now).is_none(), "the game does not tell");
+}

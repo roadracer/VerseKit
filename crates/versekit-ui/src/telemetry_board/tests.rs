@@ -1107,8 +1107,8 @@ fn the_hidden_values_stand_as_compact_tiles_with_an_example_and_a_hover_sentence
     };
     assert!(first.height() <= button * 2.0 + 1.0, "about two buttons high: {} against {button}", first.height());
     assert!(first.height() > button, "taller than a button: it holds two lines");
-    // Whole page: all values in a few rows.
-    assert!(buttons[0] < 1700.0, "compact: {}", buttons[0]);
+    // Whole page: all values and, below them, all buttons of the ship in a few rows.
+    assert!(buttons[0] < 2000.0, "compact: {}", buttons[0]);
     // The hover.
     let speed = catalog::entry("tempo").unwrap();
     let said = mini_help(speed, "216 m/s");
