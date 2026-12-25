@@ -154,6 +154,9 @@ fn the_overview_shows_the_settings_and_what_is_hidden_only_while_the_gear_has_th
                 preset.show(key);
             }
         }
+        for control in versekit_core::telemetry::controls::all() {
+            preset.show(&control.key());
+        }
         let empty = settled(&mut page);
         assert_eq!(count(&empty, &t("s_ub_nichts")), 1, "{empty:?}");
         assert_eq!(count(&empty, &t("s_ub_karten")), 0);
