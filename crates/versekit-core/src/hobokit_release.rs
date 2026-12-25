@@ -67,6 +67,10 @@ impl Release {
         format!("{} r{}", self.manifest.version, self.manifest.revision)
     }
 
+    fn number(&self) -> Result<([u16; 3], u32), ReleaseError> {
+        Ok((version(&self.manifest.version).ok_or(ReleaseError::Invalid)?, self.manifest.revision))
+    }
+
     pub fn signed_bytes(&self) -> (&[u8], &[u8; 64]) {
         (&self.encoded, &self.signature)
     }
@@ -100,6 +104,19 @@ pub fn verify(encoded: Vec<u8>, sig: &[u8]) -> Result<Option<Release>, ReleaseEr
 }
 
 fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Option<Release>, ReleaseError> {
+    let release = signed(encoded, sig, key)?;
+    let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
+    Ok((release.number()? > (current, edition::HOBOKIT_REVISION)).then_some(release))
+}
+
+/// The release this running program came from, by the signed bytes its update left; any other one is refused.
+fn verify_running(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseError> {
+    let release = signed(encoded, sig, key)?;
+    let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
+    if release.number()? == (current, edition::HOBOKIT_REVISION) { Ok(release) } else { Err(ReleaseError::Invalid) }
+}
+
+fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseError> {
     if encoded.len() > MANIFEST_LIMIT || sig.len() != 64 {
         return Err(ReleaseError::Invalid);
     }
@@ -107,8 +124,8 @@ fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Option<Re
         .verify(&encoded, sig)
         .map_err(|_| ReleaseError::Invalid)?;
     let manifest: Manifest = serde_json::from_slice(&encoded).map_err(|_| ReleaseError::Invalid)?;
-    let offered = version(&manifest.version).ok_or(ReleaseError::Invalid)?;
-    if tag_parts(&manifest.tag) != Some((&manifest.version, manifest.revision))
+    if version(&manifest.version).is_none()
+        || tag_parts(&manifest.tag) != Some((&manifest.version, manifest.revision))
         || manifest.asset != format!("HoboKit-{}-r{}-windows-x64.zip", manifest.version, manifest.revision)
         || !(1..=ARCHIVE_LIMIT).contains(&manifest.size)
         || manifest.sha256.len() != 64
@@ -116,12 +133,7 @@ fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Option<Re
     {
         return Err(ReleaseError::Invalid);
     }
-    let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
-    Ok(((offered, manifest.revision) > (current, edition::HOBOKIT_REVISION)).then(|| Release {
-        manifest,
-        encoded,
-        signature: sig.try_into().expect("checked signature length"),
-    }))
+    Ok(Release { manifest, encoded, signature: sig.try_into().expect("checked signature length") })
 }
 
 fn redirect(location: &str, file: &str) -> Option<String> {
@@ -228,6 +240,39 @@ fn check_archive(bytes: &[u8], release: &Release) -> Result<(), ReleaseError> {
 /// Check the ZIP again in the helper. Only the exact executable member is read in memory.
 /// ZIP member names are never joined to a path on disk.
 pub fn executable(bytes: &[u8], release: &Release) -> Result<Vec<u8>, ReleaseError> {
+    let entries = checked_entries(bytes, release)?;
+    let entry = entries.iter().find(|entry| entry.name == ARCHIVE_EXE).ok_or(ReleaseError::Invalid)?;
+    let executable = zip::read(bytes, entry).map_err(|_| ReleaseError::Invalid)?;
+    if !windows_x64(&executable) {
+        return Err(ReleaseError::Invalid);
+    }
+    Ok(executable)
+}
+
+/// The files beside the program in the ZIP of the running release (the plugins, the texts), by their path below its
+/// folder, with `/` between the parts; every part is a plain name. The signature and the sum are checked first.
+pub fn companions(encoded: Vec<u8>, sig: &[u8], archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ReleaseError> {
+    companions_with_key(encoded, sig, archive, KEY)
+}
+
+fn companions_with_key(
+    encoded: Vec<u8>,
+    sig: &[u8],
+    archive: &[u8],
+    key: &[u8],
+) -> Result<Vec<(String, Vec<u8>)>, ReleaseError> {
+    let release = verify_running(encoded, sig, key)?;
+    let entries = checked_entries(archive, &release)?;
+    let beside = entries.iter().filter(|entry| entry.name != ARCHIVE_EXE);
+    beside
+        .map(|entry| {
+            let name = entry.name.strip_prefix("HoboKit/").ok_or(ReleaseError::Invalid)?;
+            Ok((name.to_string(), zip::read(archive, entry).map_err(|_| ReleaseError::Invalid)?))
+        })
+        .collect()
+}
+
+fn checked_entries(bytes: &[u8], release: &Release) -> Result<Vec<zip::Entry>, ReleaseError> {
     check_archive(bytes, release)?;
     let entries = zip::entries(bytes).map_err(|_| ReleaseError::Invalid)?;
     let mut names = std::collections::HashSet::new();
@@ -245,12 +290,7 @@ pub fn executable(bytes: &[u8], release: &Release) -> Result<Vec<u8>, ReleaseErr
     {
         return Err(ReleaseError::Invalid);
     }
-    let entry = entries.iter().find(|entry| entry.name == ARCHIVE_EXE).ok_or(ReleaseError::Invalid)?;
-    let executable = zip::read(bytes, entry).map_err(|_| ReleaseError::Invalid)?;
-    if !windows_x64(&executable) {
-        return Err(ReleaseError::Invalid);
-    }
-    Ok(executable)
+    Ok(entries)
 }
 
 fn windows_x64(bytes: &[u8]) -> bool {

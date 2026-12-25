@@ -168,6 +168,8 @@ pub mod overlay_control;
 pub mod overlay_tabs;
 pub mod overrides;
 pub mod overview;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod own_shortcut;
 pub mod part_choices;
 pub mod patch_changes;
 pub mod patch_history;

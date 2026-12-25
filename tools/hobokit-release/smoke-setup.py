@@ -118,6 +118,7 @@ def interactive_install(executable, log, settings, environment):
         pages = [
             ("Вас приветствует Мастер установки HoboKit", "Далее", "для текущего пользователя."),
             ("Выбор папки установки", "Далее", ""),
+            ("Выберите дополнительные задачи", "Далее", ""),
             ("Всё готово к установке", "Установить", ""),
             ("Завершение Мастера установки HoboKit", "Завершить", ""),
         ]
@@ -176,6 +177,7 @@ def main(setup, installation_id, payload, stage, logs, file_version):
 
     program = install / "HoboKit.exe"
     shortcut = stage / "menu" / "HoboKit.lnk"
+    desktop_shortcut = stage / "desktop" / "HoboKit.lnk"
     registration = fr"Software\Microsoft\Windows\CurrentVersion\Uninstall\{installation_id}_is1"
     portable_marker = install / "Intern" / "user-data.json"
     implicit_command = f'"{program}" "--systemstart"'
@@ -191,7 +193,7 @@ def main(setup, installation_id, payload, stage, logs, file_version):
         for name, digest in expected.items():
             assert actual.get(name) == digest, f"Payload mismatch: {name}"
         assert Path(registry_value(stage, registration, "InstallLocation")) == install
-        assert shortcut.is_file()
+        assert shortcut.is_file() and desktop_shortcut.is_file()
         uninstaller, = install.glob("unins*.exe")
         return uninstaller
 
@@ -202,7 +204,7 @@ def main(setup, installation_id, payload, stage, logs, file_version):
     def assert_uninstalled(expected_run):
         assert all(not (install / name).exists() for name in expected), "Uninstall left the payload"
         assert registry_value(stage, registration, "InstallLocation") is None
-        assert not shortcut.exists()
+        assert not shortcut.exists() and not desktop_shortcut.exists()
         assert registry_value(stage, run_key, "VerseKit") == expected_run
         assert registry_value(stage, run_key, "Unrelated") == "keep"
         assert_profiles()
@@ -220,7 +222,7 @@ def main(setup, installation_id, payload, stage, logs, file_version):
         creationflags=subprocess.CREATE_NO_WINDOW, env=shortcut_env, text=True, encoding="utf-8",
     ).strip()
     assert Path(target) == program, target
-    print(f"PASS: four visible Russian wizard pages, per-user install, shortcut target, {len(expected)} ZIP files",
+    print(f"PASS: five visible Russian wizard pages, per-user install, shortcut target, {len(expected)} ZIP files",
           flush=True)
 
     portable_marker.parent.mkdir(exist_ok=True)
