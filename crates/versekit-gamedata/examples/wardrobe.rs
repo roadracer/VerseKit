@@ -18,20 +18,32 @@
 //! Tool run (not part of the app, reads only): everything worn or carried with its model files, for the table
 //! `tools/holo/kit.py` makes. One line each: class, attach type, sort, models, with tabs between.
 //!
-//! `wardrobe <Data.p4k> <file to write>`
+//! With a second file also every ship and ground vehicle: class, file it is built after, variant, box in metres.
+//!
+//! `wardrobe <Data.p4k> <file to write> [file of the vehicles]`
 
 use versekit_gamedata::{GameData, wardrobe};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(archive), Some(target)) = (args.next(), args.next()) else {
-        eprintln!("wardrobe <Data.p4k> <file to write>");
+        eprintln!("wardrobe <Data.p4k> <file to write> [file of the vehicles]");
         std::process::exit(2);
     };
     let game = GameData::open_file(&archive).expect("the archive");
-    let worn = wardrobe::from_dataforge(&game.dataforge_bytes().expect("the DataForge")).expect("readable");
+    let forge = game.dataforge_bytes().expect("the DataForge");
+    let worn = wardrobe::from_dataforge(&forge).expect("readable");
     let lines: Vec<String> =
         worn.iter().map(|w| format!("{}\t{}\t{}\t{}\n", w.class, w.kind, w.sort, w.models.join(" "))).collect();
     std::fs::write(&target, lines.concat()).expect("written");
     println!("{} {:?}", worn.len(), game.version());
+    if let Some(target) = args.next() {
+        let vehicles = wardrobe::vehicles_from_dataforge(&forge).expect("readable");
+        let line = |v: &wardrobe::Vehicle| {
+            let [x, y, z] = v.size;
+            format!("{}\t{}\t{}\t{x} {y} {z}\n", v.class, v.built_after, v.variant)
+        };
+        std::fs::write(&target, vehicles.iter().map(line).collect::<String>()).expect("written");
+        println!("{} vehicles", vehicles.len());
+    }
 }

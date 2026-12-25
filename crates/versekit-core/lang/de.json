@@ -636,6 +636,8 @@
   "tm_sitz_folgen": "Preset folgt dem Sitz",
   "tm_sitz_folgen_h": "Setzt du dich in ein Schiff oder Fahrzeug, zeigt das Dashboard das Flug-Preset, stehst du auf, das FPS-Preset, auch im Overlay. Wählst du selbst ein Preset, bleibt es bis zum nächsten Sitzwechsel.",
   "tm_bio_figur": "Figur, Gesundheit {0}",
+  "tm_bio_zum_schiff": "Schiff zeigen",
+  "tm_bio_zur_figur": "Figur zeigen",
   "tm_bio_bett": "Med-Bett Stufe {0} nötig",
   "tm_bio_punkt": "{0}: Med-Bett Stufe {1} nötig",
   "tm_bio_heil": "{0}: unverletzt",

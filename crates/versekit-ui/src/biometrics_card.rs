@@ -21,7 +21,8 @@
 //! strip of five small fields (health, body temperature, pulse, oxygen, intoxication) under it. It stands at the top
 //! left of the board of the telemetry in the size the player drags it to; a smaller card shows the values beside the
 //! figure or the figure alone. A large card shows the figure as a projection, with the health as a ring and the trace of
-//! the pulse below it.
+//! the pulse below it. While the player sits in a ship or a ground vehicle the large card shows that instead, with its
+//! hull and its shields; a button in the corner changes to the figure and back.
 
 use std::time::Instant;
 
@@ -270,12 +271,98 @@ fn figure_with_line(ui: &mut Ui, scheme: &Scheme, body: &Body, health: Option<f6
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     figure_at(ui, scheme, rect, body, health, limits);
+    worst_bed(ui, scheme, body);
+}
+
+/// The bed the worst injury needs, nothing while unhurt.
+fn worst_bed(ui: &mut Ui, scheme: &Scheme, body: &Body) {
     if let Some(worst) = body.worst() {
         let tint = color(tone_colour(scheme, tier_tone(worst)));
         ui.vertical_centered(|column| {
             column.add(egui::Label::new(RichText::new(bed_line(worst)).strong().color(tint)).wrap());
         });
     }
+}
+
+/// The class of the ship or ground vehicle the player sits in.
+fn boarded(state: &State, now: Instant) -> Option<String> {
+    use versekit_core::streamdeck::Seat;
+    use versekit_core::telemetry::catalog::Reading;
+    if matches!(Seat::of(state, now)?, Seat::None) {
+        return None;
+    }
+    match state.read_key("schiff_klasse", now)? {
+        Reading::Text(class) if !class.is_empty() => Some(class),
+        _ => None,
+    }
+}
+
+/// `ANVL_Lightning_F8C` → `Lightning F8C`: without the maker.
+fn ship_said(class: &str) -> String {
+    class.split_once('_').map_or(class, |(_, rest)| rest).replace('_', " ")
+}
+
+/// The title of the card and, in a ship, the button that changes between the ship and the figure. Gives how far the
+/// model of the ship reaches when the ship is to be shown.
+fn headline(ui: &mut Ui, scheme: &Scheme, class: Option<&str>) -> Option<[f32; 3]> {
+    let id = egui::Id::unique("biometrie-figur-im-schiff");
+    let half = class.and_then(|class| crate::projection::board(ui.ctx(), class));
+    let figure = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    let ship = half.filter(|_| !figure);
+    let title = class.filter(|_| ship.is_some()).map_or_else(|| t("tm_bio_titel"), ship_said);
+    let place = ui.available_rect_before_wrap();
+    if half.is_some() {
+        let size = widgets::ICON_BUTTON_SIZE;
+        let corner = Rect::from_min_size(egui::pos2(place.right() - size, place.top() - 4.0), egui::Vec2::splat(size));
+        let mut button = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+        let (icon, key) = if figure { ("rocket", "tm_bio_zum_schiff") } else { ("user", "tm_bio_zur_figur") };
+        if widgets::icon_button(&mut button, scheme, icon, &t(key)).clicked() {
+            ui.data_mut(|data| data.insert_temp(id, !figure));
+        }
+        let width = (place.width() - size - STRIP_GAP).max(1.0);
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(egui::Label::new(RichText::new(title).strong().color(color(scheme.fg))).truncate());
+        });
+    } else {
+        ui.add(egui::Label::new(RichText::new(title).strong().color(color(scheme.fg))).truncate());
+    }
+    ship
+}
+
+/// The ship, `height` high with the hull and the shields as numbers below it, and the bed the player needs.
+fn ship_with_lines(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    (class, half): (&str, [f32; 3]),
+    body: &Body,
+    (state, now, limits): (&State, Instant, &Limits),
+    height: f32,
+) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let share = |key: &str| state.read_key(key, now).and_then(|r| r.number()).filter(|v| v.is_finite());
+    let tone = |share: f64| health_tint(scheme, Some(share), limits);
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let place = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - line));
+    let shields = ["schild_vorn", "schild_hinten", "schild_links", "schild_rechts"]
+        .map(|key| share(key).map(|share| (share, tone(share))));
+    hologram::ship(ui, scheme, place, half, health_tint(scheme, share("zustand"), limits), shields);
+    let mut said = vec![ship_said(class)];
+    let mut row = egui::text::LayoutJob::default();
+    for key in ["zustand", "schilde"] {
+        let (Some(entry), Some(share)) = (catalog::entry(key), share(key)) else { continue };
+        let value = format!("{} %", (share * 100.0).round() as i64);
+        let format = |tint| egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), tint);
+        let gap = if row.is_empty() { 0.0 } else { 14.0 };
+        row.append(&entry.name(), gap, format(color(scheme.sub)));
+        row.append(&value, 5.0, format(tone(share)));
+        said.push(format!("{}: {value}", entry.name()));
+    }
+    let row = ui.painter().layout_job(row);
+    let at = egui::pos2(rect.center().x - row.size().x / 2.0, place.bottom());
+    ui.painter().galley(at, row, color(scheme.fg));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, said.join(", ")));
+    worst_bed(ui, scheme, body);
 }
 
 /// The figure in `rect`, named with the health, each piece naming itself and what it needs on hover.
@@ -581,9 +668,12 @@ pub fn fit(
         let title = inner.text_style_height(&egui::TextStyle::Body) + spacing;
         let figure_room = room(&plan) - title - VITALS_TALL - spacing;
         if plan.fits(width) && figure_room >= PROJECTED_FROM {
-            let name = RichText::new(t("tm_bio_titel")).strong().color(color(scheme.fg));
-            inner.add(egui::Label::new(name).truncate());
-            figure_with_line(&mut inner, scheme, body, health, limits, figure_room);
+            let class = boarded(state, now);
+            let ship = headline(&mut inner, scheme, class.as_deref());
+            match class.as_deref().zip(ship) {
+                Some(ship) => ship_with_lines(&mut inner, scheme, ship, body, (state, now, limits), figure_room),
+                None => figure_with_line(&mut inner, scheme, body, health, limits, figure_room),
+            }
             vitals_row(&mut inner, scheme, state, now, limits, health);
             draw_strip(&mut inner, scheme, plan, width);
             return Fill::Full;

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Makes the small model files (`*.holo`) of the projections from glTF files.
 
-    python3 tools/holo/convert.py --out <folder> [--body <pilot.glb> [--worn]] [--only <node>] [--max-triangles N] <file.glb>...
+    python3 tools/holo/convert.py --out <folder> [--body <pilot.glb> [--worn] | --ship] [--only <node>] [--max-triangles N] <file.glb>...
 
 Needs `numpy`, `scipy` and the program `gltfpack` (`npm i gltfpack`; `--gltfpack <path>`). With `--body` every
 point of a model carries the part of the body it lies nearest to, so a hurt part can glow on whatever is worn over
 it. With `--worn`, meant for torsos, loose pieces that stand off the body are left out: the game lets cloth and
-belts hang by its physics, in the file they lie in the air. The models themselves are no part of this repository
+belts hang by its physics, in the file they lie in the air. With `--ship` the many pieces of a ship become one, which
+leaves far fewer triangles at the same precision. The models themselves are no part of this repository
 and stand under terms of their own.
 
 The file: `HOLO`, the version (one byte, 1), then raw deflate of: number of points and of indices (u32), the lowest
@@ -86,15 +87,45 @@ def pieces(path):
         yield from walk(root, np.eye(4), None)
 
 
-def plain(tool, source, folder, limit):
+def flat(data, folder):
+    """A copy of the glb `data` without its tree of nodes: gltfpack refuses some of the trees."""
+    size = struct.unpack_from("<I", data, 12)[0]
+    head = json.loads(data[20:20 + size])
+    nodes = []
+
+    def walk(index, before):
+        node = head["nodes"][index]
+        here = before @ matrix(node)
+        if "mesh" in node:
+            nodes.append({"mesh": node["mesh"], "matrix": here.T.ravel().tolist()})
+        for child in node.get("children", []):
+            walk(child, here)
+
+    for root in head["scenes"][head.get("scene", 0)]["nodes"]:
+        walk(root, np.eye(4))
+    head |= {"nodes": nodes, "scenes": [{"nodes": list(range(len(nodes)))}], "scene": 0,
+             "materials": [{} for _ in head.get("materials", [])]}
+    text = json.dumps(head).encode()
+    text += b" " * (-len(text) % 4)
+    rest = data[20 + size:]
+    out = pathlib.Path(folder) / "flat.glb"
+    out.write_bytes(struct.pack("<4sIIII", b"glTF", 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A) + text + rest)
+    return str(out)
+
+
+def plain(tool, source, folder, limit, ship=False):
     """`source` simplified without a visible loss (0.2 % of its size) and unpacked."""
     size = pathlib.Path(source).read_bytes()
     head = json.loads(size[20:20 + struct.unpack_from("<I", size, 12)[0]])
-    count = sum(head["accessors"][p["indices"]]["count"] // 3 for m in head["meshes"] for p in m["primitives"])
+    if ship:
+        source = flat(size, folder)
+    # A primitive may come without indices, its points are the corners then.
+    corners = (p.get("indices", p["attributes"]["POSITION"]) for m in head["meshes"] for p in m["primitives"])
+    count = sum(head["accessors"][index]["count"] // 3 for index in corners)
     out = str(pathlib.Path(folder) / "plain.glb")
     share = min(1.0, limit / max(count, 1))
-    subprocess.run([tool, "-i", source, "-o", out, "-noq", "-kn", "-si", str(share), "-se", "0.002"],
-                   check=True, capture_output=True)
+    subprocess.run([*tool.split("|"), "-i", source, "-o", out, "-noq", "-sp" if ship else "-kn", "-si", str(share),
+                    "-se", "0.002"], check=True, capture_output=True)
     return out
 
 
@@ -147,9 +178,10 @@ def main():
     asked.add_argument("--out", required=True)
     asked.add_argument("--body")
     asked.add_argument("--worn", action="store_true", help="leave out loose pieces that stand off the body")
+    asked.add_argument("--ship", action="store_true", help="join the pieces of a ship")
     asked.add_argument("--only", help="this node alone, the file is named after it")
     asked.add_argument("--max-triangles", type=int, default=300_000)
-    asked.add_argument("--gltfpack", default="gltfpack")
+    asked.add_argument("--gltfpack", default="gltfpack", help="the program, `node|cli.js` with an interpreter")
     asked = asked.parse_args()
     out = pathlib.Path(asked.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -166,7 +198,7 @@ def main():
             rest = cKDTree(tree.data[owner != 0])
         for source in asked.files:
             points, normals, indices, base = [], [], [], 0
-            for name, p, n, i in pieces(plain(asked.gltfpack, source, folder, asked.max_triangles)):
+            for name, p, n, i in pieces(plain(asked.gltfpack, source, folder, asked.max_triangles, asked.ship)):
                 if name and name.startswith("bones_") or asked.only and name != asked.only:
                     continue
                 points.append(p)

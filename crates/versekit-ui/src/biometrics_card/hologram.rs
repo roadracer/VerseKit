@@ -207,6 +207,64 @@ fn on_the_pilot(piece: Piece) -> [f32; 3] {
     }
 }
 
+/// How the model in `rect` is turned: by dragging, a double click turns it back to `first`.
+fn turned(ui: &Ui, rect: Rect, id: egui::Id, first: projection::Turn) -> (egui::Id, projection::Turn) {
+    let grab = ui.interact(rect, id, egui::Sense::CLICK | egui::Sense::DRAG);
+    let mut turn = ui.data(|data| data.get_temp::<projection::Turn>(id)).unwrap_or(first);
+    if grab.double_clicked() {
+        turn = first;
+    } else if grab.dragged() {
+        turn = turn.dragged(grab.drag_delta());
+    }
+    ui.data_mut(|data| data.insert_temp(id, turn));
+    if grab.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if grab.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    (id, turn)
+}
+
+/// The ship the player sits in, `half` as far as it reaches from its middle: in the colour of its hull, around it the
+/// shield of each side (front, back, left, right) in the colour of its level.
+pub(super) fn ship(
+    ui: &Ui,
+    scheme: &Scheme,
+    rect: Rect,
+    half: [f32; 3],
+    tint: Color32,
+    shields: [Option<(f64, Color32)>; 4],
+) {
+    let (id, turn) = turned(ui, rect, ui.make_persistent_id("schiff-drehen"), projection::Turn::SHIP);
+    let ground = color(scheme.surface);
+    // Turned any way the model stays inside the ring and the ring inside the place.
+    let ring = half[0].hypot(half[2]) * 1.02;
+    let metre =
+        (rect.width() / 2.0 / (ring * 1.05)).min(rect.height() / 2.0 / (ring * turn.above.sin() * 1.2 + half[1]));
+    let lens = projection::Lens { rect, middle: [0.0; 3], metre: metre * 0.96, turn };
+    // The angle from the nose (-z) to the right.
+    let around = |angle: f32, far: f32| lens.at([angle.sin() * far, -half[1], -angle.cos() * far]);
+    let line = |from: f32, to: f32, far: f32, stroke: Stroke| {
+        let points = (0..=40).map(|i| around(from + (to - from) * i as f32 / 40.0, far)).collect();
+        ui.painter().add(egui::Shape::line(points, stroke));
+    };
+    let turn_whole = std::f32::consts::TAU;
+    line(0.0, turn_whole, ring * 0.72, Stroke::new(1.0, ground.lerp_to_gamma(tint, 0.25)));
+    for (side, shield) in [0.0, 0.5, 0.75, 0.25].into_iter().zip(shields) {
+        let (from, to) = ((side - 0.115) * turn_whole, (side + 0.115) * turn_whole);
+        line(from, to, ring, Stroke::new(2.0, color(crate::tiles::bar_track(scheme))));
+        if let Some((share, tone)) = shield.filter(|(share, _)| *share > 0.0) {
+            let reach = (to - from) / 2.0 * share.clamp(0.0, 1.0) as f32;
+            let middle = side * turn_whole;
+            line(middle - reach, middle + reach, ring, Stroke::new(2.5, tone));
+        }
+    }
+    let inks = projection::Inks { ground, light: color(scheme.fg), parts: [(tint, false); projection::PARTS] };
+    if ui.painter().clip_rect().intersects(rect) {
+        projection::show(ui, id, projection::Subject::Ship, &lens, &inks);
+    }
+}
+
 /// The pilot as a model of the graphics card, turned by dragging, a double click turns it back; `None` without the
 /// model files. Gives each piece with its middle on the screen.
 pub(super) fn model(
@@ -220,19 +278,7 @@ pub(super) fn model(
     if !projection::ready() {
         return None;
     }
-    let grab = ui.interact(rect, response.id.with("drehen"), egui::Sense::CLICK | egui::Sense::DRAG);
-    let mut turn = ui.data(|data| data.get_temp::<projection::Turn>(grab.id)).unwrap_or_default();
-    if grab.double_clicked() {
-        turn = projection::Turn::default();
-    } else if grab.dragged() {
-        turn = turn.dragged(grab.drag_delta());
-    }
-    ui.data_mut(|data| data.insert_temp(grab.id, turn));
-    if grab.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if grab.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-    }
+    let (id, turn) = turned(ui, rect, response.id.with("drehen"), projection::Turn::default());
     let scale = (rect.width() / (GRID.0 + 24.0)).min(rect.height() / GRID.1);
     let origin = rect.center() - vec2(GRID.0, GRID.1) * scale / 2.0;
     let at = |(x, y): (f32, f32)| origin + vec2(x, y) * scale;
@@ -258,7 +304,7 @@ pub(super) fn model(
     };
     let clipped = ui.painter().clip_rect();
     if clipped.intersects(lens.rect) {
-        projection::show(ui, grab.id, &lens, &inks);
+        projection::show(ui, id, projection::Subject::Pilot, &lens, &inks);
     }
     let points = Piece::ALL.map(|piece| lens.at(on_the_pilot(piece)));
     tags(ui, scheme, rect, body, &at, points, turn.side.cos() < 0.0);

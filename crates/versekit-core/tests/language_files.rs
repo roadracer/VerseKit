@@ -339,6 +339,9 @@ fn sources() -> Vec<(String, String)> {
 /// a call names them.
 const FAMILIES: &str = "hf|ov|bf|b|m|he|hk|ff|up|bv|kb|tray|gal|scan|hinweis|schritt|sich|ka";
 
+/// Files that name models of the game (`m_…` for the ones on a man), which look like the keys of a family.
+const NAMING_MODELS: [&str; 2] = ["versekit-core/src/outfit.rs", "versekit-ui/src/projection.rs"];
+
 /// Keys named by a literal, with the file: `t("k")`, `tf("k", …)`,
 /// `Phrase::new("k")`, `t_in(lang, "k")`, `tf_in(lang, "k", …)`,
 /// `text_in(lang, "k")`, the local wrappers `text(lang, "k")`, `t(lang, "k")`
@@ -368,7 +371,11 @@ fn used_key_problems(keys: &BTreeSet<&String>, sources: &[(String, String)]) -> 
     let mut problems = BTreeSet::new();
     let mut count = 0;
     for (file, text) in sources {
+        let models = NAMING_MODELS.iter().any(|name| file.ends_with(name));
         for (file, key) in used_keys(file, text) {
+            if models && key.starts_with("m_") {
+                continue;
+            }
             count += 1;
             let known =
                 if key.ends_with('_') { keys.iter().any(|k| k.starts_with(key.as_str())) } else { keys.contains(&key) };

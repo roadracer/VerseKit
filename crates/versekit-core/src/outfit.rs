@@ -186,6 +186,9 @@ pub struct Kit {
     hook_at: HashMap<String, Pose>,
     on_backpack: HashMap<String, Hangers<[f32; 16]>>,
     right: HashMap<String, [f32; 16]>,
+    /// The model of a ship or a ground vehicle, by its class in small letters.
+    #[serde(default)]
+    ships: HashMap<String, String>,
 }
 
 /// A model of the figure; what hangs on it has a place of its own.
@@ -260,6 +263,22 @@ impl Kit {
             .iter()
             .filter(|(_, (kind, _))| kind == kind_of(slot))
             .map(|(known, (_, model))| (alike(known), std::cmp::Reverse(known), model))
+            .filter(|(same, ..)| *same >= 2)
+            .max()
+            .map(|(.., model)| model.as_str())
+    }
+
+    /// The model of the ship or ground vehicle `class`. One newer than the table gets the model of the one called most
+    /// alike, at least with the same maker and series.
+    pub fn ship(&self, class: &str) -> Option<&str> {
+        let class = class.to_ascii_lowercase();
+        if let Some(model) = self.ships.get(&class) {
+            return Some(model);
+        }
+        let alike = |known: &str| known.split('_').zip(class.split('_')).take_while(|(a, b)| a == b).count();
+        self.ships
+            .iter()
+            .map(|(known, model)| (alike(known), std::cmp::Reverse((known.len(), known)), model))
             .filter(|(same, ..)| *same >= 2)
             .max()
             .map(|(.., model)| model.as_str())
@@ -379,6 +398,14 @@ mod tests {
         assert_eq!((outfit.class(Slot::BackRight), outfit.class(Slot::BackLeft)), (None, Some("a_rifle")));
     }
 
+    #[test]
+    fn a_ship_newer_than_the_table_looks_like_its_series() {
+        let kit = kit();
+        assert_eq!(kit.ship("AEGS_Gladius_Valiant"), Some("valiant"));
+        assert_eq!(kit.ship("AEGS_Gladius_Collector_New"), Some("gladius"));
+        assert_eq!(kit.ship("AEGS_Nautilus"), None);
+    }
+
     fn kit() -> Kit {
         serde_json::from_str(
             r#"{
@@ -394,6 +421,7 @@ mod tests {
                 "gear_at": {"core": {"2": [5, 0, 0, 0, 0, 0, 1], "3": [6, 0, 0, 0, 0, 0, 1], "side": [7, 0, 0, 0, 0, 0, 1]},
                             "legs": {"side": [8, 0, 0, 0, 0, 0, 1]}},
                 "hook_at": {},
+                "ships": {"aegs_gladius": "gladius", "aegs_gladius_valiant": "valiant", "aegs_sabre": "sabre"},
                 "on_backpack": {"pack": {"2": [1,0,0,0, 0,1,0,0, 0,0,1,0, 10,0,0,1]}},
                 "right": {"rifle": [-1,0,0,0, 0,-1,0,0, 0,0,1,0, 0,1,0,1]}
             }"#,

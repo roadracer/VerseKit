@@ -376,17 +376,19 @@ impl TelemetryBoard {
         if let Some(size) = card_size {
             let limits = self.limits;
             let rect = egui::Rect::from_min_size(origin, size);
+            // Before its content, so the button and the figure in it lie on top and get their clicks.
+            let card = ui.interact(rect, ui.make_persistent_id("biometrie-karte"), Sense::click());
             crate::biometrics_card::tile(ui, scheme, rect, body, state, now, &limits);
-            self.card_handle(ui, scheme, rect, texts);
+            self.card_handle(ui, scheme, &card, texts);
         }
     }
 
     /// The biometrics card can be resized like a tile: its bottom right corner is dragged (snapping to halves of a
     /// cell across and down), or Shift and the arrow keys change it while it is selected.
-    fn card_handle(&mut self, ui: &mut Ui, scheme: &Scheme, rect: egui::Rect, texts: &TileTexts) {
+    fn card_handle(&mut self, ui: &mut Ui, scheme: &Scheme, card: &egui::Response, texts: &TileTexts) {
+        let rect = card.rect;
         let width = ui.max_rect().width();
         let name = format!("{}, {}", t("tm_bio_titel"), card_size_name(&self.card));
-        let card = ui.interact(rect, ui.make_persistent_id("biometrie-karte"), Sense::click());
         card.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if card.has_focus() {
             let step = |ui: &Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, key));

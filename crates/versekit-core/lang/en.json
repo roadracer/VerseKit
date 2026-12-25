@@ -636,6 +636,8 @@
   "tm_sitz_folgen": "Preset follows your seat",
   "tm_sitz_folgen_h": "When you sit down in a ship or vehicle, the dashboard shows the flight preset, when you get up, the FPS preset, in the overlay too. A preset you pick yourself stays until you next sit down or get up.",
   "tm_bio_figur": "Figure, health {0}",
+  "tm_bio_zum_schiff": "Show the ship",
+  "tm_bio_zur_figur": "Show the character",
   "tm_bio_bett": "Tier {0} med bed needed",
   "tm_bio_punkt": "{0}: tier {1} med bed needed",
   "tm_bio_heil": "{0}: unhurt",

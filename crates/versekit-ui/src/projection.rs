@@ -44,7 +44,7 @@ const FINER: f32 = 2.0;
 const LINES: f32 = 3.0;
 /// The bytes of `Scene` in the shader.
 const SCENE: u64 = 13 * 16;
-/// How far the eye is from the middle of the model, in metres.
+/// How far the eye is from the middle of the model, in metres (a ship: in units of its size).
 const EYE: f32 = 5.0;
 /// A picture nobody showed this long is given back.
 const FORGOTTEN: Duration = Duration::from_secs(10);
@@ -63,6 +63,9 @@ impl Default for Turn {
 }
 
 impl Turn {
+    /// How a ship stands at first: seen a little more from above.
+    pub const SHIP: Turn = Turn { side: 0.7, above: 0.6 };
+
     /// The turn after the pointer dragged the model by `by` points.
     pub fn dragged(self, by: egui::Vec2) -> Turn {
         let side = (self.side + by.x * 0.012).rem_euclid(std::f32::consts::TAU);
@@ -113,6 +116,26 @@ struct Loaded {
     count: u32,
 }
 
+/// The ship or ground vehicle the player sits in.
+struct Ship {
+    class: String,
+    /// Empty while it is read and where there is no model of it.
+    models: Vec<Loaded>,
+    /// How far the model reaches from its middle.
+    half: [f32; 3],
+    coming: Option<Receiver<Option<Settled>>>,
+}
+
+/// A model around its middle and how far it reaches from there.
+type Settled = (Model, [f32; 3]);
+
+/// What a picture shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Pilot,
+    Ship,
+}
+
 struct Picture {
     texture: egui::TextureId,
     size: [u32; 2],
@@ -131,6 +154,7 @@ struct Stage {
     /// What the pilot wears, or is about to: the models are read in a thread of their own.
     outfit: Outfit,
     coming: Option<Receiver<Vec<Model>>>,
+    ship: Option<Ship>,
     pictures: HashMap<egui::Id, Picture>,
 }
 
@@ -184,6 +208,38 @@ pub fn wear(ctx: &egui::Context, outfit: &Outfit) {
     });
 }
 
+/// Takes the ship or ground vehicle `class` for [`Subject::Ship`], its model read in a thread of its own. Gives how far
+/// the model reaches from its middle, in units of its size; `None` until it is there and where there is none.
+pub fn board(ctx: &egui::Context, class: &str) -> Option<[f32; 3]> {
+    PLACE.with_borrow_mut(|place| {
+        let Place::Ready(stage) = place else { return None };
+        if stage.ship.as_ref().is_none_or(|ship| ship.class != class) {
+            let (ready, coming) = channel();
+            let (wanted, ctx) = (class.to_string(), ctx.clone());
+            let begun = std::thread::Builder::new().name("versekit-ship".into()).spawn(move || {
+                let model = Kit::load().and_then(|kit| holo::load(kit.ship(&wanted)?)).map(|mut model| {
+                    let half = model.settle();
+                    (model, half)
+                });
+                let _gone = ready.send(model);
+                ctx.request_repaint();
+            });
+            let coming = begun.is_ok().then_some(coming);
+            stage.ship = Some(Ship { class: class.to_string(), models: Vec::new(), half: [0.0; 3], coming });
+        }
+        let ship = stage.ship.as_mut()?;
+        if let Some(read) = ship.coming.as_ref().and_then(|coming| coming.try_recv().ok()) {
+            ship.coming = None;
+            if let Some((model, half)) = read {
+                ship.models = loaded(&stage.state.device, &[model]);
+                ship.half = half;
+                stage.figure += 1;
+            }
+        }
+        (!ship.models.is_empty()).then_some(ship.half)
+    })
+}
+
 /// Is there a pilot to show? Reads the models the first time.
 pub fn ready() -> bool {
     PLACE.with_borrow_mut(|place| {
@@ -198,8 +254,8 @@ pub fn ready() -> bool {
     })
 }
 
-/// Shows the pilot through `lens`; `id` tells the pictures apart.
-pub fn show(ui: &Ui, id: egui::Id, lens: &Lens, inks: &Inks) {
+/// Shows `subject` through `lens`; `id` tells the pictures apart.
+pub fn show(ui: &Ui, id: egui::Id, subject: Subject, lens: &Lens, inks: &Inks) {
     PLACE.with_borrow_mut(|place| {
         let Place::Ready(stage) = place else { return };
         let limit = stage.state.device.limits().max_texture_dimension_2d.min(4096) as f32;
@@ -208,7 +264,7 @@ pub fn show(ui: &Ui, id: egui::Id, lens: &Lens, inks: &Inks) {
             return;
         }
         let texture = stage.draw(
-            id,
+            (id, subject),
             [size.x as u32, size.y as u32],
             scene(lens, inks, LINES * FINER * ui.ctx().pixels_per_point()),
         );
@@ -295,11 +351,20 @@ impl Stage {
             cache: None,
         });
         let pilot = loaded(device, models);
-        Stage { state, pipeline, pilot, figure: 0, outfit: Outfit::default(), coming: None, pictures: HashMap::new() }
+        Stage {
+            state,
+            pipeline,
+            pilot,
+            figure: 0,
+            outfit: Outfit::default(),
+            coming: None,
+            ship: None,
+            pictures: HashMap::new(),
+        }
     }
 
     /// The picture `id` as `scene` wants it, drawn anew only when it changed.
-    fn draw(&mut self, id: egui::Id, size: [u32; 2], scene: Vec<u8>) -> egui::TextureId {
+    fn draw(&mut self, (id, subject): (egui::Id, Subject), size: [u32; 2], scene: Vec<u8>) -> egui::TextureId {
         let now = Instant::now();
         let renderer = self.state.renderer.clone();
         self.pictures.retain(|_, picture| {
@@ -315,7 +380,7 @@ impl Stage {
                 return picture.texture;
             }
         }
-        let view = self.render(size, &scene);
+        let view = self.render(subject, size, &scene);
         let (device, linear) = (&self.state.device, wgpu::FilterMode::Linear);
         let known = self.pictures.get(&id).map(|picture| picture.texture);
         let texture = match known {
@@ -329,7 +394,7 @@ impl Stage {
         texture
     }
 
-    fn render(&self, [width, height]: [u32; 2], scene: &[u8]) -> wgpu::TextureView {
+    fn render(&self, subject: Subject, [width, height]: [u32; 2], scene: &[u8]) -> wgpu::TextureView {
         let device = &self.state.device;
         let target = |format, sample_count, usage| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -379,7 +444,11 @@ impl Stage {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bound, &[]);
-            for model in &self.pilot {
+            let models = match subject {
+                Subject::Pilot => &self.pilot[..],
+                Subject::Ship => self.ship.as_ref().map_or(&[][..], |ship| &ship.models),
+            };
+            for model in models {
                 pass.set_vertex_buffer(0, model.points.slice(..));
                 pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..model.count, 0, 0..1);

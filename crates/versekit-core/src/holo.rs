@@ -59,6 +59,35 @@ impl Model {
             point[16..].copy_from_slice(&HANGING.to_le_bytes());
         }
     }
+
+    /// Moves the middle of the model to the origin and scales it so its box reaches one unit from there: a buggy and a
+    /// frigate fill the same place. Gives how far the model then reaches to the right, up and back.
+    pub fn settle(&mut self) -> [f32; 3] {
+        let place = |point: &[u8; POINT], axis: usize| {
+            let at = axis * 4;
+            f32::from_le_bytes([point[at], point[at + 1], point[at + 2], point[at + 3]])
+        };
+        let points = self.points.as_chunks_mut::<POINT>().0;
+        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for point in points.iter() {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(place(point, axis));
+                high[axis] = high[axis].max(place(point, axis));
+            }
+        }
+        let half: [f32; 3] = std::array::from_fn(|axis| (high[axis] - low[axis]) / 2.0);
+        let reach = half.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if !(reach.is_finite() && reach > 0.0) {
+            return [0.0; 3];
+        }
+        for point in points {
+            for axis in 0..3 {
+                let settled = (place(point, axis) - low[axis] - half[axis]) / reach;
+                point[axis * 4..axis * 4 + 4].copy_from_slice(&settled.to_le_bytes());
+            }
+        }
+        half.map(|v| v / reach)
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -190,6 +219,18 @@ mod tests {
         assert_eq!([place(0), place(1), place(2)], [2.5, 10.0, -1.0]);
         assert_eq!(model.points[POINT + 12] as i8, 127);
         assert_eq!(model.points[POINT + 16], 6);
+    }
+
+    #[test]
+    fn a_settled_model_stands_around_the_origin_and_reaches_one_unit() {
+        let mut model = read(&file(1)).expect("a whole file");
+        let half = model.settle();
+        assert!((half.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-5);
+        let place = |point: usize, axis: usize| {
+            f32::from_le_bytes(model.points[point * POINT + axis * 4..][..4].try_into().unwrap())
+        };
+        assert!((place(0, 0) + half[0]).abs() < 1e-5 && (place(1, 0) - half[0]).abs() < 1e-5);
+        assert_eq!(Model::default().settle(), [0.0; 3]);
     }
 
     #[test]
