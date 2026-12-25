@@ -910,7 +910,7 @@ fn about_card(ui: &mut Ui, scheme: &Scheme, facts: &Facts<'_>) {
         ui.set_width(ui.available_width());
         ui.horizontal(|row| {
             row.add(
-                egui::Image::from_bytes("bytes://versekit-icon.png", include_bytes!("../../../assets/icon.png"))
+                egui::Image::from_bytes("bytes://versekit-icon.png", include_bytes!("../../../assets/icon-small.png"))
                     .fit_to_exact_size(egui::vec2(LOGO, LOGO)),
             );
             row.vertical(|column| {
