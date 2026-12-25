@@ -161,6 +161,6 @@ mod tests {
         streamer::set_thread_active(None);
         let all = hidden.join(" ");
         assert!(!all.contains("Waldmeister") && !all.contains("Anna"), "on: covered, {hidden:?}");
-        assert!(all.contains("[Gesch") || all.contains("[Redacted]"), "{hidden:?}");
+        assert!(["[Gesch", "[Redacted]", "[Скрыто]"].iter().any(|mark| all.contains(mark)), "{hidden:?}");
     }
 }

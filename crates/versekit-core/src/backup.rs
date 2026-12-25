@@ -46,8 +46,10 @@ use crate::language::{self, Arg};
 use crate::paths::Paths;
 use crate::pypath::Flavor;
 use crate::text::py_strip;
-use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, writeguard, zip};
+use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, zip};
 
+#[cfg(windows)]
+use crate::writeguard;
 #[cfg(windows)]
 #[path = "backup_update_archive.rs"]
 mod update_archive;
