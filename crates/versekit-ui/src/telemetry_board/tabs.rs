@@ -117,31 +117,9 @@ impl Row<'_> {
     /// One tab; the chosen one with its two buttons.
     fn tab(&self, ui: &mut Ui, scheme: &Scheme, id: egui::Id, i: usize, title: &str) -> (Response, Option<Act>) {
         let on = i == self.chosen;
-        let galley = egui::WidgetText::from(title).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            TAB_MOST - 24.0,
-            egui::FontSelection::Style(egui::TextStyle::Button),
-        );
-        let cut = galley.elided;
         let buttons = if on { BUTTON * 2.0 } else { 0.0 };
-        let (_, rect) = ui.allocate_space(vec2(galley.size().x + 24.0 + buttons, (galley.size().y + 14.0).max(BUTTON)));
-        let response = ui.interact(rect, id, Sense::click_and_drag());
-        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
-        if ui.is_rect_visible(rect) {
-            let colors = widgets::tab_colors(scheme, on, response.hovered());
-            let radius = crate::control_radius(scheme).nw;
-            let corners = egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
-            let edge = Stroke::new(1.0, color(colors.border));
-            ui.painter().rect(rect, corners, color(colors.fill), edge, StrokeKind::Inside);
-            if on {
-                let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 2.0));
-                ui.painter().rect_filled(top, corners, color(scheme.accent));
-            }
-            let at = pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0);
-            ui.painter().galley(at, galley, color(colors.text));
-        }
-        widgets::focus_ring(ui, &response, scheme, crate::control_radius(scheme));
+        let (response, cut) = widgets::tab_with_room(ui, scheme, id, on, title, TAB_MOST, vec2(buttons, BUTTON));
+        let rect = response.rect;
         let mut act = None;
         if on {
             let named = |key: &str| tf(key, &[("0", Arg::from(title.to_string()))]);

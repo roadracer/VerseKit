@@ -1880,6 +1880,46 @@ fn tab_drawn(
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A [`tab`] that can also be dragged, with free room at its right for buttons the caller draws: `room.x` wide, the tab
+/// at least `room.y` high. The name takes at most `most` with its padding. Returns whether the name was cut, too.
+pub fn tab_with_room(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    id: egui::Id,
+    on: bool,
+    text: &str,
+    most: f32,
+    room: Vec2,
+) -> (Response, bool) {
+    let (style, padding) = TabSize::Page.style();
+    let galley = WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (most - padding.x).max(1.0),
+        FontSelection::Style(style),
+    );
+    let cut = galley.elided;
+    let size = galley.size() + padding;
+    let (_, rect) = ui.allocate_space(vec2(size.x + room.x, size.y.max(room.y)));
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, text));
+    if ui.is_rect_visible(rect) {
+        let radius = control_radius(scheme).nw;
+        let corners = CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
+        let colors = tab_colors(scheme, on, response.hovered());
+        let painter = ui.painter();
+        painter.rect(rect, corners, color(colors.fill), Stroke::new(1.0, color(colors.border)), StrokeKind::Inside);
+        if on {
+            let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + 2.0));
+            painter.rect_filled(top, corners, color(scheme.accent));
+        }
+        let at = pos2(rect.left() + padding.x / 2.0, rect.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, color(colors.text));
+    }
+    focus_ring(ui, &response, scheme, control_radius(scheme));
+    (response, cut)
+}
+
 /// Text, fill and border of a [`tab`]: chosen in the color of the cards, the mouse over a dimmed one gives it the
 /// color of the cards and a border in the accent, otherwise the darker color of the bars with grey text.
 pub fn tab_colors(scheme: &Scheme, on: bool, hovered: bool) -> ButtonColors {
