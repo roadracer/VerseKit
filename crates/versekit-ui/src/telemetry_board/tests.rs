@@ -1270,3 +1270,28 @@ fn a_refusal_offers_the_field_and_a_pasted_passphrase_is_stored_and_never_shown(
     frame(&ctx, &mut board, click(delete));
     assert_eq!(store.load(SECRET).expect("store"), None);
 }
+
+/// On a tile of one cell every value has its name in Russian: whole, short or in two rows, never only its symbol.
+#[test]
+fn every_russian_name_stands_on_a_tile_of_one_cell() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    // The room of the name on the narrowest tile of one cell of the pages, with the mark of an unchecked value.
+    let width = 138.0 - 10.0 - 10.0 - HEAD_ICON - HEAD_GAP - 16.0;
+    let mut gone = Vec::new();
+    for _ in 0..2 {
+        gone.clear();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for entry in catalog::CATALOG.iter().filter(|e| e.source != catalog::Source::Lamps) {
+                if head_name(ui, scheme, entry, width).is_none() {
+                    gone.push(entry.name());
+                }
+            }
+        });
+        output.textures_delta.clear();
+    }
+    set_thread_language(Choice::De);
+    assert!(gone.is_empty(), "no name on the tile: {gone:?}");
+}

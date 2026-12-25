@@ -8540,6 +8540,8 @@
   "sd_k_farbe": "Color",
   "sd_t_farbe": "Picks the main color of all keys from a short list; each press goes to the next one.",
   "tm_k_ifcs_bremse_boost": "Brake boost",
+  "tm_k_ifcs_schwerkraft": "Gravity comp.",
+  "tm_k_hersteller": "Maker",
   "sd_a_toene": "Sounds on/off",
   "sd_k_toene": "Sounds",
   "sd_t_toene": "Switches the sounds of the overlay on or off.",

@@ -8540,6 +8540,8 @@
   "sd_k_farbe": "Farbe",
   "sd_t_farbe": "Wählt die Hauptfarbe aller Tasten aus einer kurzen Liste; jeder Druck geht zur nächsten.",
   "tm_k_ifcs_bremse_boost": "Bremsboost",
+  "tm_k_ifcs_schwerkraft": "Schwerkraft",
+  "tm_k_hersteller": "Hersteller",
   "sd_a_toene": "Töne an/aus",
   "sd_k_toene": "Töne",
   "sd_t_toene": "Schaltet die Töne des Overlays ein oder aus.",
