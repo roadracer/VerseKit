@@ -223,19 +223,113 @@ pub const ENGLISH: Words = Words {
     rep_on: true,
 };
 
+/// The words for a Russian translation of the game text. Names, ranks and places come from the data and stay English.
+pub const RUSSIAN: Words = Words {
+    short: "BP",
+    rep_short: "Rep",
+    reward: "XP",
+    heading: "ВОЗМОЖНЫЕ ЧЕРТЕЖИ ЗА КОНТРАКТЫ ЭТОГО ТИПА",
+    chance: "Шанс получить чертёж",
+    rep_min: "Мин. репутация",
+    rep_max: "Макс. репутация",
+    rank_gone: "Ранг недостижим",
+    payout: "Награда",
+    approx: "ок.",
+    gain: "Прирост репутации",
+    gain_at: "Репутация",
+    gain_unknown: "размер неизвестен",
+    minutes: "мин.",
+    minute: "мин.",
+    cooldown: "Перерыв",
+    cooldown_abandoned: "Перерыв после отказа",
+    buy_in: "Взнос",
+    again: "Можно взять снова",
+    after_abandoning: "после отказа",
+    after_failing: "после провала",
+    contract_heading: "УСЛОВИЯ КОНТРАКТА",
+    terms_from_game: "Данные из файлов игры · добавлено VerseKit",
+    terms_from_scmdb: "Данные scmdb.net · добавлено VerseKit",
+    shareable: "Можно поделиться",
+    region: "Регион",
+    yes: "да",
+    no: "нет",
+    list: "Чертежи — отмечены те, что у вас есть",
+    from_rank: "нужен ранг",
+    empty_tiers: "Внимание: уровней без чертежей в этом контракте — %d из %d.",
+    separator: " ",
+    it_heading: "VERSEKIT: ЧЕРТЁЖ И ИЗГОТОВЛЕНИЕ",
+    it_blueprint: "Чертёж",
+    it_have: "есть",
+    it_missing: "нет",
+    it_from: "из",
+    it_from_rank: "с ранга",
+    it_more: "ещё",
+    it_no_contract: "не из контрактов",
+    it_crafting: "Изготовление",
+    it_ingredient: "компонент",
+    it_ingredients: "комп.",
+    it_shop: "В магазинах",
+    it_not_sold: "не продаётся, только изготовление",
+    it_variants_have: "вариантов есть",
+    it_variants_missing: "вариантов нет",
+    uncertain: "Не наверняка: по данным игры чертёж выдают только",
+    uncertain_end: ", а не за выполнение",
+    or: "или",
+    at_in_progress: "по ходу контракта",
+    at_failed: "при провале",
+    at_abandoned: "при отказе",
+    at_withdrawn: "при отзыве",
+    rep_on: true,
+};
+
 /// The rule between blocks (57 dashes).
 pub fn rule() -> String {
     "-".repeat(57)
 }
 
-/// `injection._lang_code`: `german_(germany)` is `de`, everything else `en`.
+/// `injection._lang_code`: `german_(germany)` is `de`, `russian…` is `ru`, everything else `en`.
 pub fn lang_code(language: &str) -> &'static str {
-    if language.to_lowercase().starts_with("german") { "de" } else { "en" }
+    let folder = language.to_lowercase();
+    if folder.starts_with("german") {
+        "de"
+    } else if folder.starts_with("russian") {
+        "ru"
+    } else {
+        "en"
+    }
+}
+
+/// The language of a text file by its folder and its lines. The game has no Russian folder of its own, so Russian
+/// translations lie in the folder of another language: a file in which at least a tenth of the lines is Cyrillic is
+/// Russian, unless letters only Ukrainian and Belarusian have stand in many of them.
+pub fn lang_code_of(language: &str, lines: &[String]) -> &'static str {
+    let by_folder = lang_code(language);
+    if by_folder != "en" {
+        return by_folder;
+    }
+    let (mut cyrillic, mut other) = (0usize, 0usize);
+    for line in lines {
+        let lower = line.to_lowercase();
+        if lower.chars().any(|c| ('а'..='я').contains(&c)) {
+            cyrillic += 1;
+            other += usize::from(lower.contains(['і', 'ї', 'є', 'ў']));
+        }
+    }
+    if cyrillic > 0 && cyrillic * 10 >= lines.len() && other * 10 < cyrillic { "ru" } else { "en" }
 }
 
 /// The words for a language folder.
 pub fn words_for(language: &str, rep_on: bool) -> Words {
-    let base = if lang_code(language) == "de" { GERMAN } else { ENGLISH };
+    words_of(lang_code(language), rep_on)
+}
+
+/// The words for a code of [`lang_code`].
+pub fn words_of(code: &str, rep_on: bool) -> Words {
+    let base = match code {
+        "de" => GERMAN,
+        "ru" => RUSSIAN,
+        _ => ENGLISH,
+    };
     Words { rep_on, ..base }
 }
 

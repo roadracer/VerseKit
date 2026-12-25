@@ -1437,3 +1437,78 @@ prisonerbreak_desc=~mission(Contractor|PrisonerBreakDescription)\n"
     assert!(line_of(&text, "Covalex_HaulCargo_AtoB_desc_ToLevski").contains("CONTRACT DETAILS"), "{text}");
     assert!(line_of(&text, "prisonerbreak_desc").contains("CONTRACT DETAILS"), "the only block stays: {text}");
 }
+
+/// VK-23: the boxes of a contract follow the collection: none, some and all of its blueprints owned. A further run
+/// replaces the block, so that a blueprint got since then is ticked, and one taken out again is not.
+#[test]
+fn the_boxes_of_a_contract_follow_the_collection() {
+    let fx = Fixture::new("collection", "english", GAME);
+    let boxes = |owned: &[&str]| {
+        apply_texts(&fx.paths, &fx.ini, "english", &inputs(owned), false);
+        let text = fx.text();
+        assert_eq!(text.matches("POSSIBLE BLUEPRINTS").count(), 2, "one block in each description");
+        let line = text.lines().find(|l| l.starts_with("Bounty_desc_001=")).unwrap_or_default().to_string();
+        (line.matches("<EM4>[x]</EM4>").count(), line.matches("[  ]").count())
+    };
+    assert_eq!(boxes(&[]), (0, 2));
+    assert_eq!(boxes(&["Calico Helmet"]), (1, 1));
+    assert_eq!(boxes(&["Calico Helmet", "Atzkav Sniper Rifle"]), (2, 0));
+    assert_eq!(boxes(&["Atzkav Sniper Rifle"]), (1, 1));
+    assert_ne!(stock_mark(&inputs(&["Calico Helmet"]).owned), stock_mark(&inputs(&[]).owned));
+}
+
+/// VK-23: a Russian translation gets Russian notes, whatever folder it lies in; the names stay as the game has them.
+/// The notes come out again whole, also those an earlier version wrote in English, and without the stored originals.
+#[test]
+fn a_russian_translation_gets_russian_notes() {
+    let game = "\u{feff}Frontend_PU_Version=Star Citizen 4.10\n\
+Bounty_title_001=Награда за голову\n\
+Bounty_desc_001=Поймайте его.\n\
+item_NameCOOL_A=Glacier\n";
+    for folder in ["russian_(russia)", "korean_(south_korea)", "english"] {
+        let fx = Fixture::new(&format!("russian-{}", &folder[..6]), folder, game);
+        apply_texts(&fx.paths, &fx.ini, folder, &inputs(&["Calico Helmet"]), false);
+        let text = fx.text();
+        assert!(text.contains("<EM4>ВОЗМОЖНЫЕ ЧЕРТЕЖИ ЗА КОНТРАКТЫ ЭТОГО ТИПА</EM4>"), "{folder}: {text}");
+        assert!(text.contains("\\n   <EM4>[x]</EM4> Calico Helmet"), "{folder}");
+        assert!(text.contains("\\n   [  ] Atzkav Sniper Rifle"), "{folder}");
+        assert!(text.contains("# Награда: 70 750 aUEC"), "{folder}: {text}");
+        assert!(!text.contains("BLUEPRINTS"), "{folder}");
+        remove_texts(&fx.paths, &fx.ini, folder);
+        assert_eq!(fx.text(), game, "{folder}");
+    }
+    let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(texts::lang_code_of("english", &lines(GAME)), "en");
+    assert_eq!(texts::lang_code_of("german_(germany)", &lines(game)), "de", "a folder of its own language decides");
+    assert_eq!(
+        texts::lang_code_of("english", &lines("A=Впіймайте його\nB=Його їжа")),
+        "en",
+        "Ukrainian is not Russian"
+    );
+}
+
+/// The notes in Russian are found by their form alone, as those in the other languages.
+#[test]
+fn russian_notes_are_found_by_their_form() {
+    let words = texts::words_of("ru", true);
+    let entry = missions(MISSIONS);
+    let entry = entry[0].1.as_object().unwrap();
+    let owned = std::collections::BTreeSet::new();
+    let block = texts::build_block(
+        entry,
+        &texts::BlockContext {
+            words: &words,
+            owned: &owned,
+            reputation_line: String::new(),
+            region_line: String::new(),
+            terms_lines: Vec::new(),
+            base_payout: Vec::new(),
+            source: words.terms_from_game,
+        },
+    );
+    assert_eq!(form::strip_form(&format!("Текст{block}"), form::Fallback::Block), "Текст");
+    let contract = texts::contract_block(&["# x".into()], &words, words.terms_from_game);
+    assert_eq!(form::strip_form(&format!("Текст{contract}"), form::Fallback::Block), "Текст");
+    let title = "Дело <EM4>[BP 10 000 Rep +200 XP]</EM4>";
+    assert_eq!(form::strip_form(title, form::Fallback::Full), "Дело");
+}

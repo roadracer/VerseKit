@@ -257,18 +257,58 @@ pub const ENGLISH: StatWords = StatWords {
     radiation: "Radiation",
 };
 
+pub const RUSSIAN: StatWords = StatWords {
+    heading: "VERSEKIT: ЗАВОДСКИЕ ХАРАКТЕРИСТИКИ",
+    group: " ",
+    decimal: ",",
+    per_minute: "выстр./мин",
+    range: "Дальность",
+    speed: "Скорость",
+    spread: "Разброс",
+    penetration: "Пробитие",
+    power: "Энергия",
+    ammo: "Боезапас",
+    magazine: "Магазин",
+    durability: "Прочность",
+    shield: "Щит",
+    regen: "Восст.",
+    restart_hit: "Перезапуск: попадание",
+    restart_down: "отключение",
+    resistance: "Сопротивление",
+    absorption: "Поглощение",
+    physical: "Физ",
+    energy: "Энерг",
+    cooling: "Охлаждение",
+    output: "Мощность",
+    pips: "делений",
+    fuel: "Топливо",
+    spool: "Раскрутка",
+    cooldown: "Перезарядка",
+    damage: "Урон",
+    radius: "Радиус",
+    lock: "Захват",
+    lock_up_to: "до",
+    temperature: "Температура",
+    temperature_to: "до",
+    radiation: "Радиация",
+};
+
 /// The longest line of the block in characters: the rule above it is 57, and
 /// a line a little longer still reads as one line under it. The width of the
 /// description box in the game itself is not known; the game breaks a longer
 /// line.
 pub const MAX_LINE: usize = 60;
 
-/// The headings of the block in both languages, for [`super::form::HEADINGS`].
-pub const HEADINGS: [&str; 2] = [GERMAN.heading, ENGLISH.heading];
+/// The headings of the block in every language, for [`super::form::HEADINGS`].
+pub const HEADINGS: [&str; 3] = [GERMAN.heading, ENGLISH.heading, RUSSIAN.heading];
 
-/// The words for a language folder (`german_(germany)` German, else English).
-pub fn words_for(language: &str) -> &'static StatWords {
-    if super::texts::lang_code(language) == "de" { &GERMAN } else { &ENGLISH }
+/// The words for a code of [`super::texts::lang_code_of`].
+pub fn words_of(code: &str) -> &'static StatWords {
+    match code {
+        "de" => &GERMAN,
+        "ru" => &RUSSIAN,
+        _ => &ENGLISH,
+    }
 }
 
 /// `value` with at most `decimals` places (trailing zeros cut), the digits

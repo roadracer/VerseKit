@@ -599,7 +599,6 @@ pub fn apply_texts(paths: &Paths, ini: &str, language: &str, inputs: &Inputs, re
     if inputs.missions.is_empty() && !remove_only {
         return Outcome::NoMissions;
     }
-    let words = texts::words_for(language, paths.setting_bool(SETTING_TITLE_REP, true));
 
     // Titles get the mark, descriptions the list; the later entry wins.
     let mut title_keys: HashMap<String, &Map> = HashMap::new();
@@ -627,6 +626,8 @@ pub fn apply_texts(paths: &Paths, ini: &str, language: &str, inputs: &Inputs, re
     };
     let text = crate::text::decode_ignore(&bytes);
     let lines: Vec<String> = crate::text::py_splitlines(&text).into_iter().map(str::to_string).collect();
+    let code = texts::lang_code_of(language, &lines);
+    let words = texts::words_of(code, paths.setting_bool(SETTING_TITLE_REP, true));
 
     // Original texts of another file that is still there would put that
     // file's wording (maybe another language) into this one: not used here.
@@ -681,11 +682,8 @@ pub fn apply_texts(paths: &Paths, ini: &str, language: &str, inputs: &Inputs, re
                 .collect()
         }
     };
-    let rank_suffix: HashMap<String, String> = if remove_only {
-        HashMap::new()
-    } else {
-        ranks::build_table(paths, texts::lang_code(language), &inputs.ranks).into_iter().collect()
-    };
+    let rank_suffix: HashMap<String, String> =
+        if remove_only { HashMap::new() } else { ranks::build_table(paths, code, &inputs.ranks).into_iter().collect() };
     // Name and description keys of crafted items that no line of the file
     // holds (lines we added last time do not count): a stand-in name, and our
     // block alone for the description.
@@ -750,7 +748,7 @@ pub fn apply_texts(paths: &Paths, ini: &str, language: &str, inputs: &Inputs, re
             &inputs.items,
             &inputs.shops,
             &inputs.original_names,
-            language.to_lowercase().starts_with("english"),
+            code == "en" && language.to_lowercase().starts_with("english"),
             &inputs.item_texts,
             &ctx,
         )
@@ -760,7 +758,7 @@ pub fn apply_texts(paths: &Paths, ini: &str, language: &str, inputs: &Inputs, re
     let stats_block = if remove_only || !paths.setting_bool(item_stats::SETTING, true) {
         HashMap::new()
     } else {
-        item_stats::build(&lines, &inputs.item_stats, item_stats::words_for(language))
+        item_stats::build(&lines, &inputs.item_stats, item_stats::words_of(code))
     };
 
     // Every description of a contract that gets notes gets the same block,

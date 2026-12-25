@@ -34,7 +34,7 @@ pub const OPEN: &str = crate::legacy::TITLE_MARK.0;
 pub const CLOSE: &str = crate::legacy::TITLE_MARK.1;
 
 /// The headings that tell a block as ours or as one from the same source.
-pub const HEADINGS: [&str; 14] = [
+pub const HEADINGS: [&str; 18] = [
     "BAUPLÄNE AUS DIESEM AUFTRAG",
     "BLUEPRINTS FROM THIS CONTRACT",
     "MÖGLICHE BAUPLÄNE FÜR DIESEN MISSIONSTYP",
@@ -49,10 +49,15 @@ pub const HEADINGS: [&str; 14] = [
     CONTRACT_HEADINGS[1],
     super::item_stats::HEADINGS[0],
     super::item_stats::HEADINGS[1],
+    super::texts::RUSSIAN.heading,
+    super::texts::RUSSIAN.it_heading,
+    CONTRACT_HEADINGS[2],
+    super::item_stats::HEADINGS[2],
 ];
 
 /// The headings of the block of a contract without blueprints. That block has no boxes and is ours all the same.
-pub const CONTRACT_HEADINGS: [&str; 2] = ["AUFTRAGSANGABEN", "CONTRACT DETAILS"];
+pub const CONTRACT_HEADINGS: [&str; 3] =
+    ["AUFTRAGSANGABEN", "CONTRACT DETAILS", super::texts::RUSSIAN.contract_heading];
 
 /// The heading of a contract block as written, which only this tool writes.
 pub static CONTRACT_BLOCK: LazyLock<Regex> =
@@ -131,7 +136,7 @@ pub static UNMARKED_BLOCK: LazyLock<Regex> = LazyLock::new(|| compile(&format!("
 /// `injection.UNMARKED`: the title addition or a block, without marks.
 pub static UNMARKED: LazyLock<Regex> = LazyLock::new(|| {
     compile(&format!(
-        r"(?s)(?:{s}*(?:<EM4>\[(?:BP|Bauplan)(?:{s}+\d+/\d+)?!?(?: [\d.,]+ Rep)?(?:{reward})?\]\??</EM4>(?:{s}*{tiers})?|{tiers}){s}*$|{tail})",
+        r"(?s)(?:{s}*(?:<EM4>\[(?:BP|Bauplan)(?:{s}+\d+/\d+)?!?(?: [\d., ]+ Rep)?(?:{reward})?\]\??</EM4>(?:{s}*{tiers})?|{tiers}){s}*$|{tail})",
         s = PY_SPACE,
         reward = TITLE_REWARD,
         tiers = crate::legacy::TITLE_TIERS,

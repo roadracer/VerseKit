@@ -812,7 +812,7 @@ pub fn check_game_language(paths: &Paths, source: Option<&str>) -> Option<Notice
 
 /// `_inj_mark` of the 4.12 watcher: collection, version and the shop catalog stand.
 pub fn stock_mark(paths: &Paths, owned: &BTreeSet<String>) -> String {
-    let mut mark = format!("{}@{}", injection::stock_mark(owned), version());
+    let mut mark = format!("{}@{}", injection::stock_mark(owned), crate::edition::hobokit_version());
     if item_info::enabled(paths) {
         let fetched = jsonio::read_json(&paths.app_file(sources::SHOPS_FILE))
             .ok()
