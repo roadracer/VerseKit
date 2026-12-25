@@ -1295,3 +1295,142 @@ fn every_russian_name_stands_on_a_tile_of_one_cell() {
     set_thread_language(Choice::De);
     assert!(gone.is_empty(), "no name on the tile: {gone:?}");
 }
+
+fn press_key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    vec![event(true), event(false)]
+}
+
+/// A tile is put into a group, labelled, folded, copied and taken apart from its window: by the mouse, and the window
+/// opens with Enter too. A pinned one stays where it is.
+#[test]
+fn the_window_of_a_tile_groups_labels_and_pins_it() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    for key in ["tempo", "@v_lights"] {
+        assert!(board.board.presets[at].show(key));
+    }
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        for event in events {
+            frame(&ctx, board, vec![event]);
+        }
+        frame(&ctx, board, Vec::new());
+        frame(&ctx, board, Vec::new())
+    };
+    let place = |nodes: &[(Role, String, egui::Pos2)], label: &str| {
+        find(nodes, Role::Button, label).unwrap_or_else(|| panic!("{label} in {nodes:?}"))
+    };
+    let lights = |board: &TelemetryBoard| board.board.presets[at].tile("@v_lights").expect("lights").clone();
+    let nodes = show(&mut board, Vec::new());
+    let name = format!("{}, 1 × 1", lights(&board).title());
+    // Enter opens the window of the tile that has the keyboard, Escape closes it.
+    let focus = |board: &mut TelemetryBoard, wanted: &str| {
+        for _ in 0..200 {
+            frame(&ctx, board, press_key(egui::Key::Tab, egui::Modifiers::NONE));
+            if ctx.memory(|m| m.focused()).is_some_and(|id| {
+                ctx.read_response(id).is_some_and(|r| (r.rect.center() - place(&nodes, wanted)).length() < 2.0)
+            }) {
+                return;
+            }
+        }
+        panic!("Tab never reached {wanted}");
+    };
+    focus(&mut board, &name);
+    show(&mut board, press_key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert_eq!(board.editing.as_deref(), Some("@v_lights"));
+    show(&mut board, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+    assert_eq!(board.editing, None);
+
+    let nodes = show(&mut board, click(place(&nodes, &name)));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_in_neue"))));
+    let group = board.board.presets[at].group_of("@v_lights").expect("in a group").id();
+    // The window goes over to the new group, to name it.
+    assert_eq!(board.editing.as_ref(), Some(&group));
+    assert!(find(&nodes, Role::Button, &t("tm_ed_aufloesen")).is_some());
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_fertig"))));
+    let nodes = show(&mut board, click(place(&nodes, &name)));
+    assert!(find(&nodes, Role::Button, &t("tm_ed_heraus")).is_some(), "the way out of the group");
+    // The exact size and the pin.
+    let nodes = show(&mut board, click(place(&nodes, &format!("{} +", t("tm_ed_breite")))));
+    assert_eq!(lights(&board).cells, (2, 1));
+    show(&mut board, click(place(&nodes, &t("tm_ed_fertig"))));
+    assert_eq!(board.editing, None);
+    // Pinned: neither Delete nor its X takes it off.
+    board.board.presets[at].tile_mut("tempo").expect("tempo").pinned = true;
+    let nodes = show(&mut board, Vec::new());
+    let tempo = format!("{}, 1 × 1", board.board.presets[at].tile("tempo").expect("tempo").title());
+    show(&mut board, click(place(&nodes, &tempo)));
+    show(&mut board, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+    show(&mut board, press_key(egui::Key::Delete, egui::Modifiers::NONE));
+    assert!(board.board.presets[at].tile("tempo").is_some());
+    // The arrow of the group folds it: its tiles are gone from the board, not from the preset.
+    let nodes = show(&mut board, Vec::new());
+    let fold = format!("{}: {}", t("tm_ed_zu"), t("tm_gruppe"));
+    let nodes = show(&mut board, click(place(&nodes, &fold)));
+    assert!(board.board.presets[at].tile(&group).expect("the group").folded);
+    assert!(!nodes.iter().any(|(_, label, _)| *label == format!("{}, 2 × 1", lights(&board).title())), "{nodes:?}");
+    assert_eq!(lights(&board).cells, (2, 1), "folding keeps the sizes");
+    set_thread_language(Choice::De);
+}
+
+/// A board with groups, own and overlong labels: nothing stands beyond its tile, in the main window and as a picture.
+#[test]
+fn a_board_with_groups_and_long_labels_keeps_its_layout() {
+    use crate::test_picture::{dark_and_light, frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    for scheme in dark_and_light() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let mut board = TelemetryBoard::sample();
+        board.card.on = false;
+        let at = board.board.add_own("Пульт").expect("room");
+        board.chosen = at;
+        let preset = &mut board.board.presets[at];
+        for key in ["tempo", "@v_lights", "@v_toggle_landing_system", "schilde", "wasserstoff", "@v_power_toggle"] {
+            preset.show(key);
+        }
+        let group = preset.put_in_group("@v_lights", None).expect("a group");
+        for key in ["@v_toggle_landing_system", "schilde", "tempo"] {
+            assert!(preset.put_in_group(key, Some(&group)).is_some());
+        }
+        preset.tile_mut(&group).expect("the group").label = "Посадка".into();
+        preset.tile_mut("@v_lights").expect("lights").label = "Очень длинная подпись, которая не помещается".into();
+        preset.tile_mut("schilde").expect("schilde").label = "Щитыоченьдлиннымсловомбезпробелов".into();
+        let folded = preset.duplicate(&group).expect("a copy");
+        preset.tile_mut(&folded).expect("the copy").folded = true;
+        preset.add_group().expect("an empty group");
+        let words = texts();
+        let large = t("s_ke_gross");
+        let tile_texts = TileTexts {
+            unpin: &words[0],
+            swap: &words[1],
+            size: &words[2],
+            hide: &words[3],
+            hidden: &words[4],
+            keys: &words[5],
+            sizes: [&words[6], &words[7], &words[8], &large],
+        };
+        // The rows take the height their tiles need with the second frame.
+        let mut image = None;
+        for _ in 0..3 {
+            crate::tiles::drawn_tiles::take();
+            image = Some(frame(&ctx, scheme, egui::vec2(1000.0, 700.0), 1.0, |ui| board.show(ui, scheme, &tile_texts)));
+        }
+        let drawn = crate::tiles::drawn_tiles::take();
+        assert!(drawn.len() >= 7, "{}", drawn.len());
+        for tile in &drawn {
+            assert!(tile.tile.expand(1.5).contains_rect(tile.card), "{tile:?}");
+        }
+        if let Some(path) = keep(&image.expect("a frame"), &format!("gruppen-{}.png", scheme.id)) {
+            eprintln!("picture: {}", path.display());
+        }
+    }
+    set_thread_language(Choice::De);
+}

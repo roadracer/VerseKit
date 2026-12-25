@@ -2894,7 +2894,7 @@ impl OverlayApp {
             let board = &self.settings.telemetry_board;
             let tab = board.presets.get(board.overlay_choice(self.settings.telemetry_tab));
             let on_tab = self.settings.panes.dashboard
-                && tab.is_some_and(|preset| preset.tiles.iter().any(|tile| tile.control().is_some()));
+                && tab.is_some_and(|preset| preset.shown_tiles().any(|tile| tile.control().is_some()));
             self.game_actions.step(&ctx, paths, self.current, on_tab);
         }
         self.measure_default(ui);

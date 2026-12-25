@@ -90,9 +90,8 @@ const EDGE: f32 = 3.0;
 /// The lamp of the state.
 const LAMP: f32 = 4.0;
 
-/// The button in `rect`. The answer tells a click also where the button cannot be pressed: the caller asks
-/// [`Shown::reach`].
-pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Shown) -> Response {
+/// The button in `rect`, with `name` on it (empty: none). It takes a click only while it is [`Reach::Ready`].
+pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Shown, name: &str) -> Response {
     let ready = shown.reach == Reach::Ready;
     let sense = if ready { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
@@ -131,13 +130,15 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         }
         right -= 13.0;
     }
-    let (name, word) = (shown.control.name(), shown.word());
+    let word = shown.word();
     let low = inner.height() < line * 2.0 + 2.0;
+    // On one line without a name the state stands there.
+    let name = if low && name.is_empty() { word.as_str() } else { name };
     let small = TextStyle::Small.resolve(ui.style());
     if low {
         // One line: the name, the state on hover and by the lamp.
         let room = (right - inner.left()).max(1.0);
-        let laid = crate::text_fit::in_rows(ui.painter(), &name, small, color(ink), room, 1);
+        let laid = crate::text_fit::in_rows(ui.painter(), name, small, color(ink), room, 1);
         ui.painter().galley(pos2(inner.left(), inner.center().y - laid.size().y / 2.0), laid, color(ink));
     } else {
         let tall = inner.height() >= line * 4.0 + 4.0;
@@ -152,8 +153,10 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         let wide = if tall { inner.width() } else { (right - inner.left()).max(1.0) };
         let rows = if foot - head >= line * 2.0 { 2 } else { 1 };
         let font = if tall && inner.width() >= 110.0 { TextStyle::Body.resolve(ui.style()) } else { small };
-        let laid = crate::text_fit::in_rows(ui.painter(), &name, font, color(ink), wide, rows);
-        ui.painter().galley(pos2(inner.left(), foot - laid.size().y), laid, color(ink));
+        if !name.is_empty() {
+            let laid = crate::text_fit::in_rows(ui.painter(), name, font, color(ink), wide, rows);
+            ui.painter().galley(pos2(inner.left(), foot - laid.size().y), laid, color(ink));
+        }
         ui.painter().galley(pos2(inner.left(), foot), state, color(scheme.sub));
     }
     let said = format!("{}: {}", t(shown.control.label), shown.word());
@@ -161,11 +164,11 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
     response
 }
 
-/// The button filling a tile of the main window: it shows its state there and is pressed in the overlay.
-pub fn tile(ui: &mut Ui, scheme: &Scheme, shown: &Shown) {
+/// The button filling the tile `place` of the main window: it shows its state there and is pressed in the overlay.
+pub fn tile(ui: &mut Ui, scheme: &Scheme, shown: &Shown, name: &str, place: &str) {
     let rect = ui.available_rect_before_wrap();
-    let id = ui.make_persistent_id(("schiffsknopf", shown.control.action));
-    button(ui, scheme, rect, id, shown).on_hover_text(shown.meaning());
+    let id = ui.make_persistent_id(("schiffsknopf", place));
+    button(ui, scheme, rect, id, shown, name).on_hover_text(shown.meaning());
 }
 
 #[cfg(test)]
@@ -206,7 +209,8 @@ mod tests {
         for events in frames {
             let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 let id = ui.make_persistent_id("knopf");
-                count += usize::from(button(ui, versekit_core::theme::current(), PLACE, id, shown).clicked());
+                let name = shown.control.name();
+                count += usize::from(button(ui, versekit_core::theme::current(), PLACE, id, shown, &name).clicked());
             });
             output.textures_delta.clear();
             drawn = output.shapes.into_iter().map(|clipped| clipped.shape).collect();
@@ -283,7 +287,8 @@ mod tests {
                             .enumerate()
                     {
                         let id = ui.make_persistent_id((at, row));
-                        button(ui, scheme, Rect::from_min_size(pos2(left, top), size), id, state);
+                        let name = state.control.name();
+                        button(ui, scheme, Rect::from_min_size(pos2(left, top), size), id, state, &name);
                     }
                 }
             });
