@@ -30,6 +30,7 @@ use versekit_core::language::t;
 use versekit_core::overlay::Rect;
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck_keys::{KeySink, MARGIN, SHORTEST, WATCH_EVERY};
+use versekit_core::telemetry::action::{Fired, Press, Probe};
 use versekit_core::{joysticks, joysticks_mode, screen_grab};
 use versekit_gamedata::control_profile::{self, Freshness};
 
@@ -38,12 +39,114 @@ const TITLE: &str = "VerseKit Game Actions";
 const UNLOCK_TIME: Duration = Duration::from_secs(1);
 const REFRESH: Duration = Duration::from_secs(1);
 const RELEASE_ATTEMPTS: usize = 3;
-const ACTIONS: [(&str, &str); 5] = [
-    ("v_lights", "ov_ga_lights"),
-    ("v_toggle_landing_system", "ov_ga_gear"),
-    ("v_atc_request", "ov_ga_atc"),
-    ("v_toggle_all_doors", "ov_ga_doors"),
-    ("v_toggle_all_doorlocks", "ov_ga_door_locks"),
+/// One button of the panel.
+struct Button {
+    /// The action whose key is pressed.
+    action: &'static str,
+    /// The action triggered through the telemetry of the game where `action` has no key that can be pressed.
+    direct: &'static str,
+    label: &'static str,
+}
+
+const fn button(action: &'static str, label: &'static str) -> Button {
+    Button { action, direct: action, label }
+}
+
+const fn mode(action: &'static str, direct: &'static str, label: &'static str) -> Button {
+    Button { action, direct, label }
+}
+
+/// The groups of the panel with the text key of their name. No button fires, ejects or destroys.
+const GROUPS: [(&str, &[Button]); 6] = [
+    (
+        "ov_ga_g_basic",
+        &[
+            button("v_lights", "ov_ga_lights"),
+            button("v_toggle_landing_system", "ov_ga_gear"),
+            button("v_atc_request", "ov_ga_atc"),
+            button("v_toggle_docking_request", "ov_ga_docking"),
+            button("v_toggle_all_doors", "ov_ga_doors"),
+            button("v_toggle_all_doorlocks", "ov_ga_door_locks"),
+            button("v_flightready", "ov_ga_flightready"),
+        ],
+    ),
+    (
+        "ov_ga_g_power",
+        &[
+            button("v_power_toggle", "ov_ga_power"),
+            button("v_power_toggle_weapons", "ov_ga_power_weapons"),
+            button("v_power_toggle_shields", "ov_ga_power_shields"),
+            button("v_power_toggle_thrusters", "ov_ga_power_thrusters"),
+            button("v_engineering_assignment_weapons_increase", "ov_ga_weapons_more"),
+            button("v_engineering_assignment_weapons_decrease", "ov_ga_weapons_less"),
+            button("v_engineering_assignment_shields_increase", "ov_ga_shields_more"),
+            button("v_engineering_assignment_shields_decrease", "ov_ga_shields_less"),
+            button("v_engineering_assignment_engine_increase", "ov_ga_engines_more"),
+            button("v_engineering_assignment_engine_decrease", "ov_ga_engines_less"),
+            button("v_engineering_assignment_reset", "ov_ga_assignment_reset"),
+        ],
+    ),
+    (
+        "ov_ga_g_shields",
+        &[
+            button("v_shield_raise_level_forward", "ov_ga_shield_front"),
+            button("v_shield_raise_level_back", "ov_ga_shield_back"),
+            button("v_shield_raise_level_left", "ov_ga_shield_left"),
+            button("v_shield_raise_level_right", "ov_ga_shield_right"),
+            button("v_shield_raise_level_up", "ov_ga_shield_top"),
+            button("v_shield_raise_level_down", "ov_ga_shield_bottom"),
+            button("v_shield_reset_level", "ov_ga_shield_reset"),
+        ],
+    ),
+    (
+        "ov_ga_g_modes",
+        &[
+            button("v_master_mode_cycle", "ov_ga_master_mode"),
+            mode("v_toggle_flight_mode", "v_set_flight_mode", "ov_ga_mode_flight"),
+            mode("v_toggle_guns_mode", "v_set_guns_mode", "ov_ga_mode_guns"),
+            mode("v_toggle_scan_mode", "v_set_scan_mode", "ov_ga_mode_scan"),
+            mode("v_toggle_quantum_mode", "v_set_quantum_mode", "ov_ga_mode_quantum"),
+            mode("v_toggle_mining_mode", "v_set_mining_mode", "ov_ga_mode_mining"),
+            mode("v_toggle_salvage_mode", "v_set_salvage_mode", "ov_ga_mode_salvage"),
+            mode("v_toggle_refuel_mode", "v_set_refuel_mode", "ov_ga_mode_refuel"),
+        ],
+    ),
+    (
+        "ov_ga_g_flight",
+        &[
+            button("v_vtol_toggle", "ov_ga_vtol"),
+            button("v_transform_cycle", "ov_ga_transform"),
+            button("v_ifcs_vector_decoupling_toggle", "ov_ga_decoupled"),
+            button("v_ifcs_speed_limiter_toggle", "ov_ga_limiter"),
+            button("v_ifcs_gravity_compensation_toggle", "ov_ga_gravity"),
+            button("v_ifcs_proximity_assist_toggle", "ov_ga_proximity"),
+            button("v_weapon_gimbals_state_toggle", "ov_ga_gimbals"),
+            button("v_invoke_ping", "ov_ga_ping"),
+        ],
+    ),
+    (
+        "ov_ga_g_mfd",
+        &[
+            button("v_mfd_interact_cycle_backwards_short", "ov_ga_mfd_previous"),
+            button("v_mfd_interact_cycle_forwards_short", "ov_ga_mfd_next"),
+            button("v_mfd_soft_select_mfd_primary_short", "ov_ga_mfd_primary"),
+            button("v_mfd_soft_select_cast_left_short", "ov_ga_mfd_cast_left"),
+            button("v_mfd_soft_select_cast_right_short", "ov_ga_mfd_cast_right"),
+            button("v_mfd_select_view_self_status_short", "ov_ga_mfd_self"),
+            button("v_mfd_select_view_target_status_short", "ov_ga_mfd_target"),
+            button("v_mfd_select_view_resource_network_short", "ov_ga_mfd_power"),
+            button("v_mfd_select_view_diagnostics_short", "ov_ga_mfd_diagnostics"),
+            button("v_mfd_select_view_configuration_short", "ov_ga_mfd_configuration"),
+            button("v_mfd_select_view_ifcs_short", "ov_ga_mfd_ifcs"),
+            button("v_mfd_select_view_scanning_short", "ov_ga_mfd_scanning"),
+            button("v_mfd_select_view_comms_short", "ov_ga_mfd_comms"),
+            button("v_mfd_movement_up_short", "ov_ga_mfd_up"),
+            button("v_mfd_movement_down_short", "ov_ga_mfd_down"),
+            button("v_mfd_movement_left_short", "ov_ga_mfd_left"),
+            button("v_mfd_movement_right_short", "ov_ga_mfd_right"),
+            button("v_mfd_quick_action_repair_all", "ov_ga_mfd_repair"),
+        ],
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,12 +236,48 @@ impl Binding {
     }
 }
 
-struct Bindings {
-    mark: ProfileMark,
-    list: Option<[Binding; ACTIONS.len()]>,
+/// How a button reaches the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// By the key of the player.
+    Key,
+    /// Through the telemetry of the game: there is no key that can be pressed, and the game takes the action.
+    Direct,
+    None,
 }
 
-fn resolve(paths: &Paths, mark: &ProfileMark) -> Option<[Binding; ACTIONS.len()]> {
+impl Way {
+    fn of(button: &Button, binding: &Binding, taken: impl Fn(&str) -> bool) -> Self {
+        if binding.single_press().is_some() {
+            Way::Key
+        } else if taken(button.direct) {
+            Way::Direct
+        } else {
+            Way::None
+        }
+    }
+}
+
+/// What stands beside a button: the key, the direct way, or why it cannot be pressed.
+fn way_text(way: Way, binding: &Binding) -> String {
+    match (way, &binding.how) {
+        (Way::Direct, _) => t("ov_ga_direct"),
+        (Way::Key, How::Keyboard { input, .. }) => {
+            versekit_core::controls::input_readable(input, Some(joysticks::Kind::Keyboard))
+        }
+        (_, How::Keyboard { .. }) if binding.keyboard_chord().is_some() => t("ov_ga_timing"),
+        (_, How::Keyboard { .. }) => t("sd_ga_nicht_sendbar"),
+        (_, how) => t(&format!("sd_ga_{}", how.word())),
+    }
+}
+
+struct Bindings {
+    mark: ProfileMark,
+    /// Per group of [`GROUPS`] the bindings of its buttons.
+    list: Option<Vec<Vec<Binding>>>,
+}
+
+fn resolve(paths: &Paths, mark: &ProfileMark) -> Option<Vec<Vec<Binding>>> {
     let (profile, freshness) = control_profile::profile_now(paths);
     if freshness != Freshness::Current {
         return None;
@@ -147,7 +286,8 @@ fn resolve(paths: &Paths, mark: &ProfileMark) -> Option<[Binding; ACTIONS.len()]
         Some(file) => joysticks::read_bindings(&file.path)?,
         None => Vec::new(),
     };
-    Some(ACTIONS.map(|(action, _)| Binding::resolve(action, &own, &profile)))
+    let resolve = |button: &Button| Binding::resolve(button.action, &own, &profile);
+    Some(GROUPS.iter().map(|(_, buttons)| buttons.iter().map(resolve).collect()).collect())
 }
 
 /// Down events require a known executable from the active profile's channel. Ups are still sent after focus loss.
@@ -267,6 +407,14 @@ pub struct Panel {
     bindings: Option<Bindings>,
     reading: Option<Receiver<Bindings>>,
     failed: bool,
+    /// The group in sight.
+    group: usize,
+    /// What the game takes through its telemetry; made when the panel opens.
+    probe: Option<Probe>,
+    /// A call to the game under way.
+    calling: Option<Receiver<Fired>>,
+    /// The words for a call the game did not take.
+    refused: Option<&'static str>,
 }
 
 impl Panel {
@@ -285,7 +433,7 @@ impl Panel {
         self.control.lock(&ForegroundKeys::new(""));
         // Closing the window cannot establish that the keys were released.
         let control = Control { release_failed: self.control.release_failed, ..Control::default() };
-        *self = Self { control, ..Self::default() };
+        *self = Self { control, group: self.group, ..Self::default() };
     }
 
     fn refresh(&mut self, paths: &Paths, ctx: &egui::Context, now: Instant) {
@@ -321,12 +469,41 @@ impl Panel {
         });
     }
 
+    /// Takes the answer of the game to the last call.
+    fn hear_call(&mut self) {
+        let Some(calling) = &self.calling else { return };
+        match calling.try_recv() {
+            Ok(fired) => self.refused = (fired != Fired::Done).then(|| fired.text_key()),
+            Err(mpsc::TryRecvError::Disconnected) => (),
+            Err(mpsc::TryRecvError::Empty) => return,
+        }
+        self.calling = None;
+    }
+
+    /// The click of the player goes to the game through its telemetry, in a thread, as the answer takes a moment.
+    fn call(&mut self, name: &'static str, ctx: &egui::Context) {
+        let Some(probe) = self.probe.clone() else { return };
+        let (send, receive) = mpsc::channel();
+        self.calling = Some(receive);
+        let (press, ctx) = (Press::by_player(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(probe.fire_named(name, press));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn step(&mut self, ctx: &egui::Context, paths: &Paths, overlay: Rect) {
         if !self.open {
             return;
         }
         let now = Instant::now();
         self.refresh(paths, ctx, now);
+        self.probe.get_or_insert_with(|| {
+            let own = paths.working_copy();
+            let key = versekit_core::telemetry::passphrase_of(paths.working_copy());
+            Probe::new(key, move || !cfg!(test) && versekit_core::telemetry::enabled(&own))
+        });
+        self.hear_call();
         let folder = self.wanted.as_ref().map_or("", |profile| profile.folder.as_str());
         let sink = ForegroundKeys::new(folder);
         let in_front = sink.game_in_front();
@@ -335,14 +512,15 @@ impl Panel {
         } else {
             self.control.lock(&sink);
             self.failed = false;
+            self.refused = None;
         }
 
         // The viewport stays hidden until its native click guard is attached successfully.
         let id = egui::ViewportId::from_hash_of(ID);
         let scale = super::info_window::place_scale(ctx, id, 1.0, ctx.pixels_per_point());
         let work = super::work_at(overlay.x + overlay.w / 2, overlay.y + overlay.h / 2);
-        let width = (380.0 * scale).round() as i32;
-        let height = (360.0 * scale).round() as i32;
+        let width = (420.0 * scale).round() as i32;
+        let height = (460.0 * scale).round() as i32;
         let x = if overlay.right() + width + 8 <= work.right() { overlay.right() + 8 } else { overlay.x - width - 8 };
         let x = x.max(work.x);
         let y = overlay.y.min(work.bottom() - height).max(work.y);
@@ -355,7 +533,7 @@ impl Panel {
             .with_taskbar(false)
             .with_resizable(false)
             .with_position([x as f32 / scale, y as f32 / scale])
-            .with_inner_size([380.0, 360.0])
+            .with_inner_size([420.0, 460.0])
             .with_visible(self.native != 0);
         let close = ctx.show_viewport_immediate(id, builder, |ui, class| {
             if class != egui::ViewportClass::Immediate {
@@ -403,6 +581,8 @@ impl Panel {
             "ov_ga_profile"
         } else if !in_front {
             "ov_ga_focus"
+        } else if let Some(refused) = self.refused {
+            refused
         } else {
             "ov_ga_help"
         };
@@ -425,33 +605,49 @@ impl Panel {
             });
             self.control.hold(inside, released, now);
         }
+        ui.horizontal_wrapped(|ui| {
+            for (at, (name, _)) in GROUPS.iter().enumerate() {
+                ui.selectable_value(&mut self.group, at, t(name));
+            }
+        });
+        let listing = self.probe.as_ref().map(Probe::listing);
+        let free = self.control.armed && in_front && self.control.chord.is_none() && self.calling.is_none();
+        let (group, buttons) = GROUPS[self.group];
         let mut press = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for ((_, label), binding) in ACTIONS.iter().zip(list) {
-                let ready = binding.single_press().is_some();
-                let input = match &binding.how {
-                    How::Keyboard { input, .. } if ready => {
-                        versekit_core::controls::input_readable(input, Some(joysticks::Kind::Keyboard))
-                    }
-                    How::Keyboard { .. } if binding.keyboard_chord().is_some() => t("ov_ga_timing"),
-                    How::Keyboard { .. } => t("sd_ga_nicht_sendbar"),
-                    how => t(&format!("sd_ga_{}", how.word())),
-                };
+        egui::ScrollArea::vertical().id_salt(group).auto_shrink([false, false]).show(ui, |ui| {
+            if group == "ov_ga_g_mfd" {
+                ui.label(t("ov_ga_mfd_hint"));
+            }
+            for (button, binding) in buttons.iter().zip(&list[self.group]) {
+                let way = Way::of(button, binding, |name| listing.as_ref().is_some_and(|l| l.takes_name(name)));
                 ui.horizontal_wrapped(|ui| {
-                    let enabled = ready && self.control.armed && in_front && self.control.chord.is_none();
-                    if ui.add_enabled(enabled, egui::Button::new(t(label))).clicked_by(egui::PointerButton::Primary) {
-                        press = Some(binding);
+                    let enabled = free && way != Way::None;
+                    let shown = ui.add_enabled(enabled, egui::Button::new(t(button.label)));
+                    if shown.clicked_by(egui::PointerButton::Primary) {
+                        press = Some((button, binding, way));
                     }
-                    ui.label(input);
+                    ui.label(way_text(way, binding));
                 });
             }
         });
-        if let Some(binding) = press {
+        if let Some((button, binding, way)) = press {
+            self.refused = None;
             let fresh = ProfileMark::read(paths) == self.wanted;
-            self.failed = !fresh || !self.control.press(binding, &sink, now);
+            let mut call = false;
+            self.failed = !fresh
+                || match way {
+                    Way::Direct => {
+                        call = sink.game_in_front();
+                        !call
+                    }
+                    _ => !self.control.press(binding, &sink, now),
+                };
             if !fresh {
                 self.control.lock(&sink);
                 self.last_poll = None;
+            }
+            if call {
+                self.call(button.direct, ui.ctx());
             }
         }
         false
@@ -653,5 +849,36 @@ mod tests {
         assert!(!panel.control.press(&binding, &sink, now + UNLOCK_TIME));
         let expected = [down[..1].to_vec(), up.repeat(RELEASE_ATTEMPTS)].concat();
         assert_eq!(*sink.events.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn every_button_has_a_name_and_none_fires_or_abandons_the_ship() {
+        use versekit_core::telemetry::action::{HELD, HELD_DOWN, USUALLY_LISTED, forbidden};
+        let mut seen = std::collections::HashSet::new();
+        for (group, buttons) in GROUPS {
+            assert_ne!(t(group), group);
+            for button in buttons {
+                assert_ne!(t(button.label), button.label, "{}", button.action);
+                assert!(seen.insert(button.action), "{} stands twice", button.action);
+                for name in [button.action, button.direct] {
+                    assert!(!forbidden(name) && !HELD.contains(&name) && !HELD_DOWN.contains(&name), "{name}");
+                }
+                if button.direct != button.action {
+                    assert!(USUALLY_LISTED.contains(&button.direct), "{}", button.direct);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_comes_first_and_the_direct_way_only_for_what_the_game_takes() {
+        let button = mode("v_toggle_scan_mode", "v_set_scan_mode", "ov_ga_mode_scan");
+        let unbound = Binding { how: How::Unbound, timing: Some(Timing::Follow) };
+        let takes = |name: &str| name == "v_set_scan_mode";
+        assert_eq!(Way::of(&button, &binding(Timing::Follow), takes), Way::Key);
+        assert_eq!(Way::of(&button, &unbound, takes), Way::Direct);
+        assert_eq!(Way::of(&button, &binding(Timing::Twice), takes), Way::Direct);
+        assert_eq!(Way::of(&button, &unbound, |_| false), Way::None);
+        assert_eq!(way_text(Way::None, &unbound), t("sd_ga_nicht_belegt"));
     }
 }

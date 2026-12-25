@@ -15,9 +15,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The overview has two tabs: the cards with the telemetry, and "Anpassen" with the settings of the dashboard and the
-//! hidden cards and telemetry values. The first tab has no setting and no button of anything hidden; the second one
-//! has them, and a click brings a card or a value back.
+//! The overview shows no setting and no button of anything hidden until the gear in the chosen tab opens them: then the
+//! settings of the preset and of the dashboard stand there with the hidden cards and values, and a click brings a card
+//! or a value back.
 
 use egui::{Pos2, Rect};
 use versekit_core::language::{self, Arg, Choice, t, tf};
@@ -96,26 +96,17 @@ fn click(page: &mut SamplePage, texts: &[(String, Pos2)], text: &str) -> Vec<(St
     settled(page)
 }
 
-/// The setting of the tab the overview was left in.
-fn stored_tab(page: &SamplePage) -> Option<String> {
-    page.setting_values()
-        .into_iter()
-        .find(|(key, _)| *key == super::OVERVIEW_VIEW_SETTING)
-        .and_then(|(_, value)| value.as_str().map(str::to_string))
-}
-
-/// The switches and the button of the settings of the dashboard, which stand on the tab "Anpassen" only.
+/// The switches and the button of the settings of the dashboard, which stand there only while they are open.
 const SETTINGS: [&str; 5] = ["tm_im_overlay", "tm_bio_zeigen", "tm_leere_aus", "tm_sitz_folgen", "tm_zuruecksetzen"];
 
 #[test]
-fn the_overview_shows_no_hidden_buttons_and_no_settings_and_its_tab_anpassen_has_them() {
+fn the_overview_shows_the_settings_and_what_is_hidden_only_while_the_gear_has_them_open() {
     let _language = crate::language_lock();
     versekit_core::theme::set_thread_current("original");
     for choice in [Choice::De, Choice::En] {
         language::set_thread_language(choice);
         let mut page = SamplePage::preview();
         page.go_to("");
-        page.overview_customize = false;
         let at = page.tiles.iter().position(|tile| !tile.pinned).expect("a card of the overview");
         page.tiles[at].hidden = true;
         let card_key = page.tiles[at].key.clone();
@@ -124,10 +115,8 @@ fn the_overview_shows_no_hidden_buttons_and_no_settings_and_its_tab_anpassen_has
         let value = catalog::entry("tempo").expect("speed in the catalogue").name();
         assert!(!page.telemetry.board.presets[0].contains("tempo"), "speed is hidden on the first preset");
 
-        // The tab of the cards: the tabs, the keys with the hint to the tab of the hidden, no hidden button.
+        // Closed: the keys with the hint to the settings, no hidden button.
         let overview = settled(&mut page);
-        let hidden_tab = t("s_ub_reiter_anpassen");
-        assert!(count(&overview, &t("hf_uebersicht")) >= 1 && count(&overview, &hidden_tab) == 1, "{overview:?}");
         assert!(count(&overview, &t("s_kt_tasten_reiter")) >= 1, "the keys name the tab of the hidden: {overview:?}");
         assert_eq!(count(&overview, &t("s_ke_ausgeblendet")), 0, "no label of hidden tiles: {overview:?}");
         assert_eq!(count(&overview, &value), 0, "no button of a hidden value on the tab of the cards");
@@ -136,15 +125,13 @@ fn the_overview_shows_no_hidden_buttons_and_no_settings_and_its_tab_anpassen_has
         }
         let card_on_overview = count(&overview, &card);
 
-        // The tab "Anpassen": the settings of the dashboard, the card and the value as buttons, remembered as the tab
-        // of the overview.
-        let hidden = click(&mut page, &overview, &hidden_tab);
-        assert!(page.overview_customize, "the click on the tab chose it");
-        assert_eq!(stored_tab(&page).as_deref(), Some(super::CUSTOMIZE_VIEW));
+        // Open: the settings of the dashboard, the card and the value as buttons, the tiles still below.
+        page.telemetry.settings_open = true;
+        let hidden = settled(&mut page);
         for key in SETTINGS {
-            assert_eq!(count(&hidden, &t(key)), 1, "{key} is on the tab Anpassen: {hidden:?}");
+            assert_eq!(count(&hidden, &t(key)), 1, "{key} is in the settings: {hidden:?}");
         }
-        let heading = tf("s_ub_dashboard", &[("0", Arg::from(page.telemetry.board.presets[0].title()))]);
+        let heading = tf("tm_einstellen", &[("0", Arg::from(page.telemetry.board.presets[0].title()))]);
         assert_eq!(count(&hidden, &heading), 1, "the settings name the preset: {hidden:?}");
         assert_eq!(count(&hidden, &t("s_ub_karten")), 1, "{hidden:?}");
         assert_eq!(count(&hidden, &card), card_on_overview + 1, "the hidden card as a button: {hidden:?}");
@@ -154,7 +141,8 @@ fn the_overview_shows_no_hidden_buttons_and_no_settings_and_its_tab_anpassen_has
         // A click brings each back.
         let after = click(&mut page, &hidden, &card);
         assert!(!page.tiles.iter().find(|tile| tile.key == card_key).expect("the card").hidden, "the card is back");
-        assert_eq!(count(&after, &card), card_on_overview, "its button is gone");
+        assert_eq!(count(&after, &t("s_ub_karten")), 0, "its button is gone");
+        assert_eq!(count(&after, &card), card_on_overview + 1, "it stands among the tiles");
         click(&mut page, &after, &value);
         assert!(page.telemetry.board.presets[0].contains("tempo"), "the value is back on the preset");
 
@@ -169,6 +157,16 @@ fn the_overview_shows_no_hidden_buttons_and_no_settings_and_its_tab_anpassen_has
         let empty = settled(&mut page);
         assert_eq!(count(&empty, &t("s_ub_nichts")), 1, "{empty:?}");
         assert_eq!(count(&empty, &t("s_ub_karten")), 0);
+
+        // Without the telemetry there are no tabs: a hidden card is reached by a button of its own.
+        page.telemetry = crate::telemetry_board::TelemetryBoard::sample();
+        page.telemetry.turn_off();
+        page.tiles[at].hidden = true;
+        let off = settled(&mut page);
+        assert_eq!(count(&off, &t("tm_preset_generell")), 0);
+        let opened = click(&mut page, &off, &t("s_ub_karten"));
+        click(&mut page, &opened, &card);
+        assert!(!page.tiles[at].hidden, "the card is back");
     }
     language::set_thread_language(Choice::De);
 }

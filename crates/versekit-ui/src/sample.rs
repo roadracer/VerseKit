@@ -460,8 +460,6 @@ pub struct SamplePage {
     stats_tab: usize,
     /// The page "Handel" shows its tab "Fahrten" (the former page "Routen"), not the goods.
     trade_trips: bool,
-    /// The overview shows its tab "Anpassen" (the settings of the dashboard, the hidden cards and values), not the cards.
-    overview_customize: bool,
     /// The page id the usage counters last saw, to count a switch of the view of a page.
     view_counted: Option<&'static str>,
     /// The own ships and the hangar delivery from the browser extension.
@@ -1684,7 +1682,6 @@ impl SamplePage {
             tab_of: [0; TABBED_PAGES.len()],
             stats_tab: 0,
             trade_trips: false,
-            overview_customize: false,
             view_counted: None,
             hangar: hangar_page::HangarState::default(),
             game_texts: game_texts_page::GameTextsState::default(),
@@ -1988,11 +1985,10 @@ impl SamplePage {
         self.shown_data_folder = Some(folder.to_string());
     }
 
-    /// The overview of [`Self::preview_still`] on the tab of the tiles or of "Anpassen", with the game serving the
+    /// The overview of [`Self::preview_still`] with the settings of the preset open or not, with the game serving the
     /// telemetry or not: for the pictures of the dashboard.
     pub fn show_overview(&mut self, customize: bool, game_runs: bool, preset: usize) {
         self.go_to("");
-        self.overview_customize = customize;
         self.telemetry = if game_runs {
             crate::telemetry_board::TelemetryBoard::sample()
         } else {
@@ -2006,6 +2002,7 @@ impl SamplePage {
             }
         }
         self.telemetry.chosen = preset;
+        self.telemetry.settings_open = customize;
     }
 
     /// The page `key` of [`Self::preview_still`], on its tab when `key` names a part of a page: for the pictures of
@@ -3363,7 +3360,6 @@ impl SamplePage {
             "hf_liste" => (["hf_liste", "hf_fortschritt"], &mut self.list_progress),
             "hf_bergbau" => (["hf_bergbau", "hf_raffinerien"], &mut self.mining_refineries),
             "hf_verkauf" => (TRADE_TABS, &mut self.trade_trips),
-            "" => (["hf_uebersicht", "s_ub_reiter_anpassen"], &mut self.overview_customize),
             _ => return,
         };
         let names = words.map(t);
@@ -3394,14 +3390,25 @@ impl SamplePage {
         }
     }
 
-    /// The tab "Anpassen" of the overview: the settings of the dashboard while the telemetry comes, then the hidden
-    /// cards and the telemetry values the chosen preset does not show, each a button that brings it back; one
-    /// sentence when nothing is hidden.
-    fn customize_tab(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
-        // No board is drawn on this tab: nothing of it can stick out.
-        self.tile_overflow = 0.0;
-        self.telemetry.show_settings(ui, scheme);
+    /// The settings of the overview under its tabs, while the gear of the chosen tab has them open: the dashboard,
+    /// then the hidden cards and the telemetry values the preset does not show, each a button that brings it back.
+    /// Without the telemetry there are no tabs: a button of its own opens the hidden cards.
+    fn overview_settings(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
         let cards = self.tiles.iter().any(|tile| tile.hidden);
+        if !self.telemetry.visible() {
+            if !cards {
+                return;
+            }
+            let (open, text) = (&mut self.telemetry.settings_open, t("s_ub_karten"));
+            if ui.add(widgets::Button::new(&text, widgets::ButtonKind::Normal, scheme).icon("settings")).clicked() {
+                *open = !*open;
+            }
+            ui.add_space(GAP);
+        }
+        if !self.telemetry.settings_open {
+            return;
+        }
+        self.telemetry.show_settings(ui, scheme);
         let values = self.telemetry.hides_values(ui.ctx());
         if !cards && !values {
             widgets::hint(ui, scheme, &t("s_ub_nichts"));
@@ -3416,6 +3423,7 @@ impl SamplePage {
             ui.add_space(GAP);
         }
         self.telemetry.show_hidden(ui, scheme);
+        ui.add_space(GAP);
     }
 
     /// The tabs of the blueprint list: list, progress and scans; the scans tab names how many questions are open.
@@ -4527,7 +4535,6 @@ impl SamplePage {
             self.tab_of[which] = tabs.iter().position(|(word, ..)| stored.as_deref() == Some(*word)).unwrap_or(0);
         }
         self.trade_trips = paths.setting(TRADE_VIEW_SETTING).as_deref() == Some(TRIPS_VIEW);
-        self.overview_customize = paths.setting(OVERVIEW_VIEW_SETTING).as_deref() == Some(CUSTOMIZE_VIEW);
         self.load_page_tabs(paths);
         self.window = WindowPlace::from_settings(paths);
         // The game folder as set, or as found; a game folder given from outside wins over the
@@ -4625,7 +4632,6 @@ impl SamplePage {
             (TABBED_PAGES[2].1, Value::str(settings_tab_word(2, self.tab_of[2]))),
             (TABBED_PAGES[3].1, Value::str(settings_tab_word(3, self.tab_of[3]))),
             (TRADE_VIEW_SETTING, Value::str(if self.trade_trips { TRIPS_VIEW } else { GOODS_VIEW })),
-            (OVERVIEW_VIEW_SETTING, Value::str(if self.overview_customize { CUSTOMIZE_VIEW } else { "uebersicht" })),
             (STATS_VIEW_SETTING, Value::str(stats_word(self.stats_tab))),
             (GAME_VIEW_SETTING, Value::str(tab_word(&game_texts_page::Tab::ALL, self.game_texts.tab))),
             (PATCH_VIEW_SETTING, Value::str(tab_word(&crate::patch_changes_page::Tab::ALL, self.patch_changes.tab))),
@@ -6231,7 +6237,7 @@ impl SamplePage {
                 grafik_page::show_head(&mut page, scheme, &mut self.grafik, &store.paths);
             }
             // The overview: how the tiles are handled stays above them, only the tiles scroll.
-            if self.page.is_empty() && !self.overview_customize {
+            if self.page.is_empty() {
                 page.label(RichText::new(t("s_ke_hinweis")).color(color(scheme.sub)));
             }
             // The page Achsen & Kurven keeps its foot ("write", "discard") below the scrolling area, always in reach.
@@ -6357,7 +6363,6 @@ impl SamplePage {
                         name if self.real() && blueprints_missing && ["hf_liste", "hf_fortschritt"].contains(&name) => {
                             not_yet(page, scheme);
                         }
-                        "" if self.overview_customize => self.customize_tab(page, scheme),
                         "" => {
                             // The overview: tiles the user arranges. The open button opens the
                             // page and folds its group, so only that page shows in it. What is hidden stands on the tab
@@ -6378,6 +6383,7 @@ impl SamplePage {
                             };
                             // The presets of the game telemetry as tabs at the top, only while the game serves it.
                             self.telemetry.show_tabs(page, scheme);
+                            self.overview_settings(page, scheme);
                             // How the update stands: the running version, and the newer one when there is one.
                             if let Some(clicked) = self.update_card(page, scheme) {
                                 if clicked {
@@ -9746,9 +9752,6 @@ fn usage_page_id(key: &str) -> Option<&'static str> {
 const LIST_VIEW_SETTING: &str = "bauplaene_ansicht";
 const CRAFT_VIEW_SETTING: &str = "herstellung_ansicht";
 const MINING_VIEW_SETTING: &str = "bergbau_ansicht";
-/// The tab the overview was left in, and the word of its tab "Anpassen".
-const OVERVIEW_VIEW_SETTING: &str = "uebersicht_ansicht";
-const CUSTOMIZE_VIEW: &str = "anpassen";
 const PROGRESS_VIEW: &str = "fortschritt";
 const FARM_VIEW: &str = "farmliste";
 const HISTORY_VIEW: &str = "verlauf";

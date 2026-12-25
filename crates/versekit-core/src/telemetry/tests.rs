@@ -289,7 +289,7 @@ fn every_named_state_and_word_has_a_text_in_both_languages() {
     for link in [Link::Off, Link::Waiting, Link::Reading] {
         keys.push(link.text_key());
     }
-    for kind in [Kind::General, Kind::Flight, Kind::OnFoot, Kind::Own] {
+    for kind in Kind::SHIPPED.into_iter().chain([Kind::Own]) {
         keys.push(kind.text_key());
     }
     for key in keys {
@@ -480,6 +480,9 @@ fn the_reader_connects_while_allowed_and_not_while_turned_off() {
 fn the_last_preset_is_never_removed() {
     let odd = crate::jsonio::loads(r#"[{"art": "eigen", "name": "A", "werte": ["tempo"]}]"#).unwrap();
     let mut board = Board::of_value(Some(&odd));
+    while board.presets.len() > 1 {
+        assert!(board.remove(1));
+    }
     assert!(!board.remove(0));
     assert_eq!(board.presets.len(), 1);
 }
@@ -495,7 +498,7 @@ fn the_sample_reader_holds_values_without_a_thread() {
 #[test]
 fn the_shipped_presets_are_lean_and_name_only_values_of_the_catalogue() {
     let board = Board::shipped();
-    assert_eq!(board.presets.len(), 3);
+    assert_eq!(board.presets.len(), Kind::SHIPPED.len());
     for preset in &board.presets {
         assert!((5..=14).contains(&preset.tiles.len()), "{:?}", preset.kind);
         for tile in &preset.tiles {
@@ -561,7 +564,9 @@ fn a_preset_the_player_changed_keeps_exactly_what_he_set() {
     for text in changed {
         let saved = crate::jsonio::loads(&format!("[{text}]")).expect("json");
         let board = Board::of_value(Some(&saved));
-        assert_eq!(board.to_value(), saved, "{text}");
+        let Value::Array(items) = board.to_value() else { panic!("a list") };
+        let Value::Array(before) = &saved else { panic!("a list") };
+        assert_eq!(items[0], before[0], "{text}");
         assert!(!board.presets[0].contains("straftat"), "{text}");
     }
 }
@@ -628,7 +633,7 @@ fn presets_are_saved_and_read_back_and_bad_entries_are_dropped() {
     )
     .unwrap();
     let read = Board::of_value(Some(&odd));
-    assert_eq!(read.presets.len(), 1);
+    assert_eq!(read.presets.len(), 5, "the own one and the kinds that are newer than this list");
     let keys: Vec<(&str, (u8, u8))> = read.presets[0].tiles.iter().map(|t| (t.key.as_str(), t.cells)).collect();
     assert_eq!(
         keys,
@@ -647,10 +652,10 @@ fn presets_are_saved_and_read_back_and_bad_entries_are_dropped() {
 }
 
 #[test]
-fn shipped_presets_are_reset_not_removed_and_own_ones_stop_at_the_limit() {
+fn shipped_presets_are_reset_and_own_ones_stop_at_the_limit() {
     let mut board = Board::shipped();
     board.presets[0].hide("konto");
-    assert!(!board.remove(0));
+    board.presets[0].name = "Mein".into();
     assert!(board.reset(0));
     assert!(board.presets[0].is_shipped());
     while board.presets.len() < MOST {
@@ -666,6 +671,81 @@ fn shipped_presets_are_reset_not_removed_and_own_ones_stop_at_the_limit() {
     assert!(board.presets[0].contains("puls"));
     assert!(!board.presets[0].show("puls"), "and only once");
     assert!(!board.presets[0].show("gibt_es_nicht"));
+}
+
+#[test]
+fn a_removed_shipped_preset_stays_away_until_it_is_asked_for() {
+    let mut board = Board::shipped();
+    let at = board.presets.iter().position(|p| p.kind == Kind::Mining).expect("mining");
+    let before = board.presets[at].clone();
+    assert!(board.remove(at));
+    let mut read = Board::of_value(Some(&board.to_value()));
+    assert_eq!(read, board);
+    assert_eq!(read.missing(), [Kind::Mining], "not back by itself, offered again");
+    // Taken back at its place, or fetched again at the end.
+    board.insert(at, before);
+    assert_eq!(board, Board::shipped());
+    let back = read.add_shipped(Kind::Mining).expect("room");
+    assert_eq!((back, read.add_shipped(Kind::Mining)), (read.presets.len() - 1, None), "once");
+    assert!(Board::of_value(Some(&read.to_value())).missing().is_empty());
+}
+
+#[test]
+fn an_update_adds_the_new_kinds_at_the_end_and_keeps_places_and_changes() {
+    let saved = crate::jsonio::loads(
+        r#"[{"art": "generell", "name": "", "werte": ["puls:breit"], "overlay": false},
+            {"art": "flug", "name": "", "werte": ["tempo"], "overlay": true},
+            {"art": "eigen", "name": "Mein", "werte": ["konto"], "overlay": true}]"#,
+    )
+    .expect("json");
+    let board = Board::of_value(Some(&saved));
+    let kinds: Vec<Kind> = board.presets.iter().map(|p| p.kind).collect();
+    let later = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    assert_eq!(kinds[..3], [Kind::General, Kind::Flight, Kind::Own], "in their places; the one on foot is not added");
+    assert_eq!(kinds[3..], later);
+    let (Value::Array(now), Value::Array(before)) = (board.to_value(), saved) else { panic!("lists") };
+    assert_eq!(now[..3], before[..], "unchanged");
+}
+
+#[test]
+fn moving_a_preset_keeps_the_chosen_tab_on_its_preset() {
+    use super::board::{place_after_insertion, place_after_move, place_after_removal};
+    let n = Kind::SHIPPED.len();
+    for from in 0..n {
+        for to in 0..n {
+            for chosen in 0..n {
+                let mut board = Board::shipped();
+                let kind = board.presets[chosen].kind;
+                assert_eq!(board.move_preset(from, to), from != to);
+                assert_eq!(board.presets[place_after_move(chosen, from, to)].kind, kind, "{from} {to} {chosen}");
+            }
+        }
+    }
+    assert!(!Board::shipped().move_preset(0, n));
+    for (place, at) in [(0, 2), (3, 2)] {
+        assert_eq!(place_after_insertion(place_after_removal(place, at), at), place);
+    }
+    assert_eq!((place_after_removal(2, 2), place_after_removal(0, 0)), (1, 0));
+}
+
+#[test]
+fn every_seat_has_its_preset_and_falls_back_to_the_flight_preset() {
+    use crate::streamdeck::DevicePage as P;
+    let mut board = Board::shipped();
+    let kind = |board: &Board, page| board.preset_for_seat(page).map(|at| board.presets[at].kind);
+    let own = [
+        (P::Flight, Kind::Flight),
+        (P::Vehicle, Kind::Ground),
+        (P::Turret, Kind::Combat),
+        (P::Mining, Kind::Mining),
+        (P::Back, Kind::OnFoot),
+    ];
+    for (page, wanted) in own {
+        assert_eq!(kind(&board, page), Some(wanted), "{page:?}");
+    }
+    board.presets.retain(|p| matches!(p.kind, Kind::General | Kind::Flight));
+    assert_eq!(kind(&board, P::Vehicle), Some(Kind::Flight));
+    assert_eq!(kind(&board, P::Back), None);
 }
 
 #[test]

@@ -63,8 +63,9 @@ fn frame(ctx: &egui::Context, board: &mut TelemetryBoard, events: Vec<egui::Even
         keys: &words[5],
         sizes: [&words[6], &words[7], &words[8], &large],
     };
-    // Both tabs of the overview in one frame: the settings with the tabs of the presets, the board, the hidden values.
+    // The tabs of the presets, the settings where they are open, the board, the hidden values.
     let mut output = ctx.run_ui(input, |ui| {
+        board.show_tabs(ui, scheme);
         board.show_settings(ui, scheme);
         board.show(ui, scheme, &tile_texts);
         board.show_hidden(ui, scheme);
@@ -105,6 +106,7 @@ fn the_page_in_pictures() {
             sizes: [&words[6], &words[7], &words[8], &large],
         };
         let image = frame(&ctx, scheme, egui::vec2(1000.0, 900.0), 1.0, |ui| {
+            board.show_tabs(ui, scheme);
             board.show_settings(ui, scheme);
             board.show(ui, scheme, &tile_texts);
         });
@@ -128,6 +130,134 @@ fn click(at: egui::Pos2) -> Vec<egui::Event> {
 
 fn find(nodes: &[(Role, String, egui::Pos2)], role: Role, label: &str) -> Option<egui::Pos2> {
     nodes.iter().find(|(r, l, _)| *r == role && l == label).map(|(_, _, at)| *at)
+}
+
+/// The name of the bin in the chosen tab.
+fn bin(board: &TelemetryBoard) -> String {
+    tf("tm_loeschen_name", &[("0", Arg::from(board.board.presets[board.chosen].title()))])
+}
+
+/// The tabs with their middle, in the order they are drawn.
+fn tab_places(nodes: &[(Role, String, egui::Pos2)]) -> Vec<(String, egui::Pos2)> {
+    let tabs = nodes.iter().filter(|(role, ..)| *role == Role::Tab);
+    let mut tabs: Vec<(String, egui::Pos2)> = tabs.map(|(_, name, at)| (name.clone(), *at)).collect();
+    tabs.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
+    tabs
+}
+
+/// A board on real data of a made-up host, with the telemetry of the sample.
+fn stored_board(name: &str) -> (TelemetryBoard, versekit_core::testdir::Dir) {
+    let folder = versekit_core::testdir::Dir::new(name);
+    let paths = Paths::new(made_up_host(&folder));
+    let mut board = TelemetryBoard::with_files(&paths);
+    board.reader = Some(Reader::sample());
+    (board, folder)
+}
+
+#[test]
+fn a_shipped_preset_goes_with_the_bin_and_comes_back_by_undo_or_the_plus() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::De);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    board.chosen = 1;
+    let before = board.board.clone();
+    let show = |board: &mut TelemetryBoard, events| {
+        frame(&ctx, board, events);
+        frame(&ctx, board, Vec::new())
+    };
+    let nodes = show(&mut board, Vec::new());
+    let at = find(&nodes, Role::Button, &bin(&board)).expect("the bin of the flight preset");
+    let nodes = show(&mut board, click(at));
+    assert_eq!((board.board.missing(), board.chosen), (vec![Kind::Flight], 0));
+    // Another tab in between keeps the way back.
+    let other = find(&nodes, Role::Tab, &t("tm_preset_zu_fuss")).expect("the tab on foot");
+    let nodes = show(&mut board, click(other));
+    let back = find(&nodes, Role::Button, &t("tm_rueckgaengig")).expect("the way back");
+    let nodes = show(&mut board, click(back));
+    assert!(board.board == before && board.chosen == 1, "in its place and chosen");
+    // Removed again and fetched with the plus.
+    let at = find(&nodes, Role::Button, &bin(&board)).expect("the bin");
+    let nodes = show(&mut board, click(at));
+    let plus = find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus");
+    let nodes = show(&mut board, click(plus));
+    let entry = tf("tm_neu_zurueck", &[("0", Arg::from(t("tm_preset_flug")))]);
+    let at = find(&nodes, Role::Button, &entry).expect("the flight preset in the menu");
+    show(&mut board, click(at));
+    assert_eq!(board.board.presets.last().map(|p| p.kind), Some(Kind::Flight));
+    assert_eq!(board.chosen, board.board.presets.len() - 1);
+}
+
+#[test]
+fn a_tab_is_dragged_to_another_place_and_the_overlay_keeps_its_preset() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::De);
+    let (mut board, _folder) = stored_board("preset-reihenfolge");
+    let paths = board.paths.as_ref().map(|p| Paths::new(p.host.clone())).expect("paths");
+    assert!(paths.set_setting(board::SETTING_OVERLAY_TAB, Value::int(2)));
+    board.chosen = 1;
+    let ctx = context();
+    frame(&ctx, &mut board, Vec::new());
+    let places = tab_places(&frame(&ctx, &mut board, Vec::new()));
+    assert_eq!(places.len(), Kind::SHIPPED.len(), "{places:?}");
+    let (from, to) = (places[0].1, places[2].1);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    frame(&ctx, &mut board, vec![egui::Event::PointerMoved(from), button(from, true)]);
+    frame(&ctx, &mut board, vec![egui::Event::PointerMoved(from + vec2(30.0, 0.0))]);
+    frame(&ctx, &mut board, vec![egui::Event::PointerMoved(to)]);
+    frame(&ctx, &mut board, vec![button(to, false)]);
+    let kinds = |board: &TelemetryBoard| board.board.presets.iter().take(3).map(|p| p.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&board), [Kind::Flight, Kind::OnFoot, Kind::General]);
+    assert_eq!(board.chosen, 0, "the flight preset stays chosen");
+    let overlay = |board: &TelemetryBoard| {
+        board.setting_values().into_iter().find(|(key, _)| *key == board::SETTING_OVERLAY_TAB).map(|(_, value)| value)
+    };
+    assert_eq!(overlay(&board), Some(Value::int(1)), "the overlay stays on foot");
+    frame(&ctx, &mut board, Vec::new());
+    assert_eq!(overlay(&board), None, "written once: the overlay chooses its tab itself");
+
+    // With the keyboard: Ctrl and an arrow move the tab that has the focus.
+    let tab = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: if key == egui::Key::Tab { egui::Modifiers::NONE } else { egui::Modifiers::CTRL },
+    };
+    let places = tab_places(&frame(&ctx, &mut board, Vec::new()));
+    frame(&ctx, &mut board, click(places[2].1));
+    ctx.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap_or(egui::Id::NULL)));
+    for _ in 0..40 {
+        frame(&ctx, &mut board, vec![tab(egui::Key::Tab)]);
+        frame(&ctx, &mut board, vec![tab(egui::Key::ArrowRight)]);
+        if kinds(&board) != [Kind::Flight, Kind::OnFoot, Kind::General] {
+            break;
+        }
+    }
+    assert_eq!(kinds(&board), [Kind::OnFoot, Kind::Flight, Kind::General], "the first tab one place on");
+    frame(&ctx, &mut board, vec![tab(egui::Key::ArrowLeft)]);
+    assert_eq!(kinds(&board), [Kind::Flight, Kind::OnFoot, Kind::General], "the focus went with it");
+}
+
+#[test]
+fn any_preset_takes_a_name_and_a_reset_gives_the_shipped_one_back() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::De);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    (board.chosen, board.settings_open, board.name_wanted) = (1, true, true);
+    frame(&ctx, &mut board, Vec::new());
+    frame(&ctx, &mut board, vec![egui::Event::Text("Rennen".into())]);
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    assert!(find(&nodes, Role::Tab, "Rennen").is_some(), "{nodes:?}");
+    let reset = find(&nodes, Role::Button, &t("tm_zuruecksetzen")).expect("the reset");
+    frame(&ctx, &mut board, click(reset));
+    assert!(board.board.presets[1].is_shipped());
 }
 
 fn has_text(nodes: &[(Role, String, egui::Pos2)], text: &str) -> bool {
@@ -186,21 +316,23 @@ fn a_hidden_value_comes_onto_the_preset_with_one_click_and_the_plus_adds_an_own_
     let nodes = frame(&ctx, &mut board, Vec::new());
     let plus = find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus");
     frame(&ctx, &mut board, click(plus));
-    assert_eq!(board.board.presets.len(), 4);
-    assert_eq!(board.chosen, 3);
-    assert_eq!(board.board.presets[3].kind, Kind::Own);
+    let shipped = Kind::SHIPPED.len();
+    assert_eq!(board.board.presets.len(), shipped + 1);
+    assert_eq!(board.chosen, shipped);
+    assert_eq!(board.board.presets[shipped].kind, Kind::Own);
+    assert!(board.settings_open, "an empty preset opens its settings");
 
     // Deleting the own preset can be taken back.
     let nodes = frame(&ctx, &mut board, Vec::new());
-    let delete = find(&nodes, Role::Button, &t("tm_loeschen")).expect("the delete button");
+    let delete = find(&nodes, Role::Button, &bin(&board)).expect("the bin");
     frame(&ctx, &mut board, click(delete));
-    assert_eq!(board.board.presets.len(), 3);
+    assert_eq!(board.board.presets.len(), shipped);
     let nodes = frame(&ctx, &mut board, Vec::new());
     let back = find(&nodes, Role::Button, &t("tm_rueckgaengig")).expect("the way back");
     frame(&ctx, &mut board, click(back));
-    assert_eq!(board.board.presets.len(), 4);
-    assert_eq!(board.board.presets[3].kind, Kind::Own);
-    assert_eq!(board.chosen, 3);
+    assert_eq!(board.board.presets.len(), shipped + 1);
+    assert_eq!(board.board.presets[shipped].kind, Kind::Own);
+    assert_eq!(board.chosen, shipped);
 }
 
 /// The biometrics card stands above the tiles: the figure named with the health, each piece with its name and the
@@ -227,13 +359,19 @@ fn the_biometrics_card_shows_the_figure_its_injuries_and_the_values_beside_it() 
     let figure = find(&nodes, Role::Image, &figure_name).unwrap();
     let field = |key: &str| {
         let name = t(key);
-        nodes.iter().find(|(_, l, _)| l.starts_with(&format!("{name}: "))).map(|(_, _, at)| *at)
+        // The preset may show the value as a tile too: the one in the card stands left of it.
+        let named = nodes.iter().filter(|(_, l, _)| l.starts_with(&format!("{name}: "))).map(|(_, _, at)| *at);
+        named.min_by(|a, b| a.x.total_cmp(&b.x))
     };
     let (health, pulse, warmth) =
         (field("tm_w_gesundheit").unwrap(), field("tm_w_puls").unwrap(), field("tm_w_koerpertemperatur").unwrap());
     assert!(health.y > figure.y && (health.y - pulse.y).abs() < 1.0 && warmth.y > pulse.y);
     assert!(health.x < pulse.x, "{health:?} {pulse:?}");
     assert!(board.card.left.is_empty() && board.card.right.is_empty());
+    board.settings_open = true;
+    for _ in 0..2 {
+        nodes = frame(&ctx, &mut board, Vec::new());
+    }
     // Switched off, the card goes; switched on, it comes back.
     let switch = find(&nodes, Role::CheckBox, &t("tm_bio_zeigen"))
         .or_else(|| nodes.iter().find(|(_, l, _)| *l == t("tm_bio_zeigen")).map(|(_, _, at)| *at))
@@ -804,12 +942,17 @@ fn the_switches_of_the_settings_switch_the_board() {
     for _ in 0..3 {
         nodes = frame(&ctx, &mut board, Vec::new());
     }
+    assert!(!has_text(&nodes, &t("tm_leere_aus")), "closed until the gear opens them");
+    let gear = tf("tm_einstellen", &[("0", Arg::from(t("tm_preset_generell")))]);
+    let at = find(&nodes, Role::Button, &gear).expect("the gear in the chosen tab");
+    frame(&ctx, &mut board, click(at));
+    nodes = frame(&ctx, &mut board, Vec::new());
     let switch = |nodes: &[(Role, String, egui::Pos2)], key: &str| {
         find(nodes, Role::CheckBox, &t(key))
             .or_else(|| nodes.iter().find(|(_, l, _)| *l == t(key)).map(|(_, _, at)| *at))
             .unwrap_or_else(|| panic!("the switch {key}: {nodes:?}"))
     };
-    assert!(has_text(&nodes, &tf("s_ub_dashboard", &[("0", Arg::from(t("tm_preset_generell")))])));
+    assert!(has_text(&nodes, &tf("tm_einstellen", &[("0", Arg::from(t("tm_preset_generell")))])));
     for key in ["tm_leere_aus", "tm_sitz_folgen", "tm_im_overlay"] {
         let at = switch(&nodes, key);
         frame(&ctx, &mut board, click(at));

@@ -15,9 +15,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The values of the game telemetry on the overview: a row of tabs with the presets and a "+" for an own one, the
-//! values of the chosen preset as tiles to drag, resize and hide, and on the tab of the hidden every value of the
-//! catalogue the preset does not show, by group, to add. It shows only while the game serves the telemetry; without
+//! The values of the game telemetry on the overview: a row of tabs with the presets, to move, and a "+" as the last
+//! one, the values of the chosen preset as tiles to drag, resize and hide, and the settings, which the gear in the
+//! chosen tab opens: the preset, the whole board, and every value of the catalogue the preset does not show, to add. It shows only while the game serves the telemetry; without
 //! it the overview stays as it was.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,7 +32,7 @@ use versekit_core::language::{Arg, t, tf};
 use versekit_core::logsource::LogSource;
 use versekit_core::outfit::{Outfit, Slot};
 use versekit_core::paths::Paths;
-use versekit_core::streamdeck::{Seat, SeatWatch};
+use versekit_core::streamdeck::{self, Seat, SeatWatch, WorkWatch};
 #[cfg(not(test))]
 use versekit_core::telemetry;
 #[cfg(not(test))]
@@ -46,6 +46,7 @@ use versekit_core::telemetry::{Link, Reader, State};
 use versekit_core::theme::{Color, Scheme};
 
 mod passphrase_card;
+mod tabs;
 
 use crate::layout::GAP;
 use crate::tiles::{self, TileTexts};
@@ -87,6 +88,17 @@ pub struct TelemetryBoard {
     body_read: bool,
     /// Follows the seat of the player, for the preset that follows it.
     seat: SeatWatch,
+    /// Follows the working mode of the ship (fight, mining), as the seat.
+    work: WorkWatch,
+    /// The settings of the chosen preset and of the board are open.
+    pub settings_open: bool,
+    /// The field of the name takes the keyboard in the next frame (a preset was just added).
+    name_wanted: bool,
+    /// The tab of the overlay in the settings, moved along when the presets changed their places, and the frame it
+    /// was moved in: only that frame writes it, the overlay chooses it itself otherwise.
+    overlay_tab: Option<(u64, usize)>,
+    /// That tab as last moved here, and when.
+    last_overlay_tab: Option<(Instant, usize)>,
     /// The passphrase of the telemetry: the field to paste it and which one counts.
     key: passphrase_card::PassphraseCard,
     local_only: bool,
@@ -129,6 +141,11 @@ impl TelemetryBoard {
             outfit: Arc::new(Mutex::new(sample_outfit())),
             body_read: true,
             seat: SeatWatch::default(),
+            work: WorkWatch::default(),
+            settings_open: false,
+            name_wanted: false,
+            overlay_tab: None,
+            last_overlay_tab: None,
             key: Default::default(),
             local_only: false,
             debug_switch: None,
@@ -138,6 +155,12 @@ impl TelemetryBoard {
     /// The sample of the preview while the game serves no telemetry: the tiles of the presets stand empty and dimmed.
     pub fn sample_waiting() -> Self {
         TelemetryBoard { reader: Some(Reader::quiet(Link::Waiting)), ..Self::sample() }
+    }
+
+    /// Under test: as while the player has the telemetry turned off.
+    #[cfg(test)]
+    pub(crate) fn turn_off(&mut self) {
+        self.reader = Some(Reader::quiet(Link::Off));
     }
 
     /// On real data: the saved presets, and a reader that waits for the game.
@@ -159,6 +182,11 @@ impl TelemetryBoard {
             outfit: Arc::default(),
             body_read: false,
             seat: SeatWatch::default(),
+            work: WorkWatch::default(),
+            settings_open: false,
+            name_wanted: false,
+            overlay_tab: None,
+            last_overlay_tab: None,
             key: Default::default(),
             local_only: false,
             debug_switch: None,
@@ -235,13 +263,15 @@ impl TelemetryBoard {
         if !self.saves {
             return Vec::new();
         }
-        vec![
+        let mut values = vec![
             (board::SETTING, self.board.to_value()),
             (board::SETTING_TAB, Value::int(self.chosen as i64)),
             (biometrics::SETTING, self.card.to_value()),
             (board::SETTING_HIDE_EMPTY, Value::Bool(self.board.hide_empty)),
             (board::SETTING_FOLLOW_SEAT, Value::Bool(self.board.follow_seat)),
-        ]
+        ];
+        values.extend(self.overlay_tab.map(|(_, tab)| (board::SETTING_OVERLAY_TAB, Value::int(tab as i64))));
+        values
     }
 
     /// The injuries now.
@@ -465,53 +495,114 @@ impl TelemetryBoard {
         true
     }
 
-    /// The tabs of the presets and the "+" for an own one, at the top of the overview; nothing without telemetry.
+    /// The tabs of the presets with the "+" at their end, at the top of the overview, and the way back after a preset
+    /// was deleted or reset; nothing without telemetry.
     pub fn show_tabs(&mut self, ui: &mut Ui, scheme: &Scheme) {
         self.start(ui.ctx());
         if self.reader.as_ref().is_some_and(|r| r.link().looks_again()) {
             ui.ctx().request_repaint_after(LOOK_EVERY);
         }
+        // The tab of the overlay was written with the frame that moved it.
+        self.overlay_tab = self.overlay_tab.filter(|(frame, ..)| *frame == ui.ctx().cumulative_frame_nr());
         if !self.visible() {
             return;
         }
         let (state, _) = self.snapshot();
         let now = Instant::now();
-        self.follow_seat(Seat::of(&state, now), now);
+        let seat = Seat::of(&state, now);
+        self.follow_seat(seat, now);
+        self.follow_work(streamdeck::work_page(&state, now), seat, now);
+        self.chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
         let titles: Vec<String> = self.board.presets.iter().map(board::Preset::title).collect();
-        let names: Vec<&str> = titles.iter().map(String::as_str).collect();
-        let add_text = t("tm_neu_h");
-        let can_add = self.board.presets.len() < board::MOST;
-        let actions = [widgets::PageAction { icon: "plus", text: &add_text, on: false }];
-        let shown: &[widgets::PageAction] = if can_add { &actions } else { &[] };
-        let (_, action) = widgets::tab_bar_with_actions(ui, scheme, &names, &mut self.chosen, shown);
-        if action == Some(0) {
-            let number = self.board.presets.iter().filter(|p| p.kind == Kind::Own).count() + 1;
-            if let Some(at) = self.board.add_own(&tf("tm_preset_neu", &[("0", Arg::from(number as i64))])) {
-                self.chosen = at;
+        let row = tabs::Row {
+            titles: &titles,
+            chosen: self.chosen,
+            settings_open: self.settings_open,
+            missing: &self.board.missing(),
+            can_add: titles.len() < board::MOST,
+        };
+        match row.show(ui, scheme) {
+            None => {}
+            Some(tabs::Act::Choose(at)) => self.chosen = at,
+            Some(tabs::Act::Settings) => self.settings_open = !self.settings_open,
+            Some(tabs::Act::Remove) => self.remove_chosen(ui.ctx()),
+            Some(tabs::Act::Move(from, to)) => {
+                if self.board.move_preset(from, to) {
+                    self.replace(ui.ctx(), |place| board::place_after_move(place, from, to));
+                }
+            }
+            Some(tabs::Act::AddOwn) => {
+                let taken = |name: &String| titles.contains(name);
+                let name = (1..).map(|n: i64| tf("tm_preset_neu", &[("0", Arg::from(n))])).find(|name| !taken(name));
+                if let Some(at) = self.board.add_own(&name.unwrap_or_default()) {
+                    // An empty preset: its settings give the name and hold the values to add.
+                    (self.chosen, self.settings_open, self.name_wanted) = (at, true, true);
+                }
+            }
+            Some(tabs::Act::Bring(kind)) => {
+                if let Some(at) = self.board.add_shipped(kind) {
+                    self.chosen = at;
+                }
             }
         }
         ui.add_space(GAP);
+        self.undo_row(ui, scheme);
     }
 
-    /// The settings of the dashboard on the tab "Anpassen": the tabs of the presets, the name of the chosen one as the
-    /// heading, then in a card its name (an own preset), its switch of the overlay, reset or delete with the way back,
-    /// and the switches of the whole board. Whether the telemetry comes; nothing is drawn without it.
+    /// The presets changed their places: the chosen tab here and the one of the overlay stay on their presets.
+    fn replace(&mut self, ctx: &egui::Context, place: impl Fn(usize) -> usize) {
+        self.chosen = place(self.chosen);
+        self.undo = self.undo.take().map(|(at, preset, what)| match what {
+            Undo::Removed => (at, preset, what),
+            Undo::Reset => (place(at), preset, what),
+        });
+        let Some(paths) = self.paths.as_ref().filter(|_| self.saves) else { return };
+        // Settings are written by a thread of their own: a second change right after the first builds on that one.
+        let before = match self.last_overlay_tab {
+            Some((at, tab)) if at.elapsed() < std::time::Duration::from_secs(1) => tab,
+            _ => paths.setting_int(board::SETTING_OVERLAY_TAB, 0, Some(0), None) as usize,
+        };
+        let after = place(before);
+        self.last_overlay_tab = Some((Instant::now(), after));
+        self.overlay_tab = Some((ctx.cumulative_frame_nr(), after));
+    }
+
+    fn remove_chosen(&mut self, ctx: &egui::Context) {
+        let at = self.chosen;
+        let Some(before) = self.board.presets.get(at).cloned() else { return };
+        if self.board.remove(at) {
+            self.replace(ctx, |place| board::place_after_removal(place, at));
+            self.undo = Some((at, before, Undo::Removed));
+            self.settings_open = false;
+        }
+    }
+
+    /// The settings the gear of the chosen tab opens: the preset (its name, the overlay, back to how it came), the
+    /// switches of the whole board, the passphrase. Whether they are open; nothing is drawn without telemetry.
     pub fn show_settings(&mut self, ui: &mut Ui, scheme: &Scheme) -> bool {
-        self.show_tabs(ui, scheme);
-        if !self.visible() {
+        if !self.visible() || !self.settings_open {
             return false;
         }
         let chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
         let title = self.board.presets.get(chosen).map(board::Preset::title).unwrap_or_default();
-        crate::settings::setting_group(ui, scheme, &tf("s_ub_dashboard", &[("0", Arg::from(title))]));
+        crate::settings::setting_group(ui, scheme, &tf("tm_einstellen", &[("0", Arg::from(title))]));
         widgets::card(ui, scheme, |ui| {
             ui.set_width(ui.available_width());
             self.preset_row(ui, scheme);
         });
         ui.add_space(GAP);
+        crate::settings::setting_group(ui, scheme, &t("s_ub_allgemein"));
+        widgets::card(ui, scheme, |ui| {
+            ui.set_width(ui.available_width());
+            self.board_switches(ui, scheme);
+        });
+        ui.add_space(GAP);
         let link = self.snapshot().1;
         let refused = matches!(link, Link::NoPassphrase | Link::WrongPassphrase).then(|| t(link.text_key()));
-        self.passphrase_card(ui, scheme, refused.as_deref());
+        // Where the game asks or refuses, the field stands above the tiles already.
+        if refused.is_none() {
+            self.passphrase_card(ui, scheme, None);
+        }
         true
     }
 
@@ -531,29 +622,37 @@ impl TelemetryBoard {
         }
     }
 
+    /// The same for the working mode in a seat of a ship, where the game tells it: fight and mining have a preset.
+    fn follow_work(&mut self, page: Option<Option<streamdeck::DevicePage>>, seat: Option<Seat>, now: Instant) {
+        if let Some(page) = self.work.step(page, now)
+            && seat == Some(Seat::Ship)
+            && self.board.follow_seat
+            && let Some(at) = self.board.preset_for_seat(page)
+        {
+            self.chosen = at;
+        }
+    }
+
     fn preset_row(&mut self, ui: &mut Ui, scheme: &Scheme) {
         let Some(preset) = self.board.presets.get_mut(self.chosen) else { return };
-        let biometrics_on = &mut self.card.on;
-        let mut remove = false;
+        let wants_name = std::mem::take(&mut self.name_wanted);
         let mut reset = false;
         ui.horizontal_wrapped(|row| {
-            if preset.kind == Kind::Own {
-                let name = t("tm_preset_eigen");
-                let width = row.text_style_height(&egui::TextStyle::Body) * 12.0;
-                row.add(widgets::text_field(&mut preset.name, &name, scheme).desired_width(width)).on_hover_text(&name);
+            // A preset without a name of its own shows the one of its kind.
+            let (label, usual) = (t("tm_name"), t(preset.kind.text_key()));
+            let width = row.text_style_height(&egui::TextStyle::Body) * 12.0;
+            let field =
+                widgets::text_field(&mut preset.name, &usual, scheme).desired_width(width).char_limit(NAME_MOST);
+            let field = row.add(field).on_hover_text(&label);
+            if wants_name {
+                field.request_focus();
             }
             let mut overlay = preset.overlay;
             let label = t("tm_im_overlay");
             if widgets::switch_row_help(row, scheme, &label, &t("tm_im_overlay_h"), &mut overlay).changed() {
                 preset.overlay = overlay;
             }
-            if preset.kind == Kind::Own {
-                let text = t("tm_loeschen");
-                remove = row
-                    .add(widgets::Button::new(&text, ButtonKind::Danger, scheme).icon("trash-2"))
-                    .on_hover_text(t("tm_loeschen_h"))
-                    .clicked();
-            } else {
+            if preset.kind != Kind::Own {
                 let text = t("tm_zuruecksetzen");
                 let shipped = preset.is_shipped();
                 let reason = t("tm_zuruecksetzen_h");
@@ -562,22 +661,22 @@ impl TelemetryBoard {
                 reset = row.add(button).on_hover_text(&reason).clicked() && !shipped;
             }
         });
-        // The biometrics card above the tiles belongs to no preset: the same switch on every tab, in a line of its own.
+        let before = self.board.presets.get(self.chosen).cloned();
+        if reset && self.board.reset(self.chosen) {
+            self.undo = before.map(|p| (self.chosen, p, Undo::Reset));
+        }
+    }
+
+    /// The switches of the whole board, the same on every tab.
+    fn board_switches(&mut self, ui: &mut Ui, scheme: &Scheme) {
+        // The biometrics card above the tiles belongs to no preset.
         let label = t("tm_bio_zeigen");
-        widgets::switch_row_help(ui, scheme, &label, &t("tm_bio_zeigen_h"), biometrics_on);
+        widgets::switch_row_help(ui, scheme, &label, &t("tm_bio_zeigen_h"), &mut self.card.on);
         // Two switches of the whole board, also for the dashboard of the overlay.
         let label = t("tm_leere_aus");
         widgets::switch_row_help(ui, scheme, &label, &t("tm_leere_aus_h"), &mut self.board.hide_empty);
         let label = t("tm_sitz_folgen");
         widgets::switch_row_help(ui, scheme, &label, &t("tm_sitz_folgen_h"), &mut self.board.follow_seat);
-        let before = self.board.presets.get(self.chosen).cloned();
-        if remove && self.board.remove(self.chosen) {
-            self.undo = before.map(|p| (self.chosen, p, Undo::Removed));
-            self.chosen = self.chosen.saturating_sub(1);
-        } else if reset && self.board.reset(self.chosen) {
-            self.undo = before.map(|p| (self.chosen, p, Undo::Reset));
-        }
-        self.undo_row(ui, scheme);
     }
 
     /// The line after a delete or a reset: what happened, and the way back.
@@ -585,17 +684,20 @@ impl TelemetryBoard {
         let Some((at, preset, what)) = self.undo.clone() else { return };
         let key = if what == Undo::Removed { "tm_geloescht" } else { "tm_zurueckgesetzt" };
         let said = tf(key, &[("0", Arg::from(preset.title()))]);
-        let mut back = false;
+        let (mut back, mut close) = (false, false);
         ui.horizontal_wrapped(|row| {
             row.label(RichText::new(&said).color(color(scheme.sub)));
             let text = t("tm_rueckgaengig");
             back = row.add(widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("undo-2")).clicked();
+            close = widgets::icon_button(row, scheme, "x", &t("tm_hinweis_zu")).clicked();
         });
+        ui.add_space(GAP);
         if back {
             match what {
                 Undo::Removed => {
                     let at = at.min(self.board.presets.len());
-                    self.board.presets.insert(at, preset);
+                    self.board.insert(at, preset);
+                    self.replace(ui.ctx(), |place| board::place_after_insertion(place, at));
                     self.chosen = at;
                 }
                 Undo::Reset => {
@@ -605,10 +707,15 @@ impl TelemetryBoard {
                     self.chosen = at;
                 }
             }
+        }
+        if back || close {
             self.undo = None;
         }
     }
 }
+
+/// The most letters the name of a preset has.
+const NAME_MOST: usize = 40;
 
 /// Heavy armour with a backpack and three weapons, for the preview.
 fn sample_outfit() -> Outfit {
