@@ -119,6 +119,7 @@ fn main() -> eframe::Result {
     let (width, height) = font_size::BASE_MIN_SIZE;
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
+        .with_icon(versekit_ui::window_look::program_icon())
         .with_inner_size([width.max(1280.0), height.max(820.0)])
         .with_min_inner_size([width, height]);
     // Where the window was: size and place in points of the system scaling,

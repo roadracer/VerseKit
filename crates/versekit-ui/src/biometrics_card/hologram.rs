@@ -140,7 +140,7 @@ fn tone_of(scheme: &Scheme, piece: Piece, body: &Body) -> Option<Color32> {
     piece.tier(body).map(|tier| color(tone_colour(scheme, tier_tone(tier))))
 }
 
-/// The round base, its circles `flat` times as high as wide, and the light rising from it behind the figure.
+/// The round base, its circles `flat` times as high as wide.
 fn base(
     painter: &egui::Painter,
     at: &dyn Fn((f32, f32)) -> Pos2,
@@ -149,15 +149,6 @@ fn base(
     ground: Color32,
     tint: Color32,
 ) {
-    // The light of the base, rising and fading behind the figure.
-    let mut beam = Mesh::default();
-    beam.colored_vertex(at((24.0, 40.0)), Color32::TRANSPARENT);
-    beam.colored_vertex(at((76.0, 40.0)), Color32::TRANSPARENT);
-    beam.colored_vertex(at((12.0, BASE.1)), tint.gamma_multiply(0.13));
-    beam.colored_vertex(at((88.0, BASE.1)), tint.gamma_multiply(0.13));
-    beam.add_triangle(0, 1, 2);
-    beam.add_triangle(1, 2, 3);
-    painter.add(beam);
     for (radius, wide, light) in [(44.0, 1.0, 0.3), (36.0, 1.8, 0.75), (25.0, 1.0, 0.4)] {
         painter.add(egui::Shape::Ellipse(egui::epaint::EllipseShape {
             center: at(BASE),
