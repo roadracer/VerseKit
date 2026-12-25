@@ -45,6 +45,7 @@ pub mod compass_band;
 pub mod contested_page;
 pub mod contract_finder_page;
 pub mod contract_log;
+pub mod control_tile;
 pub mod crafting_page;
 pub mod crafting_shop;
 pub mod data_folder;

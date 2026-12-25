@@ -2891,7 +2891,11 @@ impl OverlayApp {
         if self.settings.click_through || self.closed {
             self.game_actions.close();
         } else if let Some(paths) = self.paths.as_ref().filter(|paths| paths.host.copy.is_none()) {
-            self.game_actions.step(&ctx, paths, self.current);
+            let board = &self.settings.telemetry_board;
+            let tab = board.presets.get(board.overlay_choice(self.settings.telemetry_tab));
+            let on_tab = self.settings.panes.dashboard
+                && tab.is_some_and(|preset| preset.tiles.iter().any(|tile| tile.control().is_some()));
+            self.game_actions.step(&ctx, paths, self.current, on_tab);
         }
         self.measure_default(ui);
         if language::current() != self.title_lang {
@@ -3065,10 +3069,14 @@ impl OverlayApp {
             if let Some(index) = step.preset {
                 self.choose_preset(index);
             }
+            #[cfg(windows)]
+            self.control_clicked(&ctx, step.control, step.unlock, step.lock);
         }
         if let Some(index) = out.preset {
             self.choose_preset(index);
         }
+        #[cfg(windows)]
+        self.control_clicked(&ctx, out.control, out.unlock, out.lock_on);
         self.laid_out = true;
         self.channel_buttons = out.channel_buttons.clone();
         if let Some(yes) = out.channel_answer {
@@ -3245,6 +3253,26 @@ impl OverlayApp {
             && at != self.settings.telemetry_tab
         {
             self.choose_preset(at);
+        }
+    }
+
+    /// What the player did with the buttons of the ship on the tab: the lock, or one click on one of them.
+    #[cfg(windows)]
+    fn control_clicked(
+        &mut self,
+        ctx: &egui::Context,
+        control: Option<&'static str>,
+        unlock: Option<(bool, bool)>,
+        lock: bool,
+    ) {
+        if lock {
+            self.game_actions.lock();
+        }
+        if let Some((inside, released)) = unlock {
+            self.game_actions.hold_unlock(inside, released);
+        }
+        if let (Some(action), Some(paths)) = (control, self.paths.as_ref().filter(|paths| paths.host.copy.is_none())) {
+            self.game_actions.press(action, ctx, paths);
         }
     }
 
@@ -3572,6 +3600,15 @@ impl OverlayApp {
             self.settings.tile_names,
         );
         dashboard.rows = self.settings.dash_rows;
+        #[cfg(windows)]
+        if self.paths.as_ref().is_some_and(|paths| paths.host.copy.is_none()) && !self.settings.click_through {
+            let mut any = false;
+            for shown in dashboard.tiles.iter_mut().filter_map(|tile| tile.control.as_mut()) {
+                shown.reach = self.game_actions.reach(shown.control.action);
+                any = true;
+            }
+            dashboard.lock = any.then(|| self.game_actions.lock_shown());
+        }
         // While nothing comes the tiles stand dimmed with "–" and no line over them: what the player can do about it
         // stands in the tab of the hints ([`OverlayApp::sync_telemetry_hint`]).
         // Only "off in VerseKit" keeps its line: it is the player's own choice and no hint stands for it.
