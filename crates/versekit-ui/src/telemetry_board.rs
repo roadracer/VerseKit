@@ -30,6 +30,7 @@ use versekit_core::jsonio::Value;
 use versekit_core::language::{Arg, t, tf};
 #[cfg(not(test))]
 use versekit_core::logsource::LogSource;
+use versekit_core::outfit::{Outfit, Slot};
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck::{Seat, SeatWatch};
 #[cfg(not(test))]
@@ -79,6 +80,8 @@ pub struct TelemetryBoard {
     pub card: Card,
     /// The injuries the Game.log told of; on real data a thread of its own reads them.
     body: Arc<Mutex<Body>>,
+    /// What the pilot wears, by the Game.log.
+    outfit: Arc<Mutex<Outfit>>,
     /// The thread reading the Game.log is started.
     #[cfg_attr(test, allow(dead_code))]
     body_read: bool,
@@ -123,6 +126,7 @@ impl TelemetryBoard {
             limits: Limits::default(),
             card: Card::default(),
             body: Arc::new(Mutex::new(crate::biometrics_card::sample_body())),
+            outfit: Arc::new(Mutex::new(sample_outfit())),
             body_read: true,
             seat: SeatWatch::default(),
             key: Default::default(),
@@ -152,6 +156,7 @@ impl TelemetryBoard {
             limits: Limits::read(paths),
             card: Card::read(paths),
             body: Arc::default(),
+            outfit: Arc::default(),
             body_read: false,
             seat: SeatWatch::default(),
             key: Default::default(),
@@ -194,7 +199,7 @@ impl TelemetryBoard {
             && let Some(paths) = &self.paths
         {
             self.body_read = true;
-            read_injuries(Paths::new(paths.host.clone()), Arc::downgrade(&self.body));
+            read_injuries(Paths::new(paths.host.clone()), Arc::downgrade(&self.body), Arc::downgrade(&self.outfit));
         }
     }
 
@@ -289,6 +294,7 @@ impl TelemetryBoard {
             }
             body.clone()
         };
+        crate::projection::wear(ui.ctx(), &self.outfit.lock().unwrap_or_else(PoisonError::into_inner));
         // One card for the whole board: its tiles stand apart from the tiles of the overview below. The cells of the
         // board are room the tiles are dragged into and grown over, so the card is noted as a board.
         let shown = widgets::card(ui, scheme, |ui| {
@@ -602,30 +608,53 @@ impl TelemetryBoard {
     }
 }
 
+/// Heavy armour with a backpack and three weapons, for the preview.
+fn sample_outfit() -> Outfit {
+    Outfit::of(&[
+        (Slot::Suit, "qrt_mantis_undersuit_01_05_01"),
+        (Slot::Torso, "rrs_specialist_heavy_core_06_01_01"),
+        (Slot::Arms, "rrs_specialist_heavy_arms_06_01_01"),
+        (Slot::Legs, "rrs_specialist_heavy_legs_06_01_01"),
+        (Slot::Helmet, "qrt_combat_heavy_helmet_04_01_01"),
+        (Slot::Backpack, "rrs_combat_heavy_backpack_01_04_01"),
+        (Slot::BackRight, "ksar_sniper_ballistic_01"),
+        (Slot::BackLeft, "hdgw_rifle_ballistic_01"),
+        (Slot::Side, "crlf_medgun_01_msn_rwd02"),
+    ])
+}
+
 /// Reads the injuries the Game.log tells of into `body`, once a second in a thread of its own, from now on; a new
-/// Game.log (the game started again) clears them. The thread ends with the board.
+/// Game.log (the game started again) clears them. What the pilot wears is read from the whole Game.log. The thread ends with the board.
 #[cfg(not(test))]
-fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>) {
+fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>, outfit: std::sync::Weak<Mutex<Outfit>>) {
     // Without the thread the figure stays unhurt; nothing else depends on it.
     let _detached = std::thread::Builder::new().name("versekit-verletzungen".into()).spawn(move || {
         let phrases = Phrases::of(&LogSource::sources_of(&paths));
         let mut tail: Option<(String, Tail)> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            let Some(body) = body.upgrade() else { return };
+            let (Some(body), Some(outfit)) = (body.upgrade(), outfit.upgrade()) else { return };
             let Some(log) = paths.game_log(None) else { continue };
             // Another game folder chosen: its log is followed from its end.
             if tail.as_ref().is_none_or(|(path, _)| *path != log) {
-                tail = Some((log.clone(), Tail::new(&log)));
+                let mut from_now = Tail::new(&log);
+                from_now.lines();
+                let mut worn = Outfit::default();
+                worn.take_log(std::path::Path::new(&log));
+                *outfit.lock().unwrap_or_else(PoisonError::into_inner) = worn;
+                tail = Some((log.clone(), from_now));
             }
             let Some((_, tail)) = tail.as_mut() else { continue };
             let (lines, restarted) = tail.lines();
             let mut body = body.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut outfit = outfit.lock().unwrap_or_else(PoisonError::into_inner);
             if restarted {
                 body.clear();
+                outfit.clear();
             }
             for line in &lines {
                 body.take_line(&phrases, line, None);
+                outfit.take_line(line);
             }
         }
     });

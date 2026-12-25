@@ -37,6 +37,30 @@ pub struct Model {
     pub indices: Vec<u32>,
 }
 
+/// The part of the points of what hangs on the figure: no part of the body.
+pub const HANGING: u32 = 6;
+
+impl Model {
+    /// Moves the model to `place` (a matrix in columns that turns and moves) as something hanging on the figure.
+    pub fn hang(&mut self, place: &[f32; 16]) {
+        let turned = |v: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|row| (0..3).map(|column| place[column * 4 + row] * v[column]).sum())
+        };
+        for point in self.points.as_chunks_mut::<POINT>().0 {
+            let at = turned(std::array::from_fn(|axis| {
+                let at = axis * 4;
+                f32::from_le_bytes([point[at], point[at + 1], point[at + 2], point[at + 3]])
+            }));
+            let normal = turned(std::array::from_fn(|axis| f32::from(point[12 + axis] as i8)));
+            for axis in 0..3 {
+                point[axis * 4..axis * 4 + 4].copy_from_slice(&(at[axis] + place[12 + axis]).to_le_bytes());
+                point[12 + axis] = normal[axis].round().clamp(-127.0, 127.0) as i8 as u8;
+            }
+            point[16..].copy_from_slice(&HANGING.to_le_bytes());
+        }
+    }
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -155,6 +179,17 @@ mod tests {
         assert_eq!([place(2, 0), place(2, 1), place(2, 2)], [0.0, 3.0, 2.5]);
         assert_eq!(model.points[2 * POINT + 14] as i8, -127);
         assert_eq!(model.points[2 * POINT + 16], 5);
+    }
+
+    #[test]
+    fn a_hanging_model_is_turned_and_moved() {
+        let mut model = read(&file(1)).expect("a whole file");
+        // A quarter turn around y: x goes to -z, z to x.
+        model.hang(&[0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 1.0]);
+        let place = |axis: usize| f32::from_le_bytes(model.points[POINT + axis * 4..][..4].try_into().unwrap());
+        assert_eq!([place(0), place(1), place(2)], [2.5, 10.0, -1.0]);
+        assert_eq!(model.points[POINT + 12] as i8, 127);
+        assert_eq!(model.points[POINT + 16], 6);
     }
 
     #[test]

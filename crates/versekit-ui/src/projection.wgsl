@@ -7,8 +7,8 @@ struct Scene {
     view: vec4<f32>,
     ground: vec4<f32>,
     light: vec4<f32>,
-    // The colour of each part; w: 1 while it is hurt.
-    tones: array<vec4<f32>, 6>,
+    // The colour of each part, last of what hangs on the figure; w: 1 while it is hurt.
+    tones: array<vec4<f32>, 7>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -30,7 +30,7 @@ fn vs_main(@location(0) point: vec3<f32>, @location(1) normal: vec4<f32>, @locat
     out.place = vec4(seen.xy / scene.view.xy, 1.5 * w - 0.75, w);
     out.normal = vec3(dot(scene.right.xyz, normal.xyz), dot(scene.up.xyz, normal.xyz), dot(scene.front.xyz, normal.xyz));
     out.eye = vec3(-seen.xy, scene.view.z - seen.z);
-    out.tone = scene.tones[min(part, 5u)];
+    out.tone = scene.tones[min(part, 6u)];
     return out;
 }
 

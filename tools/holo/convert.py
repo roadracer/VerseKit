@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Makes the small model files (`*.holo`) of the projections from glTF files.
 
-    python3 tools/holo/convert.py --out <folder> [--body <pilot.glb>] [--max-triangles N] <file.glb>...
+    python3 tools/holo/convert.py --out <folder> [--body <pilot.glb> [--worn]] [--only <node>] [--max-triangles N] <file.glb>...
 
-Needs `numpy`, `scipy` and the program `gltfpack` (`npm i gltfpack`; `--gltfpack <path>`). With `--body` every point
-of a model carries the part of the body it lies nearest to, so a hurt part can glow on whatever is worn over it.
-The models themselves are no part of this repository and stand under terms of their own.
+Needs `numpy`, `scipy` and the program `gltfpack` (`npm i gltfpack`; `--gltfpack <path>`). With `--body` every
+point of a model carries the part of the body it lies nearest to, so a hurt part can glow on whatever is worn over
+it. With `--worn`, meant for torsos, loose pieces that stand off the body are left out: the game lets cloth and
+belts hang by its physics, in the file they lie in the air. The models themselves are no part of this repository
+and stand under terms of their own.
 
 The file: `HOLO`, the version (one byte, 1), then raw deflate of: number of points and of indices (u32), the lowest
 corner (3 x f32), the size of one step (f32); the points as planes x, y, z (u16, each the difference to the one
@@ -24,6 +26,8 @@ import numpy as np
 
 # The order of `Piece::ALL` of the biometrics card.
 PARTS = ["body_head", "body_torso", "body_armL", "body_armR", "body_legL", "body_legR"]
+# How far a piece of a worn thing may reach from the body, and from the other pieces, in metres.
+OFF_THE_BODY, ALONE = 0.27, 0.04
 KINDS = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 WIDE = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -94,6 +98,25 @@ def plain(tool, source, folder, limit):
     return out
 
 
+def fitting(points, indices, tree):
+    """The triangles without the connected pieces that reach far from the body, and without what hung on those."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    same = np.unique(np.rint(points * 5000).astype("i8"), axis=0, return_inverse=True)[1].ravel()
+    corners = same[indices].reshape(-1, 3)
+    a, b = corners[:, [0, 1]].ravel(), corners[:, [1, 2]].ravel()
+    piece = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(same.max() + 1,) * 2))[1]
+    away, of = tree.query(points, workers=-1)[0], piece[same]
+    far = list(np.unique(of[away > OFF_THE_BODY]))
+    if far:
+        for one in np.setdiff1d(of, far):
+            others = cKDTree(points[~np.isin(of, [*far, one])])
+            if others.query(points[of == one], workers=-1)[0].min() > ALONE:
+                far.append(one)
+    return indices.reshape(-1, 3)[~np.isin(piece[corners[:, 0]], far)].ravel()
+
+
 def pack(points, normals, parts, indices):
     low = points.min(0)
     step = float((points.max(0) - low).max()) / 65535 or 1.0
@@ -123,6 +146,8 @@ def main():
     asked.add_argument("files", nargs="+")
     asked.add_argument("--out", required=True)
     asked.add_argument("--body")
+    asked.add_argument("--worn", action="store_true", help="leave out loose pieces that stand off the body")
+    asked.add_argument("--only", help="this node alone, the file is named after it")
     asked.add_argument("--max-triangles", type=int, default=300_000)
     asked.add_argument("--gltfpack", default="gltfpack")
     asked = asked.parse_args()
@@ -142,13 +167,17 @@ def main():
         for source in asked.files:
             points, normals, indices, base = [], [], [], 0
             for name, p, n, i in pieces(plain(asked.gltfpack, source, folder, asked.max_triangles)):
-                if name and name.startswith("bones_"):
+                if name and name.startswith("bones_") or asked.only and name != asked.only:
                     continue
                 points.append(p)
                 normals.append(n)
                 indices.append(i + base)
                 base += len(p)
             points, normals, indices = np.vstack(points), np.vstack(normals), np.concatenate(indices)
+            if asked.worn and tree is not None:
+                indices = fitting(points, indices, tree)
+                used, indices = np.unique(indices, return_inverse=True)
+                points, normals, indices = points[used], normals[used], indices.ravel()
             parts = np.zeros(len(points))
             if tree is not None:
                 parts = owner[tree.query(points, workers=-1)[1]]
@@ -156,7 +185,7 @@ def main():
                 parts[below] = owner[owner != 0][rest.query(points[below], workers=-1)[1]]
                 # The arms of the body reach to the shoulder blades; what is worn there is part of the torso.
                 parts[np.isin(parts, (2, 3)) & (np.abs(points[:, 0]) < 0.155)] = 1
-            target = out / (pathlib.Path(source).stem + ".holo")
+            target = out / ((asked.only or pathlib.Path(source).stem) + ".holo")
             target.write_bytes(pack(points, normals, parts, indices))
             print(target.name, len(indices) // 3, "triangles", target.stat().st_size, "bytes")
 

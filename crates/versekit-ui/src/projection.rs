@@ -21,17 +21,19 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui_wgpu::{RenderState, wgpu};
 use eframe::wgpu::util::DeviceExt as _;
 use egui::{Color32, Pos2, Rect, Ui, vec2};
 use versekit_core::holo::{self, Model};
+use versekit_core::outfit::{Kit, Outfit};
 
 /// What the player wears where nothing else is known: a flight suit and its helmet.
 const PILOT: [&str; 2] = ["m_nvs_pilot_flightsuit_01", "m_nvs_pilot_flightsuit_helmet_01"];
-/// The parts of the body a model tells apart, in the order of the model files.
-pub const PARTS: usize = 6;
+/// The parts of the body a model tells apart, in the order of the model files, and what hangs on it.
+pub const PARTS: usize = 7;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -41,7 +43,7 @@ const FINER: f32 = 2.0;
 /// How many points on the screen lie from one fine line across to the next.
 const LINES: f32 = 3.0;
 /// The bytes of `Scene` in the shader.
-const SCENE: u64 = 12 * 16;
+const SCENE: u64 = 13 * 16;
 /// How far the eye is from the middle of the model, in metres.
 const EYE: f32 = 5.0;
 /// A picture nobody showed this long is given back.
@@ -115,6 +117,8 @@ struct Picture {
     texture: egui::TextureId,
     size: [u32; 2],
     scene: Vec<u8>,
+    /// Which [`Stage::figure`] it shows.
+    figure: u64,
     shown: Instant,
 }
 
@@ -122,6 +126,11 @@ struct Stage {
     state: RenderState,
     pipeline: wgpu::RenderPipeline,
     pilot: Vec<Loaded>,
+    /// Counts up with every other outfit of the pilot.
+    figure: u64,
+    /// What the pilot wears, or is about to: the models are read in a thread of their own.
+    outfit: Outfit,
+    coming: Option<Receiver<Vec<Model>>>,
     pictures: HashMap<egui::Id, Picture>,
 }
 
@@ -145,6 +154,33 @@ pub fn remember_renderer(frame: &eframe::Frame) {
         if let (Place::Unknown, Some(state)) = (&*place, frame.wgpu_render_state()) {
             *place = Place::Known(state.clone());
         }
+    });
+}
+
+/// Dresses the pilot in `outfit`; the one before stays until the models are read. With nothing known the pilot stays
+/// as it is.
+pub fn wear(ctx: &egui::Context, outfit: &Outfit) {
+    PLACE.with_borrow_mut(|place| {
+        let Place::Ready(stage) = place else { return };
+        if let Some(models) = stage.coming.as_ref().and_then(|coming| coming.try_recv().ok()) {
+            stage.coming = None;
+            if !models.is_empty() {
+                stage.pilot = loaded(&stage.state.device, &models);
+                stage.figure += 1;
+            }
+        }
+        if stage.coming.is_some() || outfit.is_empty() || stage.outfit == *outfit {
+            return;
+        }
+        stage.outfit = outfit.clone();
+        let (ready, coming) = channel();
+        let (outfit, ctx) = (outfit.clone(), ctx.clone());
+        let begun = std::thread::Builder::new().name("versekit-outfit".into()).spawn(move || {
+            // Without the table there is nothing to change; the answer still comes, so the next outfit is tried.
+            let _gone = ready.send(Kit::load().map(|kit| kit.models(&outfit)).unwrap_or_default());
+            ctx.request_repaint();
+        });
+        stage.coming = begun.is_ok().then_some(coming);
     });
 }
 
@@ -202,6 +238,24 @@ fn scene(lens: &Lens, inks: &Inks, lines: f32) -> Vec<u8> {
     values.iter().flat_map(|value| value.to_le_bytes()).collect()
 }
 
+/// `models` on the graphics card.
+fn loaded(device: &wgpu::Device, models: &[Model]) -> Vec<Loaded> {
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("projection"), contents, usage })
+    };
+    models
+        .iter()
+        .map(|model| Loaded {
+            points: buffer(&model.points, wgpu::BufferUsages::VERTEX),
+            indices: buffer(
+                &model.indices.iter().flat_map(|index| index.to_le_bytes()).collect::<Vec<u8>>(),
+                wgpu::BufferUsages::INDEX,
+            ),
+            count: model.indices.len() as u32,
+        })
+        .collect()
+}
+
 impl Stage {
     fn new(state: RenderState, models: &[Model]) -> Stage {
         let device = &state.device;
@@ -240,21 +294,8 @@ impl Stage {
             multiview_mask: None,
             cache: None,
         });
-        let buffer = |contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("projection"), contents, usage })
-        };
-        let pilot = models
-            .iter()
-            .map(|model| Loaded {
-                points: buffer(&model.points, wgpu::BufferUsages::VERTEX),
-                indices: buffer(
-                    &model.indices.iter().flat_map(|index| index.to_le_bytes()).collect::<Vec<u8>>(),
-                    wgpu::BufferUsages::INDEX,
-                ),
-                count: model.indices.len() as u32,
-            })
-            .collect();
-        Stage { state, pipeline, pilot, pictures: HashMap::new() }
+        let pilot = loaded(device, models);
+        Stage { state, pipeline, pilot, figure: 0, outfit: Outfit::default(), coming: None, pictures: HashMap::new() }
     }
 
     /// The picture `id` as `scene` wants it, drawn anew only when it changed.
@@ -270,7 +311,7 @@ impl Stage {
         });
         if let Some(picture) = self.pictures.get_mut(&id) {
             picture.shown = now;
-            if picture.size == size && picture.scene == scene {
+            if picture.size == size && picture.scene == scene && picture.figure == self.figure {
                 return picture.texture;
             }
         }
@@ -284,7 +325,7 @@ impl Stage {
             }
             None => renderer.write().register_native_texture(device, &view, linear),
         };
-        self.pictures.insert(id, Picture { texture, size, scene, shown: now });
+        self.pictures.insert(id, Picture { texture, size, scene, figure: self.figure, shown: now });
         texture
     }
 

@@ -251,8 +251,8 @@ pub(super) fn model(
     let inks = projection::Inks {
         ground,
         light: color(scheme.fg),
-        parts: Piece::ALL.map(|piece| {
-            let hurt = tone_of(scheme, piece, body);
+        parts: std::array::from_fn(|part| {
+            let hurt = Piece::ALL.get(part).and_then(|piece| tone_of(scheme, *piece, body));
             (hurt.unwrap_or(tint), hurt.is_some())
         }),
     };

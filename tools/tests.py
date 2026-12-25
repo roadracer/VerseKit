@@ -41,19 +41,21 @@ def changed(base):
 
 
 def module(path):
-    """(крейт, фильтр тестов) для файла в crates/*/src, иначе None."""
+    """(крейт, фильтры тестов) для файла в crates/*/src, иначе None."""
     m = re.fullmatch(r"crates/([^/]+)/src/(.+)\.(rs|wgsl)", path)
     if not m or not (ROOT / path).exists():
         return None
     crate, name = m[1], m[2]
     source = ROOT / "crates" / crate / "src"
     if name in ("lib", "main"):
-        return crate, "tests::"
+        # Фильтр ищет подстроку, поэтому `tests::` захватил бы весь крейт: тесты корня называем по именам.
+        text = (ROOT / path).read_text(encoding="utf-8")
+        return crate, {f"tests::{test}" for test in re.findall(r"#\[test\]\s+(?:#\[[^\]]*\]\s+)*fn (\w+)", text)}
     if name.endswith("/mod"):
         name = name[:-4]
     # У модуля с подмодулями берём только его собственные тесты.
     own = "::tests::" if (source / name).is_dir() else "::"
-    return crate, name.replace("/", "::") + own
+    return crate, {name.replace("/", "::") + own}
 
 
 def users(paths):
@@ -91,7 +93,8 @@ def for_files(files):
     commands, filters, targets = [], {}, {}
     for path in files:
         if found := module(path):
-            filters.setdefault(found[0], set()).add(found[1])
+            if found[1]:
+                filters.setdefault(found[0], set()).update(found[1])
         elif m := re.fullmatch(r"crates/([^/]+)/(tests|examples)/([^/]+)\.rs", path):
             targets.setdefault((m[1], m[2]), set()).add(m[3])
         elif path.startswith("crates/versekit-core/lang/"):

@@ -162,6 +162,7 @@ pub mod notepad;
 pub mod notify;
 pub mod ordered;
 pub mod orgstd;
+pub mod outfit;
 pub mod overlay;
 pub mod overlay_control;
 pub mod overlay_tabs;
