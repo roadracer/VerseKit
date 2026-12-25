@@ -581,10 +581,8 @@ impl Panel {
             "ov_ga_profile"
         } else if !in_front {
             "ov_ga_focus"
-        } else if let Some(refused) = self.refused {
-            refused
         } else {
-            "ov_ga_help"
+            self.refused.unwrap_or("ov_ga_help")
         };
         ui.label(t(status));
         let Some(list) = list else { return false };

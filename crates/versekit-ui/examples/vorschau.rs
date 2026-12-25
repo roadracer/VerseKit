@@ -93,13 +93,10 @@ fn main() -> eframe::Result {
     }
     let page = paths.map(SamplePage::with_settings);
     let title = match (&root, &page) {
-        (None, _) => "Предпросмотр (примерные данные, ничего не сохраняется)",
-        (Some(_), Some(_)) => "Предпросмотр (настройки в тестовой копии)",
-        (Some(_), None) => "Предпросмотр (тестовая копия не найдена, ничего не сохраняется)",
+        (None, _) => "HoboKit · Предпросмотр (примерные данные, ничего не сохраняется)",
+        (Some(_), Some(_)) => "HoboKit · Предпросмотр (настройки в тестовой копии)",
+        (Some(_), None) => "HoboKit · Предпросмотр (тестовая копия не найдена, ничего не сохраняется)",
     };
-    // The build is named, so that a preview left from before is told apart (`tools/preview.ps1` gives the commit).
-    let commit = option_env!("HOBOKIT_BUILD").map(|commit| format!(" · {commit}")).unwrap_or_default();
-    let title = format!("HoboKit {}{commit} · {title}", versekit_core::edition::hobokit_version());
     let mut page = page.unwrap_or_else(|| {
         // The sample page starts in Russian and names no made-up update.
         versekit_core::language::set_language(versekit_core::language::Choice::Ru);
