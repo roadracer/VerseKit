@@ -1,6 +1,6 @@
 # VerseKit для HoboSec · бэклог разработки
 
-Основа — исследование Wayland от 23.12.2026 и [roadracer/VerseKit 5.13.2](https://github.com/roadracer/VerseKit/tree/fa4edfce). Исходная версия — `fa4edfce`. Текущий выпуск — [HoboKit 5.13.3 r5](https://github.com/roadracer/VerseKit/releases/tag/hobokit-5.13.3-r5). Текущая работа ведётся по Windows. Проверки Linux переданы другой команде.
+Основа — исследование Wayland от 23.12.2026 и [roadracer/VerseKit 5.13.2](https://github.com/roadracer/VerseKit/tree/fa4edfce). Исходная версия — `fa4edfce`. Текущий выпуск — [HoboKit 5.13.3 r6](https://github.com/roadracer/VerseKit/releases/tag/hobokit-5.13.3-r6). Текущая работа ведётся по Windows. Проверки Linux переданы другой команде.
 
 ## Состояние Windows · 25 декабря 2026
 
