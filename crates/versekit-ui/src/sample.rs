@@ -3971,7 +3971,7 @@ impl SamplePage {
     /// The installed HoboSec client, including runs on copies of the user's data.
     pub fn hobosec_window(paths: Option<Paths>) -> Self {
         let mut page = paths.map_or_else(
-            || Self { hobosec: true, loading_shown: true, ..Self::preview() },
+            || Self { hobosec: true, ..Self::preview_still() },
             |paths| Self::with_profile(paths, std::sync::Arc::new(versekit_gamedata::list::Offline), true),
         );
         page.thanks.local_only = true;
