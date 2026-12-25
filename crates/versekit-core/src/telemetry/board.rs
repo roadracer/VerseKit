@@ -123,6 +123,15 @@ impl Kind {
         }
     }
 
+    /// The cells a value of a shipped preset starts with: the speed, the board of lamps and the target of a jump stand
+    /// wide on the flight preset, every other value on one cell. A preset saved before keeps the sizes it has.
+    fn shipped_cells(self, key: &str) -> (u8, u8) {
+        match (self, key) {
+            (Kind::Flight, "tempo" | "warn_tafel" | "quantum_ziel") => (2, 1),
+            _ => SIZES[0].1,
+        }
+    }
+
     /// The values the shipped preset had before: a preset saved exactly so was never changed by the player and gets
     /// the values it ships with now. Each list holds only values the list of now still has.
     fn earlier_values(self) -> &'static [&'static [&'static str]] {
@@ -192,7 +201,11 @@ impl Preset {
         Preset {
             kind,
             name: String::new(),
-            tiles: kind.shipped_values().iter().map(|k| Tile::new(k)).collect(),
+            tiles: kind
+                .shipped_values()
+                .iter()
+                .map(|key| Tile { key: (*key).to_string(), cells: kind.shipped_cells(key) })
+                .collect(),
             overlay: kind != Kind::Own,
         }
     }
