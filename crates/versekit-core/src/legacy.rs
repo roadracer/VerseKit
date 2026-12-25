@@ -97,7 +97,7 @@ pub const ENV_SCMDB_PORT: &str = "SC_BP_SCMDB_PORT";
 /// The environment variables under the names of the previous version, each after its new name. Where the new one
 /// is not set, the old one counts: [`crate::paths::Host::current`] takes it over under the new name, and
 /// [`crate::envvars::process_var`] reads it.
-pub const OLD_ENV_NAMES: [(&str, &str); 16] = [
+pub const OLD_ENV_NAMES: [(&str, &str); 17] = [
     (envvars::ENV_HOME, "SC_BP_HOME"),
     (envvars::ENV_BASETOOL_ISSUER, "SC_BP_BASETOOL_ISSUER"),
     (envvars::ENV_BASETOOL_API, "SC_BP_BASETOOL_API"),
@@ -109,6 +109,7 @@ pub const OLD_ENV_NAMES: [(&str, &str); 16] = [
     (envvars::ENV_SECRETS, "SC_BP_SECRETS"),
     (envvars::ENV_SECRETS_FILE, "SC_BP_SECRETS_FILE"),
     (envvars::ENV_LANGUAGE, "SC_BP_SPRACHE"),
+    (envvars::ENV_HOLO, "SC_BP_HOLO"),
     (envvars::ENV_TEST_BUILD, "SC_BP_TESTFASSUNG"),
     (crate::overrides::ENV_FILE, ENV_OVERRIDES),
     (crate::scmdb_bridge::ENV_PORT, ENV_SCMDB_PORT),

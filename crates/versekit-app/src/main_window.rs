@@ -279,6 +279,7 @@ impl eframe::App for MainWindow {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // File dialogs open above this window.
         versekit_ui::file_dialog::remember_parent(frame);
+        versekit_ui::projection::remember_renderer(frame);
         if !std::mem::replace(&mut self.running, true) {
             trail::step(trail::BOUNDARY);
         }

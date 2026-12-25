@@ -104,6 +104,7 @@ pub mod org_share;
 pub mod org_stock_page;
 pub mod overlay;
 pub mod patch_changes_page;
+pub mod projection;
 mod public_report_page;
 #[cfg(test)]
 mod question_check;

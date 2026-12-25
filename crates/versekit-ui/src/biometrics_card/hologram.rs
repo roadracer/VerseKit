@@ -25,6 +25,7 @@ use versekit_core::theme::Scheme;
 
 use super::{GRID, Piece, SEVERE, tier_tone};
 use crate::color;
+use crate::projection;
 use crate::telemetry_board::tone_colour;
 
 /// One row of an outline on the grid: how far down it is, its left and its right end.
@@ -134,14 +135,20 @@ fn ends(rows: &[Row], y: f32) -> (f32, f32) {
     (a.1 + (b.1 - a.1) * eased, a.2 + (b.2 - a.2) * eased)
 }
 
-/// The figure in `rect`, its light in `tint`. Gives each piece with its middle on the screen.
-pub(super) fn figure(ui: &Ui, scheme: &Scheme, rect: Rect, tint: Color32, body: &Body) -> Vec<(Piece, Pos2)> {
-    let scale = (rect.width() / (GRID.0 + 24.0)).min(rect.height() / GRID.1);
-    let origin = rect.center() - vec2(GRID.0, GRID.1) * scale / 2.0;
-    let at = |(x, y): (f32, f32)| origin + vec2(x, y) * scale;
-    let ground = color(scheme.surface);
-    let blend = |tone: Color32, share: f32| ground.lerp_to_gamma(tone, share);
-    let painter = ui.painter();
+/// The colour of the bed a hurt piece needs.
+fn tone_of(scheme: &Scheme, piece: Piece, body: &Body) -> Option<Color32> {
+    piece.tier(body).map(|tier| color(tone_colour(scheme, tier_tone(tier))))
+}
+
+/// The round base, its circles `flat` times as high as wide, and the light rising from it behind the figure.
+fn base(
+    painter: &egui::Painter,
+    at: &dyn Fn((f32, f32)) -> Pos2,
+    scale: f32,
+    flat: f32,
+    ground: Color32,
+    tint: Color32,
+) {
     // The light of the base, rising and fading behind the figure.
     let mut beam = Mesh::default();
     beam.colored_vertex(at((24.0, 40.0)), Color32::TRANSPARENT);
@@ -151,19 +158,134 @@ pub(super) fn figure(ui: &Ui, scheme: &Scheme, rect: Rect, tint: Color32, body: 
     beam.add_triangle(0, 1, 2);
     beam.add_triangle(1, 2, 3);
     painter.add(beam);
-    for (radius, wide, light) in [((44.0, 8.0), 1.0, 0.3), ((36.0, 6.2), 1.8, 0.75), ((25.0, 4.2), 1.0, 0.4)] {
+    for (radius, wide, light) in [(44.0, 1.0, 0.3), (36.0, 1.8, 0.75), (25.0, 1.0, 0.4)] {
         painter.add(egui::Shape::Ellipse(egui::epaint::EllipseShape {
             center: at(BASE),
-            radius: vec2(radius.0, radius.1) * scale,
+            radius: vec2(radius, radius * flat) * scale,
             fill: tint.gamma_multiply(0.05),
-            stroke: Stroke::new(wide, blend(tint, light)),
+            stroke: Stroke::new(wide, ground.lerp_to_gamma(tint, light)),
             angle: 0.0,
         }));
     }
-    let tone_of = |piece: Piece| piece.tier(body).map(|tier| color(tone_colour(scheme, tier_tone(tier))));
+}
+
+/// The tags over everything: the tier of the bed beside each hurt piece, filled where the injury is severe, with a
+/// line to its point of `points`. A figure `turned` around has them on the other side.
+fn tags(
+    ui: &Ui,
+    scheme: &Scheme,
+    rect: Rect,
+    body: &Body,
+    at: &dyn Fn((f32, f32)) -> Pos2,
+    points: [Pos2; Piece::ALL.len()],
+    turned: bool,
+) {
+    let ground = color(scheme.surface);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    for (piece, target) in Piece::ALL.into_iter().zip(points) {
+        let (Some(tier), Some(tone)) = (piece.tier(body), tone_of(scheme, piece, body)) else { continue };
+        let (x, y) = tag_at(piece).0;
+        let severe = tier <= SEVERE;
+        let ink = if severe { ground } else { tone };
+        let text = ui.painter().layout_no_wrap(format!("T{tier}"), font.clone(), ink);
+        let size = text.size() + vec2(8.0, 2.0);
+        let mut center = at((if turned { GRID.0 - x } else { x }, y));
+        center.x = center.x.clamp(rect.left() + size.x / 2.0, (rect.right() - size.x / 2.0).max(rect.left()));
+        let frame = Rect::from_center_size(center, size);
+        let from = egui::pos2(if target.x > center.x { frame.right() } else { frame.left() }, center.y);
+        ui.painter().line_segment([from, target], Stroke::new(1.0, tone));
+        ui.painter().circle_filled(target, 2.0, tone);
+        let fill = if severe { tone } else { ground.lerp_to_gamma(tone, 0.12) };
+        ui.painter().rect(frame, 2.0, fill, Stroke::new(1.0, tone), egui::StrokeKind::Inside);
+        ui.painter().galley(frame.min + vec2(4.0, 1.0), text, ink);
+    }
+}
+
+/// How high the pilot in the helmet is, in metres, and how high on the grid.
+const PILOT: (f32, f32) = (1.9, 203.0);
+
+/// The middle of a piece on the model of the pilot, in metres; its right is +x. Every suit and armour has the same body.
+fn on_the_pilot(piece: Piece) -> [f32; 3] {
+    match piece {
+        Piece::Head => [0.0, 1.72, -0.04],
+        Piece::Torso => [0.0, 1.25, 0.0],
+        Piece::RightArm => [0.27, 1.15, 0.0],
+        Piece::LeftArm => [-0.27, 1.15, 0.0],
+        Piece::RightLeg => [0.11, 0.55, 0.0],
+        Piece::LeftLeg => [-0.11, 0.55, 0.0],
+    }
+}
+
+/// The pilot as a model of the graphics card, turned by dragging, a double click turns it back; `None` without the
+/// model files. Gives each piece with its middle on the screen.
+pub(super) fn model(
+    ui: &Ui,
+    scheme: &Scheme,
+    rect: Rect,
+    tint: Color32,
+    body: &Body,
+    response: &egui::Response,
+) -> Option<Vec<(Piece, Pos2)>> {
+    if !projection::ready() {
+        return None;
+    }
+    let grab = ui.interact(rect, response.id.with("drehen"), egui::Sense::CLICK | egui::Sense::DRAG);
+    let mut turn = ui.data(|data| data.get_temp::<projection::Turn>(grab.id)).unwrap_or_default();
+    if grab.double_clicked() {
+        turn = projection::Turn::default();
+    } else if grab.dragged() {
+        turn = turn.dragged(grab.drag_delta());
+    }
+    ui.data_mut(|data| data.insert_temp(grab.id, turn));
+    if grab.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if grab.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let scale = (rect.width() / (GRID.0 + 24.0)).min(rect.height() / GRID.1);
+    let origin = rect.center() - vec2(GRID.0, GRID.1) * scale / 2.0;
+    let at = |(x, y): (f32, f32)| origin + vec2(x, y) * scale;
+    let ground = color(scheme.surface);
+    base(ui.painter(), &at, scale, turn.above.sin(), ground, tint);
+    // The picture reaches from the base as far down as up, so the feet stand in the middle of the circles.
+    let metre = PILOT.1 / PILOT.0 * scale;
+    let middle = [0.0, PILOT.0 / 2.0, -0.02];
+    let feet = vec2(0.0, middle[1] * turn.above.cos() * metre);
+    let lens = projection::Lens {
+        rect: Rect::from_center_size(at(BASE) - feet, vec2(GRID.0 + 24.0, GRID.1 + 30.0) * scale),
+        middle,
+        metre,
+        turn,
+    };
+    let inks = projection::Inks {
+        ground,
+        light: color(scheme.fg),
+        parts: Piece::ALL.map(|piece| {
+            let hurt = tone_of(scheme, piece, body);
+            (hurt.unwrap_or(tint), hurt.is_some())
+        }),
+    };
+    let clipped = ui.painter().clip_rect();
+    if clipped.intersects(lens.rect) {
+        projection::show(ui, grab.id, &lens, &inks);
+    }
+    let points = Piece::ALL.map(|piece| lens.at(on_the_pilot(piece)));
+    tags(ui, scheme, rect, body, &at, points, turn.side.cos() < 0.0);
+    Some(Piece::ALL.into_iter().zip(points).collect())
+}
+
+/// The figure in `rect`, its light in `tint`. Gives each piece with its middle on the screen.
+pub(super) fn figure(ui: &Ui, scheme: &Scheme, rect: Rect, tint: Color32, body: &Body) -> Vec<(Piece, Pos2)> {
+    let scale = (rect.width() / (GRID.0 + 24.0)).min(rect.height() / GRID.1);
+    let origin = rect.center() - vec2(GRID.0, GRID.1) * scale / 2.0;
+    let at = |(x, y): (f32, f32)| origin + vec2(x, y) * scale;
+    let ground = color(scheme.surface);
+    let blend = |tone: Color32, share: f32| ground.lerp_to_gamma(tone, share);
+    let painter = ui.painter();
+    base(painter, &at, scale, 8.0 / 44.0, ground, tint);
     for piece in Piece::ALL {
         let (rows, mirrored) = outline(piece);
-        let hurt = tone_of(piece);
+        let hurt = tone_of(scheme, piece, body);
         let tone = hurt.unwrap_or(tint);
         let lift = if hurt.is_some() { 0.24 } else { 0.0 };
         let (top, bottom) = (rows[0].0, rows[rows.len() - 1].0);
@@ -225,26 +347,8 @@ pub(super) fn figure(ui: &Ui, scheme: &Scheme, rect: Rect, tint: Color32, body: 
             painter.line_segment(glint, Stroke::new((1.1 * scale).max(1.0), blend(color(scheme.fg), 0.75)));
         }
     }
-    // The tags over everything: the tier of the bed beside each hurt piece, filled where the injury is severe.
-    let font = egui::TextStyle::Small.resolve(ui.style());
-    for piece in Piece::ALL {
-        let (Some(tier), Some(tone)) = (piece.tier(body), tone_of(piece)) else { continue };
-        let (tag, point) = tag_at(piece);
-        let severe = tier <= SEVERE;
-        let ink = if severe { ground } else { tone };
-        let text = painter.layout_no_wrap(format!("T{tier}"), font.clone(), ink);
-        let size = text.size() + vec2(8.0, 2.0);
-        let mut center = at(tag);
-        center.x = center.x.clamp(rect.left() + size.x / 2.0, (rect.right() - size.x / 2.0).max(rect.left()));
-        let frame = Rect::from_center_size(center, size);
-        let target = at(point);
-        let from = egui::pos2(if target.x > center.x { frame.right() } else { frame.left() }, center.y);
-        painter.line_segment([from, target], Stroke::new(1.0, tone));
-        painter.circle_filled(target, 2.0, tone);
-        let fill = if severe { tone } else { blend(tone, 0.12) };
-        painter.rect(frame, 2.0, fill, Stroke::new(1.0, tone), egui::StrokeKind::Inside);
-        painter.galley(frame.min + vec2(4.0, 1.0), text, ink);
-    }
+    let points = Piece::ALL.map(|piece| at(tag_at(piece).1));
+    tags(ui, scheme, rect, body, &at, points, false);
     Piece::ALL.into_iter().map(|piece| (piece, at(piece.middle()))).collect()
 }
 

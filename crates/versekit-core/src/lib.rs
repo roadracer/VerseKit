@@ -112,6 +112,7 @@ pub mod hangar_inbox;
 pub mod helmet;
 pub mod hobokit_release;
 pub mod hobosec;
+pub mod holo;
 pub mod hung_end;
 pub mod importer;
 pub mod info_bar;

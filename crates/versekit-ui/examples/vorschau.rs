@@ -53,6 +53,7 @@ impl eframe::App for Preview {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // File dialogs open above this window.
         versekit_ui::file_dialog::remember_parent(frame);
+        versekit_ui::projection::remember_renderer(frame);
         self.signals.apply(ui.ctx(), &mut self.page);
         self.page.show(ui);
     }

@@ -283,7 +283,8 @@ fn figure_at(ui: &mut Ui, scheme: &Scheme, rect: Rect, body: &Body, health: Opti
     let response = ui.interact(rect, ui.make_persistent_id("biometrie-figur"), Sense::hover());
     let tint = health_tint(scheme, health, limits);
     let pieces = if rect.height() >= PROJECTED_FROM {
-        hologram::figure(ui, scheme, rect, tint, body)
+        hologram::model(ui, scheme, rect, tint, body, &response)
+            .unwrap_or_else(|| hologram::figure(ui, scheme, rect, tint, body))
     } else {
         figure(ui, scheme, rect, tint, body)
     };
