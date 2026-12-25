@@ -2670,7 +2670,9 @@ mod tests {
     /// switch the language of the whole process while these run.
     fn says(text: Option<&String>, key: &str, args: &[(&str, &str)]) -> bool {
         let args: Vec<(&str, Arg)> = args.iter().map(|(k, v)| (*k, Arg::from(*v))).collect();
-        text.is_some_and(|text| [Lang::De, Lang::En].iter().any(|lang| language::tf_in(*lang, key, &args) == *text))
+        text.is_some_and(|text| {
+            [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| language::tf_in(*lang, key, &args) == *text)
+        })
     }
 
     fn said(state: &OrgStockState, key: &str, args: &[(&str, &str)], tone: Tone) -> bool {
@@ -2981,7 +2983,9 @@ mod tests {
     /// language: other tests switch the language while these run.
     fn has_quality_field(values: Values) -> bool {
         let text = shown(&mut state_with_form(values));
-        [Lang::De, Lang::En].iter().any(|lang| text.contains(&language::t_in(*lang, "s_sl_qualitaet").to_lowercase()))
+        [Lang::Ru, Lang::De, Lang::En]
+            .iter()
+            .any(|lang| text.contains(&language::t_in(*lang, "s_sl_qualitaet").to_lowercase()))
     }
 
     /// A page with the book-in form open and these values.
@@ -3025,7 +3029,7 @@ mod tests {
     fn every_reason_has_a_text_without_long_dash() {
         for code in orgstock::REASONS {
             let key = reason_key(code).unwrap_or_default();
-            for lang in [Lang::De, Lang::En] {
+            for lang in [Lang::Ru, Lang::De, Lang::En] {
                 let text = language::text_in(lang, key).unwrap_or_default();
                 assert!(!text.is_empty() && !text.contains('—'), "{code}: {text}");
             }
@@ -3069,7 +3073,7 @@ mod tests {
             drawn_text(|ui, scheme| no_unit(ui, scheme, &state))
         };
         let has = |text: &str, key: &str| {
-            [Lang::De, Lang::En].iter().any(|lang| text.contains(&t_in(*lang, key).to_lowercase()))
+            [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| text.contains(&t_in(*lang, key).to_lowercase()))
         };
         let none = said(Vec::new());
         assert!(has(&none, "s_sl_keine_einheit") && !has(&none, "s_sl_keine_lagerrechte"), "{none}");
@@ -3096,7 +3100,7 @@ mod tests {
                 book_in_form(ui, scheme, &mut state, &data, "u-alpha");
             });
             // The start of the hint: a wrapped line may be joined with other spacing further on.
-            [Lang::De, Lang::En].iter().any(|lang| {
+            [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| {
                 let start: String = t_in(*lang, "s_sl_besitzer_ohne_dich").to_lowercase().chars().take(30).collect();
                 text.contains(&start)
             })
@@ -3168,7 +3172,7 @@ mod tests {
         }
         let mut state = OrgStockState::new(Some(Link::from_wire(&wire)), None);
         let has = |text: &str, key: &str| {
-            [Lang::De, Lang::En].iter().any(|lang| text.contains(&t_in(*lang, key).to_lowercase()))
+            [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| text.contains(&t_in(*lang, key).to_lowercase()))
         };
         demo.script_service_error(Some((403, "TERMS_NOT_ACCEPTED")));
         state.sync_now(None);

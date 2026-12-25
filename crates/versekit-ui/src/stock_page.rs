@@ -4095,8 +4095,15 @@ mod tests {
     fn nothing_sticks_out() {
         let scheme = versekit_core::theme::current();
         let mut findings = Vec::new();
-        for points in crate::test_sizes() {
-            for width in [380.0, 520.0, 900.0] {
+        // The least window leaves the page more than 600 wide; 380 is a reserve the longer Russian words do not keep.
+        let _language = crate::language_lock();
+        let narrow = (versekit_core::language::Choice::De, [380.0, 520.0, 900.0].as_slice());
+        let russian = (versekit_core::language::Choice::Ru, [520.0, 900.0].as_slice());
+        for (points, (language, widths)) in
+            crate::test_sizes().into_iter().flat_map(|points| [(points, narrow), (points, russian)])
+        {
+            versekit_core::language::set_thread_language(language);
+            for &width in widths {
                 for (purpose, panel) in [(0, Some(Panel::Backup)), (2, Some(Panel::Clear)), (0, None)] {
                     let ctx = egui::Context::default();
                     crate::install(&ctx);

@@ -5643,7 +5643,7 @@ impl SamplePage {
     }
 
     /// A model of the window as in VerseKit 4.12: the overview alone on top,
-    /// the menu filter, the folding groups that scroll on their own, Ko-fi and
+    /// the menu filter, the folding groups that scroll on their own,
     /// Discord fixed at the foot; at the right the page, below the status bar.
     /// Names come from the language file.
     fn window_frame(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
@@ -5657,7 +5657,6 @@ impl SamplePage {
         let mark_height = widgets::community_height(mark_wanted, ui.ctx().pixels_per_point());
         let button_height = line.max(widgets::BUTTON_ICON_SIZE) + 16.0;
         let discord = t("hf_discord");
-        let donate = t("hf_kofi");
         let filter = self.nav_filter.clone();
         let filtering = !filter.trim().is_empty();
         // A search is counted once when a word comes into the empty filter, never the word; emptied, the next
@@ -5701,14 +5700,8 @@ impl SamplePage {
             self.head_bar(ui, scheme);
             self.channel_strip(ui, scheme);
             let side = 220.0_f32.min(ui.available_width() * 0.45);
-            let gap = ui.spacing().item_spacing.x;
-            let discord_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &discord).x.ceil();
-            let donate_width = widgets::icon_button_size(ui, scheme, ButtonKind::Normal, &donate).x.ceil();
-            let split_links = discord_width + gap + donate_width <= side;
-            let extra_link =
-                if self.hobosec || split_links { 0.0 } else { button_height + ui.spacing().item_spacing.y };
-            let tall_foot = 3.0 * button_height + mark_height + 28.0 + extra_link;
-            let low_foot = 2.0 * button_height + mark_height + 24.0 + extra_link;
+            let tall_foot = 3.0 * button_height + mark_height + 28.0;
+            let low_foot = 2.0 * button_height + mark_height + 24.0;
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
@@ -5904,7 +5897,7 @@ impl SamplePage {
             });
             nav.add_space(4.0);
             // On every page, in the accent: the launcher, below it Discord and
-            // Ko-fi sharing the width, GitHub over the whole width, then the community mark.
+            // GitHub over the whole width, then the community mark.
             // On real data only while a way to start the game is known (looked up in a thread of its own):
             // a button that does nothing is worse than none. The sample page shows it as an example.
             let found = self.store.as_ref().map(|store| self.start_look.poll(&store.paths, false));
@@ -5942,25 +5935,9 @@ impl SamplePage {
                 }
             }
             nav.add_space(4.0);
-            // Two links, as in 4.12: the notice that the browser opens, then the address.
+            // The links: the notice that the browser opens, then the address.
             let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
-            let donate = widgets::Button::new(&donate, ButtonKind::Normal, scheme).icon("coffee");
-            let (discord_clicked, donate_clicked) = if self.hobosec {
-                (nav.add(discord.wide().wrapping()).clicked(), false)
-            } else if split_links {
-                nav.horizontal(|row| {
-                    let width = discord_width.max((side - gap) / 2.0).min(side - gap - donate_width);
-                    let discord = row.add_sized([width, button_height], discord).clicked();
-                    let donate = row.add_sized([side - width - gap, button_height], donate);
-                    (discord, donate.on_hover_text(t("hf_kofi_tipp")).clicked())
-                })
-                .inner
-            } else {
-                nav.set_max_width(side);
-                let discord = nav.add(discord.wide().wrapping()).clicked();
-                let donate = nav.add(donate.wide().wrapping()).on_hover_text(t("hf_kofi_tipp")).clicked();
-                (discord, donate)
-            };
+            let discord_clicked = nav.add(discord.wide().wrapping()).clicked();
             nav.add_space(4.0);
             // The page of the project, where a star can be given: three in a row would be cut off.
             let github_word = t("hf_github");
@@ -5991,9 +5968,6 @@ impl SamplePage {
             }
             if discord_clicked {
                 self.follow_link(now, controls::DISCORD_URL, "hf_discord_auf");
-            }
-            if donate_clicked {
-                self.follow_link(now, controls::KOFI_URL, "hf_kofi_auf");
             }
             let line_x = top.x + side + 6.0;
             ui.painter().vline(line_x, top.y..=top.y + height, egui::Stroke::new(1.0, color(scheme.line)));

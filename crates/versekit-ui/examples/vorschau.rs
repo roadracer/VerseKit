@@ -39,6 +39,9 @@
 //! closing the overlay closes it too. The overlay is the way in: it starts
 //! this window when its button finds none.
 
+// No console beside the window of a release build.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use versekit_core::paths::{Host, Paths};
 use versekit_core::{font_size, screen, theme, writeguard};
 use versekit_ui::sample::{MainSignals, SamplePage};

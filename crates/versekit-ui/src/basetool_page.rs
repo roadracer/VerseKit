@@ -1489,7 +1489,7 @@ mod tests {
     /// Whether the frame shows a text, in either language.
     fn shows(texts: &[String], key: &str) -> bool {
         use versekit_core::language::{Lang, t_in};
-        [Lang::De, Lang::En].iter().any(|lang| {
+        [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| {
             let wanted = t_in(*lang, key).to_lowercase();
             texts.iter().any(|shown| shown.contains(&wanted))
         })
@@ -1499,7 +1499,7 @@ mod tests {
     /// either language; `shows` also finds it inside a longer sentence.
     fn shows_alone(texts: &[String], key: &str) -> bool {
         use versekit_core::language::{Lang, t_in};
-        [Lang::De, Lang::En].iter().any(|lang| texts.contains(&t_in(*lang, key).to_lowercase()))
+        [Lang::Ru, Lang::De, Lang::En].iter().any(|lang| texts.contains(&t_in(*lang, key).to_lowercase()))
     }
 
     fn connect(page: &mut ConnectionState) {
@@ -2093,7 +2093,7 @@ mod tests {
         let (wire, root) = copy_wire("testbetrieb-einmal", &[]);
         assert!(wire.sync.set_setting(SETTING_STOCK, Value::Bool(true)));
         let count = |texts: &[String]| {
-            let wanted = [Lang::De, Lang::En].map(|lang| t_in(lang, "s_btv_testbetrieb").to_lowercase());
+            let wanted = [Lang::Ru, Lang::De, Lang::En].map(|lang| t_in(lang, "s_btv_testbetrieb").to_lowercase());
             texts.iter().filter(|shown| wanted.iter().any(|w| shown.contains(w.as_str()))).count()
         };
         wire.sync.request_now();
@@ -2116,6 +2116,7 @@ mod tests {
     /// is not there.
     #[test]
     fn the_write_guard_is_said_on_the_page_and_without_it_nothing_is_said() {
+        let _language = crate::language_lock();
         use versekit_core::testmode::{ENV_BASETOOL_IN_TEST, ENV_BASETOOL_WRITE_MAX};
         let line = |texts: &[String]| texts.iter().any(|t| t.contains("prüfbetrieb") || t.contains("check mode"));
         // An odd ceiling no other check uses: the budget of the run is this test's alone.

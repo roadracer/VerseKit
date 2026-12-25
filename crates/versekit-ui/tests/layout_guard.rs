@@ -669,7 +669,7 @@ fn the_russian_sidebar_links_stay_to_the_left_of_both_pages() {
                     .unwrap_or_else(|| panic!("missing button {name:?}"))
             };
             let nav_right = button("s_sp_start_knopf").rect.right();
-            for link in ["hf_discord", "hf_kofi", "hf_github"] {
+            for link in ["hf_discord", "hf_github"] {
                 let button = button(link);
                 assert!(button.rect.right() <= nav_right + TOLERANCE, "{key}: {link} extends past {nav_right}");
             }
