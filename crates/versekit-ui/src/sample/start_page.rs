@@ -111,6 +111,7 @@ impl SamplePage {
                 hidden: !visible.contains(id),
                 pinned: false,
                 cells: None,
+                fixed: false,
             })
             .collect();
         let pinned = overview::pinned(paths);
@@ -202,7 +203,10 @@ impl SamplePage {
                         .and_then(|(_, n)| size_of(n))
                         .unwrap_or(TileSize::Small);
                     let hidden = kept.hidden.iter().any(|h| h == id);
-                    self.tiles.insert(at, Tile { key: id.to_string(), size, hidden, pinned: false, cells: None });
+                    self.tiles.insert(
+                        at,
+                        Tile { key: id.to_string(), size, hidden, pinned: false, cells: None, fixed: false },
+                    );
                 }
                 (false, Some(i)) => {
                     let tile = self.tiles.remove(i);

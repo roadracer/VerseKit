@@ -1441,3 +1441,92 @@ fn a_control_tells_its_state_only_while_the_telemetry_is_fresh() {
     assert!(controls::all().all(|c| c.status(&state, later).is_none()), "old values are no state");
     assert!(controls::of_key("@v_atc_request").expect("atc").status(&state, now).is_none(), "the game does not tell");
 }
+
+/// A group with labels, a pin, hidden and copied tiles comes back after a restart as it was; a tile with nothing of its
+/// own stays one word.
+#[test]
+fn groups_and_labels_come_back_after_a_restart() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    let preset = &mut board.presets[own];
+    for key in ["tempo", "@v_lights", "schilde", "wasserstoff"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("@v_lights", None).expect("a new group");
+    assert_eq!(preset.tiles[1].id(), group, "in the place of its first tile");
+    assert_eq!(preset.put_in_group("tempo", Some(&group)).as_deref(), Some(group.as_str()));
+    assert_eq!(preset.put_in_group(&group, None), None, "no group in a group");
+    assert!(preset.contains("tempo") && preset.tiles.len() == 3, "it counts as on the preset: {:?}", preset.tiles);
+    let copy = preset.duplicate("tempo").expect("a copy");
+    assert_eq!(copy, "tempo#2");
+    preset.tile_mut("tempo#2").expect("the copy").label = "  Скорость у земли ".into();
+    let frame = preset.tile_mut(&group).expect("the group");
+    (frame.label, frame.pinned, frame.folded) = ("Посадка".into(), true, true);
+    preset.tile_mut("schilde").expect("schilde").hidden = true;
+    preset.tile_mut("wasserstoff").expect("wasserstoff").unlabelled = true;
+
+    let saved = board.to_value();
+    let again = Board::of_value(Some(&crate::jsonio::loads(&crate::jsonio::dumps(&saved, None, false)).expect("json")));
+    let preset = &again.presets[own];
+    assert_eq!(again.to_value(), saved);
+    let ids: Vec<String> = preset.all_tiles().map(board::Tile::id).collect();
+    assert_eq!(ids, [group.as_str(), "@v_lights", "tempo", "tempo#2", "schilde", "wasserstoff"]);
+    let frame = preset.tile(&group).expect("the group");
+    assert!(frame.pinned && frame.folded && frame.title() == "Посадка");
+    assert_eq!(preset.tile("tempo#2").expect("the copy").title(), "Скорость у земли");
+    assert_eq!(preset.tile("wasserstoff").expect("wasserstoff").own_label(), Some(""));
+    let shown: Vec<String> = preset.shown_tiles().map(board::Tile::id).collect();
+    assert_eq!(shown, ["@v_lights", "tempo", "tempo#2", "wasserstoff"], "neither the frame nor what is hidden");
+    let Value::Array(items) = saved else { panic!("a list") };
+    let Some(Value::Array(werte)) = items[own].get("werte") else { panic!("werte") };
+    assert_eq!(
+        werte[0].get("inhalt"),
+        Some(&Value::Array(vec![
+            Value::str("@v_lights"),
+            Value::str("tempo"),
+            Value::Object(vec![
+                ("wert".into(), Value::str("tempo#2")),
+                ("titel".into(), Value::str("Скорость у земли"))
+            ]),
+        ]))
+    );
+}
+
+/// A copied group holds copies of all its tiles, an apart one leaves them in its place, and nothing is lost or doubled.
+#[test]
+fn a_group_is_copied_moved_and_taken_apart_whole() {
+    let mut preset = Preset { kind: Kind::Own, name: String::new(), tiles: Vec::new(), overlay: true };
+    for key in ["tempo", "@v_lights", "schilde"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("tempo", None).expect("a group");
+    assert!(preset.put_in_group("@v_lights", Some(&group)).is_some());
+    let copy = preset.duplicate(&group).expect("a copy");
+    let ids = |preset: &Preset| preset.all_tiles().map(board::Tile::id).collect::<Vec<_>>();
+    assert_eq!(ids(&preset), [&group, "tempo", "@v_lights", &copy, "tempo#2", "@v_lights#2", "schilde"]);
+    preset.move_tile(1, 0);
+    assert_eq!(preset.tiles[0].id(), copy);
+    assert!(preset.take_out("tempo#2") && !preset.take_out("tempo#2"));
+    assert_eq!(preset.tiles[1].id(), "tempo#2", "right after its group");
+    assert!(preset.ungroup(&copy) && !preset.ungroup("schilde"));
+    assert_eq!(ids(&preset), ["@v_lights#2", "tempo#2", &group, "tempo", "@v_lights", "schilde"]);
+    assert!(preset.hide(&group));
+    assert_eq!(ids(&preset), ["@v_lights#2", "tempo#2", "schilde"]);
+}
+
+/// A damaged or strange list loses only what is not known: no group in a group, no tile twice, no endless label.
+#[test]
+fn a_strange_list_of_tiles_is_read_without_harm() {
+    let label = "Ж".repeat(500);
+    let text = format!(
+        r#"[{{"art":"eigen","name":"X","werte":["tempo","tempo","tempo#1","tempo#0","tempo#x","+gruppe",7,null,
+        {{"titel":"ohne wert"}},{{"wert":"unbekannt"}},{{"wert":"schilde:9x9","titel":"{label}","fest":"ja"}},
+        {{"wert":"+gruppe:3x2","inhalt":["tempo","licht",{{"wert":"+gruppe#2","inhalt":["durst"]}}]}}]}}]"#
+    );
+    let board = Board::of_value(Some(&crate::jsonio::loads(&text).expect("json")));
+    let preset = &board.presets[0];
+    let ids: Vec<String> = preset.all_tiles().map(board::Tile::id).collect();
+    assert_eq!(ids, ["tempo", "schilde", "+gruppe", "licht"]);
+    let shields = preset.tile("schilde").expect("schilde");
+    assert_eq!((shields.label.chars().count(), shields.cells, shields.pinned), (board::LABEL_MOST, (1, 1), false));
+}

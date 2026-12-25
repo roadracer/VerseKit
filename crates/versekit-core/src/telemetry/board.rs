@@ -21,7 +21,10 @@
 //!
 //! Saved as one setting, `telemetrie_presets`: a list of `{"art", "name", "werte", "overlay"}`, where `werte` holds
 //! catalogue keys, a size after a colon where it is not the small one (`"tempo:breit"`), and in the same order the
-//! buttons of the ship by their action (`"@v_lights:breit"`, see [`controls`]). A shipped preset the player
+//! buttons of the ship by their action (`"@v_lights:breit"`, see [`controls`]). A further copy of one carries its
+//! number (`"tempo#2:breit"`). A tile the player labelled, pinned or hid, and a group that holds other tiles, is an
+//! object in the same list: `{"wert": "tempo:breit", "titel": "…"}`, `{"wert": "+gruppe:3x2", "titel": "…",
+//! "inhalt": [...]}`. A field beside `wert` is left out where it is as usual. A shipped preset the player
 //! removed leaves `{"geloescht": "<art>"}` in the list, so a kind that is new in a version is told apart from one
 //! that was removed: the new one is added for everybody, the removed one never comes back by itself.
 
@@ -285,18 +288,92 @@ impl Kind {
     }
 }
 
-/// One value or one button on a preset, with the size of its tile. A value only shows, a button acts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The key of a group: a frame with a title around other tiles.
+pub const GROUP: &str = "+gruppe";
+/// The most letters of a label of the player.
+pub const LABEL_MOST: usize = 40;
+/// The most tiles of a preset, those in its groups with them.
+pub const TILES_MOST: usize = 300;
+
+/// One tile of a preset: a value, which only shows, a button, which acts, or a frame around other tiles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tile {
-    /// The key of the catalogue, or the one of a button ([`Control::key`]).
+    /// The key of the catalogue, the one of a button ([`Control::key`]), or [`GROUP`].
     pub key: String,
+    /// Which one it is of those with this key on the preset; the first is 0.
+    pub copy: u16,
     /// Cells of the board across and down, each within [`CELLS`].
     pub cells: (u8, u8),
+    /// The label the player gave; empty for the usual name.
+    pub label: String,
+    /// No label is shown.
+    pub unlabelled: bool,
+    /// It cannot be moved, resized or taken away by a slip.
+    pub pinned: bool,
+    /// The player hid it; it stays on the preset.
+    pub hidden: bool,
+    /// Only the title of the group shows.
+    pub folded: bool,
+    /// The tiles of a group.
+    pub inside: Vec<Tile>,
 }
 
 impl Tile {
     pub fn new(key: &str) -> Tile {
-        Tile { key: key.to_string(), cells: SIZES[0].1 }
+        Tile { key: key.to_string(), cells: SIZES[0].1, ..Tile::default() }
+    }
+
+    /// A group of these tiles, large enough for them.
+    fn group(copy: u16, inside: Vec<Tile>) -> Tile {
+        let mut group = Tile { copy, inside, ..Tile::new(GROUP) };
+        group.fit();
+        group
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.key == GROUP
+    }
+
+    /// The size that shows the tiles of a group on cells about as large as those of the board.
+    pub fn fit(&mut self) {
+        let cells: usize = self.inside.iter().map(|t| usize::from(t.cells.0) * usize::from(t.cells.1)).sum();
+        let widest = self.inside.iter().map(|t| t.cells.0).max().unwrap_or(1);
+        let most = *CELLS.end();
+        let across = match cells {
+            0..=2 => 2,
+            3..=6 => 3,
+            _ => 4,
+        };
+        let across = widest.max(across).min(most);
+        let down = cells.div_ceil(usize::from(across)).clamp(1, usize::from(most)) as u8;
+        self.cells = (across, down);
+    }
+
+    /// What names it on its preset: the key, with the number of the copy after the first.
+    pub fn id(&self) -> String {
+        if self.copy == 0 { self.key.clone() } else { format!("{}#{}", self.key, u32::from(self.copy) + 1) }
+    }
+
+    /// The label to write in place of the usual one: that of the player, or an empty one where none is shown.
+    pub fn own_label(&self) -> Option<&str> {
+        if self.unlabelled { Some("") } else { Some(self.label.trim()).filter(|label| !label.is_empty()) }
+    }
+
+    /// Its name in the language of this thread: the label of the player, else the usual one.
+    pub fn title(&self) -> String {
+        let own = self.label.trim();
+        if own.is_empty() { self.usual_name() } else { own.to_string() }
+    }
+
+    /// The name it has without a label of the player.
+    pub fn usual_name(&self) -> String {
+        if let Some(entry) = self.entry() {
+            entry.name()
+        } else if let Some(control) = self.control() {
+            control.name()
+        } else {
+            language::t("tm_gruppe")
+        }
     }
 
     pub fn entry(&self) -> Option<&'static Entry> {
@@ -308,17 +385,71 @@ impl Tile {
         controls::of_key(&self.key)
     }
 
-    fn saved(&self) -> String {
+    /// The key, the copy and the size in one word.
+    fn word(&self) -> String {
+        let id = self.id();
         match SIZES.iter().position(|(_, cells)| *cells == self.cells) {
-            Some(0) => self.key.clone(),
-            Some(at) => format!("{}:{}", self.key, SIZES[at].0),
-            None => format!("{}:{}x{}", self.key, self.cells.0, self.cells.1),
+            Some(0) => id,
+            Some(at) => format!("{id}:{}", SIZES[at].0),
+            None => format!("{id}:{}x{}", self.cells.0, self.cells.1),
         }
     }
 
+    /// One word as ever where the tile has nothing of its own, else an object.
+    fn saved(&self) -> Value {
+        let word = Value::str(self.word());
+        let mut fields: Vec<(String, Value)> = Vec::new();
+        if !self.label.trim().is_empty() {
+            fields.push(("titel".into(), Value::str(self.label.trim())));
+        }
+        for (name, on) in
+            [("ohne_titel", self.unlabelled), ("fest", self.pinned), ("versteckt", self.hidden), ("zu", self.folded)]
+        {
+            if on {
+                fields.push((name.into(), Value::Bool(true)));
+            }
+        }
+        if self.is_group() {
+            fields.push(("inhalt".into(), Value::Array(self.inside.iter().map(Tile::saved).collect())));
+        }
+        if fields.is_empty() {
+            return word;
+        }
+        fields.insert(0, ("wert".into(), word));
+        Value::Object(fields)
+    }
+
+    /// A saved tile; `None` for one this version does not know. A group holds no groups.
+    fn of_value(saved: &Value, in_group: bool) -> Option<Tile> {
+        if let Some(word) = saved.as_str() {
+            return Tile::of(word).filter(|tile| !tile.is_group());
+        }
+        let mut tile = Tile::of(saved.get("wert")?.as_str()?)?;
+        if tile.is_group() && in_group {
+            return None;
+        }
+        let is = |name: &str| matches!(saved.get(name), Some(Value::Bool(true)));
+        let label = saved.get("titel").and_then(Value::as_str).unwrap_or("").trim();
+        tile.label = label.chars().filter(|c| !c.is_control()).take(LABEL_MOST).collect();
+        tile.unlabelled = is("ohne_titel");
+        tile.pinned = is("fest");
+        tile.hidden = is("versteckt");
+        if tile.is_group() {
+            tile.folded = is("zu");
+            if let Some(Value::Array(inside)) = saved.get("inhalt") {
+                tile.inside = inside.iter().filter_map(|tile| Tile::of_value(tile, true)).collect();
+            }
+        }
+        Some(tile)
+    }
+
     fn of(saved: &str) -> Option<Tile> {
-        let (key, size) = saved.split_once(':').unwrap_or((saved, SIZES[0].0));
-        if !known(key) {
+        let (id, size) = saved.split_once(':').unwrap_or((saved, SIZES[0].0));
+        let (key, copy) = match id.split_once('#') {
+            Some((key, number)) => (key, number.parse::<u16>().ok().filter(|n| *n >= 2)? - 1),
+            None => (id, 0),
+        };
+        if !known(key) && key != GROUP {
             return None;
         }
         let named = SIZES.iter().find(|(name, _)| *name == size).map(|(_, cells)| *cells);
@@ -326,7 +457,7 @@ impl Tile {
             let cell = |n: &str| n.parse::<u8>().ok().filter(|n| CELLS.contains(n));
             Some((cell(across)?, cell(down)?))
         });
-        Some(Tile { key: key.to_string(), cells: named.or(counted).unwrap_or(SIZES[0].1) })
+        Some(Tile { copy, cells: named.or(counted).unwrap_or(SIZES[0].1), ..Tile::new(key) })
     }
 }
 
@@ -354,7 +485,7 @@ impl Preset {
             tiles: kind
                 .shipped_values()
                 .iter()
-                .map(|key| Tile { key: (*key).to_string(), cells: kind.shipped_cells(key) })
+                .map(|key| Tile { cells: kind.shipped_cells(key), ..Tile::new(key) })
                 .collect(),
             overlay: kind != Kind::Own,
         }
@@ -365,24 +496,177 @@ impl Preset {
         if self.name.trim().is_empty() { language::t(self.kind.text_key()) } else { self.name.clone() }
     }
 
+    /// Every tile, those in a group after their group.
+    pub fn all_tiles(&self) -> impl Iterator<Item = &Tile> {
+        self.tiles.iter().flat_map(|tile| std::iter::once(tile).chain(tile.inside.iter()))
+    }
+
+    /// The tiles that show, without the frames: neither hidden nor in a group that is.
+    pub fn shown_tiles(&self) -> impl Iterator<Item = &Tile> {
+        let open = self.tiles.iter().filter(|tile| !tile.hidden);
+        open.flat_map(|tile| std::iter::once(tile).chain(tile.inside.iter()))
+            .filter(|tile| !tile.hidden && !tile.is_group())
+    }
+
+    /// Whether a value or a button with this key stands on the preset, in a group or not.
     pub fn contains(&self, key: &str) -> bool {
-        self.tiles.iter().any(|t| t.key == key)
+        self.all_tiles().any(|t| t.key == key)
+    }
+
+    /// The tile called `id` ([`Tile::id`]).
+    pub fn tile(&self, id: &str) -> Option<&Tile> {
+        self.all_tiles().find(|tile| tile.id() == id)
+    }
+
+    pub fn tile_mut(&mut self, id: &str) -> Option<&mut Tile> {
+        let (group, at) = self.place(id)?;
+        match group {
+            None => self.tiles.get_mut(at),
+            Some(group) => self.tiles.get_mut(group)?.inside.get_mut(at),
+        }
+    }
+
+    /// Where a tile stands: the place of its group, where it is in one, and its place there.
+    fn place(&self, id: &str) -> Option<(Option<usize>, usize)> {
+        if let Some(at) = self.tiles.iter().position(|tile| tile.id() == id) {
+            return Some((None, at));
+        }
+        self.tiles
+            .iter()
+            .enumerate()
+            .find_map(|(group, tile)| Some((Some(group), tile.inside.iter().position(|tile| tile.id() == id)?)))
+    }
+
+    /// The group a tile stands in.
+    pub fn group_of(&self, id: &str) -> Option<&Tile> {
+        self.tiles.get(self.place(id)?.0?)
+    }
+
+    /// The first copy of `key` that is free.
+    fn free_copy(&self, key: &str) -> u16 {
+        (0..u16::MAX).find(|copy| !self.all_tiles().any(|t| t.key == key && t.copy == *copy)).unwrap_or(u16::MAX)
+    }
+
+    /// Whether the preset takes `more` tiles.
+    fn has_room(&self, more: usize) -> bool {
+        self.all_tiles().count() + more <= TILES_MOST
+    }
+
+    fn take(&mut self, id: &str) -> Option<Tile> {
+        let (group, at) = self.place(id)?;
+        let list = match group {
+            None => &mut self.tiles,
+            Some(group) => &mut self.tiles.get_mut(group)?.inside,
+        };
+        Some(list.remove(at))
+    }
+
+    /// Adds an empty group at the end; its id, `None` where the preset is full.
+    pub fn add_group(&mut self) -> Option<String> {
+        if !self.has_room(1) {
+            return None;
+        }
+        let group = Tile::group(self.free_copy(GROUP), Vec::new());
+        let id = group.id();
+        self.tiles.push(group);
+        Some(id)
+    }
+
+    /// Puts a tile into the group `into`, or into a new one in its place; the id of the group. A group goes into none.
+    pub fn put_in_group(&mut self, id: &str, into: Option<&str>) -> Option<String> {
+        let (from, at) = self.place(id)?;
+        if self.tile(id)?.is_group() {
+            return None;
+        }
+        let Some(into) = into else {
+            if !self.has_room(1) {
+                return None;
+            }
+            let copy = self.free_copy(GROUP);
+            let group = Tile::group(copy, vec![self.take(id)?]);
+            let new = group.id();
+            // In its own place, or right after the group it left.
+            self.tiles.insert(from.map_or(at, |group| group + 1), group);
+            return Some(new);
+        };
+        let to = self.tiles.iter().position(|tile| tile.is_group() && tile.id() == into)?;
+        if from == Some(to) {
+            return None;
+        }
+        let tile = self.take(id)?;
+        // Taking one before it away moved the group.
+        let to = if from.is_none() && at < to { to - 1 } else { to };
+        let group = self.tiles.get_mut(to)?;
+        let fitted = {
+            let mut fitted = group.clone();
+            fitted.fit();
+            fitted.cells == group.cells
+        };
+        group.inside.push(tile);
+        // A size the player chose stays.
+        if fitted {
+            group.fit();
+        }
+        Some(into.to_string())
+    }
+
+    /// Takes a tile out of its group, right after it; `false` where it is in none.
+    pub fn take_out(&mut self, id: &str) -> bool {
+        let Some((Some(group), _)) = self.place(id) else { return false };
+        let Some(tile) = self.take(id) else { return false };
+        self.tiles.insert(group + 1, tile);
+        true
+    }
+
+    /// Takes a group apart: its tiles stand in its place, in their order.
+    pub fn ungroup(&mut self, id: &str) -> bool {
+        let Some(at) = self.tiles.iter().position(|tile| tile.is_group() && tile.id() == id) else { return false };
+        let group = self.tiles.remove(at);
+        self.tiles.splice(at..at, group.inside);
+        true
+    }
+
+    /// A copy of a tile right after it, a group with all it holds; the id of the copy.
+    pub fn duplicate(&mut self, id: &str) -> Option<String> {
+        let (group, at) = self.place(id)?;
+        let copy = self.numbered(self.tile(id)?.clone())?;
+        let new = copy.id();
+        match group {
+            None => self.tiles.insert(at + 1, copy),
+            Some(group) => self.tiles.get_mut(group)?.inside.insert(at + 1, copy),
+        }
+        Some(new)
+    }
+
+    /// The tile and all it holds as copies that are free on this preset; `None` where it has no room for them.
+    fn numbered(&self, mut tile: Tile) -> Option<Tile> {
+        if !self.has_room(1 + tile.inside.len()) {
+            return None;
+        }
+        let mut taken: std::collections::HashSet<String> = self.all_tiles().map(Tile::id).collect();
+        tile.copy = self.free_copy(&tile.key);
+        taken.insert(tile.id());
+        for inner in &mut tile.inside {
+            inner.copy = 0;
+            while !taken.insert(inner.id()) {
+                inner.copy += 1;
+            }
+        }
+        Some(tile)
     }
 
     /// Adds a value or a button at the end; `false` when it is already there or not known.
     pub fn show(&mut self, key: &str) -> bool {
-        if self.contains(key) || !known(key) {
+        if self.contains(key) || !known(key) || !self.has_room(1) {
             return false;
         }
         self.tiles.push(Tile::new(key));
         true
     }
 
-    /// Takes a value away; `false` when it was not there.
-    pub fn hide(&mut self, key: &str) -> bool {
-        let before = self.tiles.len();
-        self.tiles.retain(|t| t.key != key);
-        self.tiles.len() != before
+    /// Takes a tile away, a group with all it holds; `false` when it was not there.
+    pub fn hide(&mut self, id: &str) -> bool {
+        self.take(id).is_some()
     }
 
     /// The buttons that can take the place of a value on this preset, each with the key of that value: both tell the
@@ -400,8 +684,9 @@ impl Preset {
         if self.contains(&key) {
             return false;
         }
-        let Some(tile) = self.tiles.iter_mut().find(|tile| tile.key == value) else { return false };
-        tile.key = key;
+        let Some(id) = self.all_tiles().find(|tile| tile.key == value).map(Tile::id) else { return false };
+        let Some(tile) = self.tile_mut(&id) else { return false };
+        (tile.key, tile.copy) = (key, 0);
         true
     }
 
@@ -427,7 +712,7 @@ impl Preset {
         Value::Object(vec![
             ("art".into(), Value::str(self.kind.saved())),
             ("name".into(), Value::str(self.name.clone())),
-            ("werte".into(), Value::Array(self.tiles.iter().map(|t| Value::str(t.saved())).collect())),
+            ("werte".into(), Value::Array(self.tiles.iter().map(Tile::saved).collect())),
             ("overlay".into(), Value::Bool(self.overlay)),
         ])
     }
@@ -437,10 +722,14 @@ impl Preset {
         let name = value.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let mut tiles: Vec<Tile> = Vec::new();
         if let Some(Value::Array(values)) = value.get("werte") {
-            for tile in values.iter().filter_map(Value::as_str).filter_map(Tile::of) {
-                if !tiles.iter().any(|t| t.key == tile.key) {
-                    tiles.push(tile);
+            // Each id stands once, in the groups too: the first one stays.
+            let mut seen = std::collections::HashSet::new();
+            for mut tile in values.iter().filter_map(|value| Tile::of_value(value, false)) {
+                if seen.len() >= TILES_MOST || !seen.insert(tile.id()) {
+                    continue;
                 }
+                tile.inside.retain(|inner| seen.len() < TILES_MOST && seen.insert(inner.id()));
+                tiles.push(tile);
             }
         }
         let overlay = !matches!(value.get("overlay"), Some(Value::Bool(false)));
