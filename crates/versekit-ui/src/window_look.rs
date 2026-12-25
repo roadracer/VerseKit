@@ -24,11 +24,11 @@ use std::sync::{Arc, OnceLock};
 use egui::{IconData, SystemTheme, ViewportCommand};
 use versekit_core::theme::Scheme;
 
-/// The icon of the program, the picture `assets/icon.png`, decoded once.
+/// The icon of the program, the picture for small sizes `assets/icon-small.png`, decoded once.
 pub fn program_icon() -> Arc<IconData> {
     static ICON: OnceLock<Arc<IconData>> = OnceLock::new();
     Arc::clone(ICON.get_or_init(|| {
-        let picture = include_bytes!("../../../assets/icon.png");
+        let picture = include_bytes!("../../../assets/icon-small.png");
         let icon = image::load_from_memory_with_format(picture, image::ImageFormat::Png).map(|decoded| {
             let rgba = decoded.to_rgba8();
             let (width, height) = rgba.dimensions();
@@ -38,6 +38,9 @@ pub fn program_icon() -> Arc<IconData> {
     }))
 }
 
+/// How many pixels wide the icon of the head bar is: twice its place, for a finer screen.
+const HEAD_BAR: u32 = 32;
+
 /// The icon of the program as a texture of `ctx`, made once per window (the head bar shows it before the name).
 pub fn program_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::unique("versekit-programmsymbol");
@@ -45,7 +48,10 @@ pub fn program_texture(ctx: &egui::Context) -> egui::TextureHandle {
         return texture;
     }
     let icon = program_icon();
-    let picture = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    // Shown at the height of a line: made small with every pixel counted, the graphics card alone would skip most.
+    let whole = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone()).unwrap_or_default();
+    let small = image::imageops::resize(&whole, HEAD_BAR, HEAD_BAR, image::imageops::FilterType::Lanczos3);
+    let picture = egui::ColorImage::from_rgba_unmultiplied([HEAD_BAR as usize; 2], small.as_raw());
     let texture = ctx.load_texture("versekit-programmsymbol", picture, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
     texture
@@ -87,8 +93,8 @@ mod tests {
     #[test]
     fn every_window_gets_the_icon_of_the_program_and_not_the_one_of_eframe() {
         let icon = program_icon();
-        assert_eq!((icon.width, icon.height), (256, 256));
-        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        assert_eq!((icon.width, icon.height), (128, 128));
+        assert_eq!(icon.rgba.len(), 128 * 128 * 4);
         assert!(icon.rgba.chunks(4).any(|pixel| pixel[3] > 0), "the picture is not empty");
         assert!(Arc::ptr_eq(&icon, &program_icon()), "decoded once");
     }

@@ -71,6 +71,7 @@ pub mod value_source;
 pub mod values;
 mod values_read;
 pub mod values_store;
+pub mod wardrobe;
 pub mod wikelo;
 pub mod wikelo_stock;
 

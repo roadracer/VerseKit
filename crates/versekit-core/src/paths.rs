@@ -1997,7 +1997,7 @@ impl Paths {
         let s = Value::str;
         vec![
             ("spiel_ordner".into(), s("")),
-            ("sprache".into(), s("auto")),
+            ("sprache".into(), s("ru")),
             ("pruefintervall_sekunden".into(), Value::int(3)),
             ("signalton".into(), Value::Bool(true)),
             ("deckkraft_prozent".into(), Value::int(93)),

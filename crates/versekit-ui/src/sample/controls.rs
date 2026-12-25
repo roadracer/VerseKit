@@ -34,8 +34,6 @@ use crate::widgets::{self, ButtonKind};
 
 /// Where the Discord button leads.
 pub(super) const DISCORD_URL: &str = versekit_core::hobosec::DISCORD;
-/// Where the donate button leads.
-pub(super) const KOFI_URL: &str = "https://ko-fi.com/xharig";
 
 /// The pages of the settings that became a card or a part of another page: (old page, text key of the title of that
 /// card or the heading of that part).
@@ -1146,28 +1144,13 @@ pub(in crate::sample) mod tests {
     }
 
     #[test]
-    fn the_donate_texts_name_the_recipient_and_say_nobody_gains_from_it() {
-        let _language = crate::language_lock();
-        for choice in [language::Choice::De, language::Choice::En] {
-            language::set_thread_language(choice);
-            for key in ["hf_kofi_tipp", "hf_kofi_auf"] {
-                let text = language::t(key);
-                assert!(text.contains("Xharig") && text.contains("RSI") && text.contains("CIG"), "{key}: {text}");
-            }
-        }
-    }
-
-    #[test]
-    fn discord_and_donate_open_their_addresses_and_say_when_they_cannot() {
+    fn discord_opens_its_address_and_says_when_it_cannot() {
         let _language = crate::language_lock();
         let mut bench = preview();
         bench.page.open_url = opens;
         bench.click(&language::t("hf_discord"));
         assert_eq!(opened(), ["https://discord.gg/K8ECyhf4"], "Discord leads to the address of 4.12");
         assert_eq!(bench.notice(), Some(language::t("hf_discord_auf")), "it says that the browser opens");
-        bench.click(&language::t("hf_kofi"));
-        assert_eq!(opened(), ["https://discord.gg/K8ECyhf4", "https://ko-fi.com/xharig"]);
-        assert_eq!(bench.notice(), Some(language::t("hf_kofi_auf")));
         // Nothing could open it: the address is named in the notice.
         bench.page.open_url = opens_not;
         bench.click(&language::t("hf_discord"));

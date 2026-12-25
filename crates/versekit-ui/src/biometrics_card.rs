@@ -20,7 +20,9 @@
 //! that bed beside it and a cross over a severe injury (bed 1); the bed of the worst injury below it, a
 //! strip of five small fields (health, body temperature, pulse, oxygen, intoxication) under it. It stands at the top
 //! left of the board of the telemetry in the size the player drags it to; a smaller card shows the values beside the
-//! figure or the figure alone.
+//! figure or the figure alone. A large card shows the figure as a projection, with the health as a ring and the trace of
+//! the pulse below it. While the player sits in a ship or a ground vehicle the large card shows that instead, with its
+//! hull and its shields; a button in the corner changes to the figure and back.
 
 use std::time::Instant;
 
@@ -35,6 +37,8 @@ use versekit_core::theme::Scheme;
 
 use crate::telemetry_board::{gauge_of, tone_colour};
 use crate::{color, widgets};
+
+mod hologram;
 
 /// The figure is drawn on a grid this wide and high, then scaled into its place.
 const GRID: (f32, f32) = (100.0, 220.0);
@@ -267,6 +271,11 @@ fn figure_with_line(ui: &mut Ui, scheme: &Scheme, body: &Body, health: Option<f6
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     figure_at(ui, scheme, rect, body, health, limits);
+    worst_bed(ui, scheme, body);
+}
+
+/// The bed the worst injury needs, nothing while unhurt.
+fn worst_bed(ui: &mut Ui, scheme: &Scheme, body: &Body) {
     if let Some(worst) = body.worst() {
         let tint = color(tone_colour(scheme, tier_tone(worst)));
         ui.vertical_centered(|column| {
@@ -275,11 +284,97 @@ fn figure_with_line(ui: &mut Ui, scheme: &Scheme, body: &Body, health: Option<f6
     }
 }
 
+/// The class of the ship or ground vehicle the player sits in.
+fn boarded(state: &State, now: Instant) -> Option<String> {
+    use versekit_core::streamdeck::Seat;
+    use versekit_core::telemetry::catalog::Reading;
+    if matches!(Seat::of(state, now)?, Seat::None) {
+        return None;
+    }
+    match state.read_key("schiff_klasse", now)? {
+        Reading::Text(class) if !class.is_empty() => Some(class),
+        _ => None,
+    }
+}
+
+/// `ANVL_Lightning_F8C` → `Lightning F8C`: without the maker.
+fn ship_said(class: &str) -> String {
+    class.split_once('_').map_or(class, |(_, rest)| rest).replace('_', " ")
+}
+
+/// The title of the card and, in a ship, the button that changes between the ship and the figure. Gives how far the
+/// model of the ship reaches when the ship is to be shown.
+fn headline(ui: &mut Ui, scheme: &Scheme, class: Option<&str>) -> Option<[f32; 3]> {
+    let id = egui::Id::unique("biometrie-figur-im-schiff");
+    let half = class.and_then(|class| crate::projection::board(ui.ctx(), class));
+    let figure = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    let ship = half.filter(|_| !figure);
+    let title = class.filter(|_| ship.is_some()).map_or_else(|| t("tm_bio_titel"), ship_said);
+    let place = ui.available_rect_before_wrap();
+    if half.is_some() {
+        let size = widgets::ICON_BUTTON_SIZE;
+        let corner = Rect::from_min_size(egui::pos2(place.right() - size, place.top() - 4.0), egui::Vec2::splat(size));
+        let mut button = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+        let (icon, key) = if figure { ("rocket", "tm_bio_zum_schiff") } else { ("user", "tm_bio_zur_figur") };
+        if widgets::icon_button(&mut button, scheme, icon, &t(key)).clicked() {
+            ui.data_mut(|data| data.insert_temp(id, !figure));
+        }
+        let width = (place.width() - size - STRIP_GAP).max(1.0);
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(egui::Label::new(RichText::new(title).strong().color(color(scheme.fg))).truncate());
+        });
+    } else {
+        ui.add(egui::Label::new(RichText::new(title).strong().color(color(scheme.fg))).truncate());
+    }
+    ship
+}
+
+/// The ship, `height` high with the hull and the shields as numbers below it, and the bed the player needs.
+fn ship_with_lines(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    (class, half): (&str, [f32; 3]),
+    body: &Body,
+    (state, now, limits): (&State, Instant, &Limits),
+    height: f32,
+) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let share = |key: &str| state.read_key(key, now).and_then(|r| r.number()).filter(|v| v.is_finite());
+    let tone = |share: f64| health_tint(scheme, Some(share), limits);
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let place = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - line));
+    let shields = ["schild_vorn", "schild_hinten", "schild_links", "schild_rechts"]
+        .map(|key| share(key).map(|share| (share, tone(share))));
+    hologram::ship(ui, scheme, place, half, health_tint(scheme, share("zustand"), limits), shields);
+    let mut said = vec![ship_said(class)];
+    let mut row = egui::text::LayoutJob::default();
+    for key in ["zustand", "schilde"] {
+        let (Some(entry), Some(share)) = (catalog::entry(key), share(key)) else { continue };
+        let value = format!("{} %", (share * 100.0).round() as i64);
+        let format = |tint| egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), tint);
+        let gap = if row.is_empty() { 0.0 } else { 14.0 };
+        row.append(&entry.name(), gap, format(color(scheme.sub)));
+        row.append(&value, 5.0, format(tone(share)));
+        said.push(format!("{}: {value}", entry.name()));
+    }
+    let row = ui.painter().layout_job(row);
+    let at = egui::pos2(rect.center().x - row.size().x / 2.0, place.bottom());
+    ui.painter().galley(at, row, color(scheme.fg));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, said.join(", ")));
+    worst_bed(ui, scheme, body);
+}
+
 /// The figure in `rect`, named with the health, each piece naming itself and what it needs on hover.
 fn figure_at(ui: &mut Ui, scheme: &Scheme, rect: Rect, body: &Body, health: Option<f64>, limits: &Limits) {
     let response = ui.interact(rect, ui.make_persistent_id("biometrie-figur"), Sense::hover());
     let tint = health_tint(scheme, health, limits);
-    let pieces = figure(ui, scheme, rect, tint, body);
+    let pieces = if rect.height() >= PROJECTED_FROM {
+        hologram::model(ui, scheme, rect, tint, body, &response)
+            .unwrap_or_else(|| hologram::figure(ui, scheme, rect, tint, body))
+    } else {
+        figure(ui, scheme, rect, tint, body)
+    };
     let name = figure_name(health);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
     // Each piece names itself and what it needs on hover.
@@ -415,7 +510,11 @@ fn strip_plan(
     width: f32,
     named: bool,
 ) -> StripPlan {
-    let fields = strip_values(scheme, state, now, limits);
+    plan_of(ui, strip_values(scheme, state, now, limits), width, named)
+}
+
+/// How `fields` stand in `width`, the names above the values or not.
+fn plan_of(ui: &Ui, fields: Vec<StripValue>, width: f32, named: bool) -> StripPlan {
     let measure = |text: RichText, style: egui::TextStyle| {
         egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x
     };
@@ -510,9 +609,18 @@ const SIDE_GAP: f32 = 2.0;
 /// The least height the figure keeps above the strip; with less room the card shows the figure alone.
 const FIGURE_WITH_STRIP: f32 = 90.0;
 
+/// The figure is a projection from this height on; a smaller one stays flat, its parts told apart by colour.
+const PROJECTED_FROM: f32 = 150.0;
+/// The least place that shows the health as a ring and the trace of the pulse under the figure.
+const FULL_FROM: egui::Vec2 = egui::vec2(200.0, 330.0);
+/// How high the row of the ring and the trace is.
+const VITALS_TALL: f32 = 58.0;
+
 /// How [`fit`] fills a place of `size`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
+    /// The title, the figure as a projection, the bed, the health as a ring, the pulse with its trace, the other values.
+    Full,
     /// The figure, the bed and the strip with the names above the values.
     Named,
     /// The figure, the bed and the strip with the symbols beside the values, the names on hover.
@@ -553,6 +661,24 @@ pub fn fit(
         if line.rows.len() > 2 || line.size().x > width { f32::INFINITY } else { line.size().y + spacing }
     });
     let room = |plan: &StripPlan| rect.height() - plan.total() - bed - spacing;
+    if rect.width() >= FULL_FROM.x && rect.height() >= FULL_FROM.y && bed.is_finite() {
+        let mut fields = strip_values(scheme, state, now, limits);
+        fields.retain(|(entry, ..)| entry.key != "gesundheit" && entry.key != "puls");
+        let plan = plan_of(&inner, fields, width, false);
+        let title = inner.text_style_height(&egui::TextStyle::Body) + spacing;
+        let figure_room = room(&plan) - title - VITALS_TALL - spacing;
+        if plan.fits(width) && figure_room >= PROJECTED_FROM {
+            let class = boarded(state, now);
+            let ship = headline(&mut inner, scheme, class.as_deref());
+            match class.as_deref().zip(ship) {
+                Some(ship) => ship_with_lines(&mut inner, scheme, ship, body, (state, now, limits), figure_room),
+                None => figure_with_line(&mut inner, scheme, body, health, limits, figure_room),
+            }
+            vitals_row(&mut inner, scheme, state, now, limits, health);
+            draw_strip(&mut inner, scheme, plan, width);
+            return Fill::Full;
+        }
+    }
     let named = strip_plan(&inner, scheme, state, now, limits, width, true);
     let chosen = if named.rows.len() <= 2 && named.fits(width) && room(&named) >= FIGURE_WITH_STRIP {
         Some(named)
@@ -575,6 +701,70 @@ pub fn fit(
             figure_alone(&mut inner, scheme, rect, body, health, limits, &alone_hint(body, health, &values));
             Fill::Alone
         }
+    }
+}
+
+/// The health as a ring with its number, and beside it the pulse large with its trace.
+fn vitals_row(ui: &mut Ui, scheme: &Scheme, state: &State, now: Instant, limits: &Limits, health: Option<f64>) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), VITALS_TALL), Sense::hover());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let said = |key: &str| {
+        let entry = catalog::entry(key)?;
+        let shown = state.read(entry, now).map_or_else(|| "–".to_string(), |r| catalog::shown(entry, &r));
+        Some(format!("{}: {shown}", entry.name()))
+    };
+    let name_place = |ui: &mut Ui, key: &'static str, place: Rect| {
+        let Some(said) = said(key) else { return };
+        let response = ui.interact(place, ui.make_persistent_id(("biometrie-wert", key)), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+        response.on_hover_text(&said);
+    };
+    let ring = Rect::from_min_size(rect.min, egui::Vec2::splat(VITALS_TALL));
+    let radius = VITALS_TALL / 2.0 - 4.0;
+    let tint = health_tint(scheme, health, limits);
+    let around = |from: f32, to: f32| -> Vec<Pos2> {
+        let angle =
+            |i: usize| std::f32::consts::TAU * (from + (to - from) * i as f32 / 60.0) - std::f32::consts::FRAC_PI_2;
+        (0..=60).map(|i| ring.center() + egui::Vec2::angled(angle(i)) * radius).collect()
+    };
+    ui.painter().circle_stroke(ring.center(), radius, Stroke::new(4.0, color(crate::tiles::bar_track(scheme))));
+    if let Some(share) = health.filter(|share| *share > 0.0) {
+        ui.painter().add(egui::Shape::line(around(0.0, share.clamp(0.0, 1.0) as f32), Stroke::new(4.0, tint)));
+    }
+    let percent = health.map_or_else(|| "–".to_string(), |h| format!("{}", (h * 100.0).round() as i64));
+    let number = ui.painter().layout_no_wrap(percent, crate::fonts::bold(crate::HEADING_SIZE), color(scheme.fg));
+    let at = ring.center() - vec2(number.size().x / 2.0, number.size().y / 2.0 + 5.0);
+    ui.painter().galley(at, number, color(scheme.fg));
+    ui.painter().text(
+        ring.center() + vec2(0.0, 11.0),
+        egui::Align2::CENTER_CENTER,
+        "%",
+        small.clone(),
+        color(scheme.sub),
+    );
+    name_place(ui, "gesundheit", ring);
+    let rest = Rect::from_min_max(egui::pos2(ring.right() + 10.0, rect.top()), rect.max);
+    let Some(entry) = catalog::entry("puls") else { return };
+    let beats = state.read(entry, now).and_then(|r| r.number()).filter(|v| v.is_finite() && *v > 0.0);
+    let shown = beats.map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
+    let ink = color(scheme.fg);
+    let name = ui.painter().layout_no_wrap(entry.name(), small.clone(), color(scheme.sub));
+    let value = ui.painter().layout_no_wrap(shown, crate::fonts::bold(crate::HEADING_SIZE * 1.35), ink);
+    let unit = ui.painter().layout_no_wrap("bpm".to_string(), small, color(scheme.sub));
+    let top = rest.top() + ((rest.height() - name.size().y - value.size().y) / 2.0).max(0.0);
+    let (line, bottom) = (top + name.size().y, top + name.size().y + value.size().y);
+    let end = rest.left() + value.size().x + 4.0 + unit.size().x;
+    let begin = (rest.left() + name.size().x).max(end) + 10.0;
+    ui.painter().galley(egui::pos2(rest.left(), top), name, ink);
+    ui.painter().galley(egui::pos2(rest.left() + value.size().x + 4.0, bottom - unit.size().y - 3.0), unit, ink);
+    ui.painter().galley(egui::pos2(rest.left(), line), value, ink);
+    name_place(ui, "puls", rest);
+    if let Some(beats) = beats
+        && rest.right() - begin >= 30.0
+    {
+        let place =
+            Rect::from_min_max(egui::pos2(begin, rest.top() + 8.0), egui::pos2(rest.right(), rest.bottom() - 8.0));
+        hologram::pulse_trace(ui, scheme, place, beats, color(scheme.accent));
     }
 }
 
@@ -868,7 +1058,7 @@ mod tests {
                 (egui::vec2(220.0, 110.0), Some(Fill::Side)),
                 (egui::vec2(220.0, 226.0), None),
                 (egui::vec2(240.0, 300.0), None),
-                (egui::vec2(460.0, 460.0), Some(Fill::Named)),
+                (egui::vec2(460.0, 460.0), Some(Fill::Full)),
             ];
             for (size, expected) in sizes {
                 let place = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), size);

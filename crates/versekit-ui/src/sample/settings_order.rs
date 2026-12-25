@@ -322,7 +322,7 @@ fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
         let mut bench = Bench::new(page);
         let connection = bench.settle();
         assert!(shows(&connection, hobosec::NAME) && shows(&connection, hobosec::ORG), "{connection:?}");
-        for key in ["k_basetool_verbindung", "s_os_adresse", "s_uex_token", "hf_kofi", "s_scmdb"] {
+        for key in ["k_basetool_verbindung", "s_os_adresse", "s_uex_token", "s_scmdb"] {
             assert!(!shows(&connection, &t(key)), "{key} still visible");
         }
         bench.page.go_to("hf_allgemein");

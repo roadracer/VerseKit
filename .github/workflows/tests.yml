@@ -1,5 +1,5 @@
-# The tests of the crates that need no window, for the badge in the README: every push to main and every pull
-# request. No secret is used (p4kx, which cargo resolves with the workspace, is public), so it runs for forks too.
+# The tests of the crates that need no window. Started by hand only: the levels of testing are in AGENTS.md.
+# No secret is used (p4kx, which cargo resolves with the workspace, is public), so it runs for forks too.
 #
 # Rules of this file as in release.yml: actions pinned to a commit, the job only reads the repository, no ${{ }}
 # inside `run:`.
@@ -7,9 +7,6 @@
 name: Тесты
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 env:

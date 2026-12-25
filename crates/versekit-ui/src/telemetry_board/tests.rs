@@ -222,8 +222,8 @@ fn the_biometrics_card_shows_the_figure_its_injuries_and_the_values_beside_it() 
     assert!(has_text(&nodes, &hurt("tm_bio_rumpf", 2)), "chest and belly are the torso");
     assert!(has_text(&nodes, &tf("tm_bio_heil", &[("0", Arg::from(t("tm_bio_kopf")))])), "an unhurt part says so");
     assert!(has_text(&nodes, &tf("tm_bio_bett", &[("0", Arg::from(2))])), "the worst injury below the figure");
-    // The strip under the figure begins with health, body temperature, pulse, side by side; no large tiles from the
-    // start.
+    // Under the figure the ring of the health and the pulse with its trace stand side by side, the strip of the other
+    // values below them; no large tiles from the start.
     let figure = find(&nodes, Role::Image, &figure_name).unwrap();
     let field = |key: &str| {
         let name = t(key);
@@ -231,8 +231,8 @@ fn the_biometrics_card_shows_the_figure_its_injuries_and_the_values_beside_it() 
     };
     let (health, pulse, warmth) =
         (field("tm_w_gesundheit").unwrap(), field("tm_w_puls").unwrap(), field("tm_w_koerpertemperatur").unwrap());
-    assert!(health.y > figure.y && (health.y - pulse.y).abs() < 1.0 && (pulse.y - warmth.y).abs() < 1.0);
-    assert!(health.x < warmth.x && warmth.x < pulse.x, "{health:?} {warmth:?} {pulse:?}");
+    assert!(health.y > figure.y && (health.y - pulse.y).abs() < 1.0 && warmth.y > pulse.y);
+    assert!(health.x < pulse.x, "{health:?} {pulse:?}");
     assert!(board.card.left.is_empty() && board.card.right.is_empty());
     // Switched off, the card goes; switched on, it comes back.
     let switch = find(&nodes, Role::CheckBox, &t("tm_bio_zeigen"))
@@ -692,6 +692,87 @@ fn the_location_tile_in_pictures() {
     if let Some(path) = keep(&image, "standort-kachel.png") {
         eprintln!("picture: {}", path.display());
     }
+}
+
+/// The three presets as pictures, in Russian (the longest names), and the tiles of values that are low, empty or at an
+/// end of their scale in several sizes: kept where `VERSEKIT_PICTURES` names a folder.
+#[test]
+fn the_presets_and_the_states_of_the_tiles_in_pictures() {
+    use crate::test_picture::{dark_and_light, frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let usual = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    for scheme in [usual, dark_and_light()[1]] {
+        // A context of its own for each picture: the pictures keep no textures between them.
+        let fresh = || {
+            let ctx = egui::Context::default();
+            crate::install(&ctx);
+            crate::apply(&ctx, scheme);
+            ctx
+        };
+        let words = texts();
+        let large = t("s_ke_gross");
+        let tile_texts = TileTexts {
+            unpin: &words[0],
+            swap: &words[1],
+            size: &words[2],
+            hide: &words[3],
+            hidden: &words[4],
+            keys: &words[5],
+            sizes: [&words[6], &words[7], &words[8], &large],
+        };
+        for preset in 0..3 {
+            let mut board = TelemetryBoard::sample();
+            board.chosen = preset;
+            let ctx = fresh();
+            // A minute of made-up values behind the ones of the sample, so the trails show.
+            for (key, now, swing) in [("tempo", 123.0, 60.0), ("g_kraft", 6.4, 3.0), ("puls", 92.0, 14.0)] {
+                let entry = catalog::entry(key).expect("entry");
+                let trail: Vec<(f64, f32)> = (0..=110)
+                    .map(|i| {
+                        let back = (110 - i) as f32 / 110.0;
+                        let wave = (back * 9.0).sin() * 0.6 + (back * 23.0).sin() * 0.25;
+                        (-f64::from(back) * 55.0, now + swing * wave)
+                    })
+                    .collect();
+                ctx.data_mut(|data| data.insert_temp(trail_id(entry), trail));
+            }
+            let image = frame(&ctx, scheme, egui::vec2(1180.0, 760.0), 1.0, |ui| {
+                board.show_tabs(ui, scheme);
+                board.show(ui, scheme, &tile_texts);
+            });
+            assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)), "{}: drawn", scheme.id);
+            keep(&image, &format!("telemetrie-preset-{preset}-{}.png", scheme.id));
+        }
+        let states: [(&str, Option<Reading>); 10] = [
+            ("schilde", Some(Reading::Number(0.62))),
+            ("zustand", Some(Reading::Number(0.09))),
+            ("wasserstoff", Some(Reading::Number(0.18))),
+            ("quantum", Some(Reading::Number(0.33))),
+            ("tempo", Some(Reading::Number(1234.0))),
+            ("aussentemperatur", Some(Reading::Number(-88.0))),
+            ("druck", Some(Reading::Number(0.0))),
+            ("puls", None),
+            ("kompass", Some(Reading::Number(332.1))),
+            ("konto", Some(Reading::Whole(987_654_321))),
+        ];
+        let image = frame(&fresh(), scheme, egui::vec2(1500.0, 700.0), 1.0, |ui| {
+            for (width, height) in [(138.0, 138.0), (138.0, 70.0), (66.0, 66.0), (138.0, 284.0)] {
+                ui.horizontal_top(|row| {
+                    for (key, reading) in &states {
+                        let (rect, _) = row.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+                        let line = Stroke::new(1.0, color(scheme.line));
+                        row.painter().rect(rect, 6.0, color(scheme.surface), line, egui::StrokeKind::Inside);
+                        let mut tile = row.new_child(egui::UiBuilder::new().max_rect(rect.shrink(5.0)));
+                        let entry = catalog::entry(key).expect("entry");
+                        reading_tile(&mut tile, scheme, entry, reading.clone(), &Limits::default());
+                    }
+                });
+            }
+        });
+        keep(&image, &format!("telemetrie-zustaende-{}.png", scheme.id));
+    }
+    set_thread_language(Choice::De);
 }
 
 /// The card snaps to halves of a cell across and down, within its steps.

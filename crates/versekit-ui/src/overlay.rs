@@ -1822,6 +1822,15 @@ fn value_row(ui: &mut Ui, s: &Scheme, tile: &DashTile, rect: Rect, place: usize,
     out.tile_rects.push(rect);
     let radius = crate::control_radius(s);
     ui.painter().rect(rect, radius, color(s.surface), Stroke::new(1.0, color(s.line)), StrokeKind::Inside);
+    crate::telemetry_board::alert_ground(ui, s, rect.shrink(1.0), tile.gauge);
+    if let Some(gauge @ versekit_core::telemetry::look::Gauge::Fill { .. }) = tile.gauge {
+        // The share as a thin line along the bottom of the row.
+        let line = Rect::from_min_max(
+            pos2(rect.left() + 5.0, rect.bottom() - 3.0),
+            pos2(rect.right() - 5.0, rect.bottom() - 1.0),
+        );
+        crate::telemetry_board::gauge_bar(ui, s, line, gauge, false);
+    }
     let inner = rect.shrink2(vec2(6.0, 2.0));
     if let Some(lamps) = tile.lamps {
         let time = ui.input(|i| i.time);
@@ -1886,6 +1895,7 @@ fn mini_tile(ui: &mut Ui, s: &Scheme, tile: &DashTile, rect: Rect, place: usize,
     out.tile_rects.push(rect);
     let radius = crate::control_radius(s);
     ui.painter().rect(rect, radius, color(s.surface), Stroke::new(1.0, color(s.line)), StrokeKind::Inside);
+    crate::telemetry_board::alert_ground(ui, s, rect.shrink(1.0), tile.gauge);
     // The ring with its mark stays clear of the edge of the tile at every value.
     let reach = crate::telemetry_board::RING_REACH;
     let center = pos2(rect.center().x, rect.top() + 4.0 + reach + MINI_RING);
@@ -2214,6 +2224,58 @@ mod tests {
             waiting: None,
             names: false,
             rows: false,
+        }
+    }
+
+    /// A value that runs low tints its small tile and its row, one that is well does not; the pictures are kept where
+    /// `VERSEKIT_PICTURES` names a folder.
+    #[test]
+    fn a_value_that_runs_low_tints_its_tile_and_its_row() {
+        use crate::test_picture::{dark_and_light, frame, keep};
+        let _language = crate::language_lock();
+        language::set_thread_language(language::Choice::De);
+        let (rows, status) = (rows(), Message::Plain("Status".into()));
+        let tile = |name: &str, share: f32, tone: GaugeTone| DashTile {
+            icon: "heart-pulse",
+            name: name.into(),
+            value: format!("{:.0} %", share * 100.0),
+            gauge: Some(Gauge::Fill { share, tone }),
+            lamps: None,
+            whole: None,
+            text: false,
+        };
+        for scheme in dark_and_light() {
+            for rows_view in [true, false] {
+                let picture = |low: bool| {
+                    let ctx = egui::Context::default();
+                    crate::install(&ctx);
+                    crate::apply(&ctx, scheme);
+                    let (share, tone) = if low { (0.09, GaugeTone::Red) } else { (0.97, GaugeTone::Accent) };
+                    let board = Dashboard {
+                        tiles: vec![
+                            tile("Gesundheit", share, tone),
+                            tile("Sauerstoff", 0.18, GaugeTone::Orange),
+                            tile("Durst", 0.62, GaugeTone::Accent),
+                        ],
+                        rows: rows_view,
+                        ..dashboard()
+                    };
+                    let mut shown = view(scheme, &rows, &status, Shown::Open);
+                    shown.dashboard = Some(&board);
+                    shown.parts = Parts::only(Pane::Dashboard);
+                    frame(&ctx, scheme, vec2(420.0, 170.0), 2.0, |ui| {
+                        show(ui, &shown);
+                    })
+                };
+                let (well, low) = (picture(false), picture(true));
+                let tint = color(scheme.surface.mix(scheme.red, 0.12));
+                let tinted = |image: &image::RgbaImage| {
+                    image.pixels().filter(|p| p.0[..3] == [tint.r(), tint.g(), tint.b()]).count()
+                };
+                assert!(tinted(&low) > 200, "{} {rows_view}: the low value is tinted", scheme.id);
+                assert_eq!(tinted(&well), 0, "{} {rows_view}: a value that is well is not", scheme.id);
+                keep(&low, &format!("overlay-alarm-{}-{rows_view}.png", scheme.id));
+            }
         }
     }
 

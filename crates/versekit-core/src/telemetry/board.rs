@@ -95,19 +95,19 @@ impl Kind {
             ],
             Kind::Flight => &[
                 "tempo",
-                "radarhoehe",
                 "zustand",
                 "schilde",
                 "wasserstoff",
                 "quantum",
                 "g_kraft",
                 "modus",
-                "warn_tafel",
                 "taeuschkoerper",
                 "stoerer",
+                "warn_tafel",
+                "quantum_ziel",
                 "quantum_status",
                 "quantum_ankunft",
-                "quantum_ziel",
+                "radarhoehe",
             ],
             Kind::OnFoot => &[
                 "gesundheit",
@@ -115,7 +115,11 @@ impl Kind {
                 "puls",
                 "koerpertemperatur",
                 "aussentemperatur",
+                "ort",
+                "hunger",
+                "durst",
                 "druck",
+                "schwerkraft",
                 "atemluft",
                 "strahlung",
             ],
@@ -123,17 +127,69 @@ impl Kind {
         }
     }
 
+    /// The cells a value of a shipped preset starts with. Beside the biometrics card as shipped, on a window of usual
+    /// width, each preset fills three whole rows: the speed large, what matters most wide, the rest on one cell.
+    fn shipped_cells(self, key: &str) -> (u8, u8) {
+        match (self, key) {
+            (Kind::Flight, "tempo") => (2, 2),
+            (Kind::Flight, "warn_tafel" | "quantum_ziel") | (Kind::General, _) => (2, 1),
+            (Kind::OnFoot, "gesundheit" | "sauerstoff" | "puls" | "koerpertemperatur" | "aussentemperatur" | "ort") => {
+                (2, 1)
+            }
+            _ => SIZES[0].1,
+        }
+    }
+
     /// The values the shipped preset had before: a preset saved exactly so was never changed by the player and gets
     /// the values it ships with now. Each list holds only values the list of now still has.
     fn earlier_values(self) -> &'static [&'static [&'static str]] {
         match self {
-            Kind::General => &[&["konto", "gesundheit", "sauerstoff", "hunger", "durst", "aussentemperatur"]],
-            Kind::Flight => {
-                &[&["tempo", "radarhoehe", "zustand", "schilde", "wasserstoff", "quantum", "g_kraft", "modus"]]
-            }
-            Kind::OnFoot => {
-                &[&["gesundheit", "sauerstoff", "puls", "koerpertemperatur", "aussentemperatur", "druck", "atemluft"]]
-            }
+            Kind::General => &[
+                &["konto", "gesundheit", "sauerstoff", "hunger", "durst", "aussentemperatur"],
+                &[
+                    "konto",
+                    "gesundheit",
+                    "sauerstoff",
+                    "hunger",
+                    "durst",
+                    "aussentemperatur",
+                    "straftat",
+                    "hoheitsgebiet",
+                    "schutzzone",
+                ],
+            ],
+            Kind::Flight => &[
+                &["tempo", "radarhoehe", "zustand", "schilde", "wasserstoff", "quantum", "g_kraft", "modus"],
+                &[
+                    "tempo",
+                    "radarhoehe",
+                    "zustand",
+                    "schilde",
+                    "wasserstoff",
+                    "quantum",
+                    "g_kraft",
+                    "modus",
+                    "warn_tafel",
+                    "taeuschkoerper",
+                    "stoerer",
+                    "quantum_status",
+                    "quantum_ankunft",
+                    "quantum_ziel",
+                ],
+            ],
+            Kind::OnFoot => &[
+                &["gesundheit", "sauerstoff", "puls", "koerpertemperatur", "aussentemperatur", "druck", "atemluft"],
+                &[
+                    "gesundheit",
+                    "sauerstoff",
+                    "puls",
+                    "koerpertemperatur",
+                    "aussentemperatur",
+                    "druck",
+                    "atemluft",
+                    "strahlung",
+                ],
+            ],
             Kind::Own => &[],
         }
     }
@@ -192,7 +248,11 @@ impl Preset {
         Preset {
             kind,
             name: String::new(),
-            tiles: kind.shipped_values().iter().map(|k| Tile::new(k)).collect(),
+            tiles: kind
+                .shipped_values()
+                .iter()
+                .map(|key| Tile { key: (*key).to_string(), cells: kind.shipped_cells(key) })
+                .collect(),
             overlay: kind != Kind::Own,
         }
     }

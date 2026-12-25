@@ -219,10 +219,11 @@ fn truthy(value: &Value) -> bool {
 /// The choice stored in the settings (`language.chosen()`).
 ///
 /// ⚠ A non-empty value that is not text (a number, `true`) makes Python raise;
-/// here it counts as `auto`.
+/// here it counts as `auto`. Nothing stored means Russian, the language HoboKit starts in.
 pub fn choice_of(settings: &Map) -> Choice {
     let value = settings.iter().find(|(k, _)| k == "sprache").map(|(_, v)| v);
-    let Some(Value::Str(text)) = value.filter(|v| truthy(v)) else { return Choice::Auto };
+    let Some(value) = value else { return Choice::Ru };
+    let Some(Value::Str(text)) = Some(value).filter(|v| truthy(v)) else { return Choice::Auto };
     match py_strip(text).to_lowercase().as_str() {
         "de" => Choice::De,
         "en" => Choice::En,
@@ -889,7 +890,7 @@ mod tests {
         assert_eq!(choice_of(&with(Value::str(" RU\n"))), Choice::Ru);
         assert_eq!(choice_of(&with(Value::str("fr"))), Choice::Auto);
         assert_eq!(choice_of(&with(Value::int(1))), Choice::Auto);
-        assert_eq!(choice_of(&Vec::new()), Choice::Auto);
+        assert_eq!(choice_of(&Vec::new()), Choice::Ru);
     }
 
     #[test]

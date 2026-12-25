@@ -39,6 +39,9 @@
 //! closing the overlay closes it too. The overlay is the way in: it starts
 //! this window when its button finds none.
 
+// No console beside the window of a release build.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use versekit_core::paths::{Host, Paths};
 use versekit_core::{font_size, screen, theme, writeguard};
 use versekit_ui::sample::{MainSignals, SamplePage};
@@ -53,6 +56,7 @@ impl eframe::App for Preview {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // File dialogs open above this window.
         versekit_ui::file_dialog::remember_parent(frame);
+        versekit_ui::projection::remember_renderer(frame);
         self.signals.apply(ui.ctx(), &mut self.page);
         self.page.show(ui);
     }
@@ -89,11 +93,15 @@ fn main() -> eframe::Result {
     }
     let page = paths.map(SamplePage::with_settings);
     let title = match (&root, &page) {
-        (None, _) => "VerseKit 5 · Vorschau (Beispielinhalte, nichts wird gespeichert)",
-        (Some(_), Some(_)) => "VerseKit 5 · Vorschau (Einstellungen in der Testkopie)",
-        (Some(_), None) => "VerseKit 5 · Vorschau (Testkopie nicht gefunden, nichts wird gespeichert)",
+        (None, _) => "HoboKit · Предпросмотр (примерные данные, ничего не сохраняется)",
+        (Some(_), Some(_)) => "HoboKit · Предпросмотр (настройки в тестовой копии)",
+        (Some(_), None) => "HoboKit · Предпросмотр (тестовая копия не найдена, ничего не сохраняется)",
     };
-    let mut page = page.unwrap_or_else(SamplePage::preview);
+    let mut page = page.unwrap_or_else(|| {
+        // The sample page starts in Russian and names no made-up update.
+        versekit_core::language::set_language(versekit_core::language::Choice::Ru);
+        SamplePage::preview_still()
+    });
     // The settings file may lie on a network share: written in a thread of its own.
     page.write_in_background();
     // With own data the browser extension can send the hangar (Mein Hangar › Kopplung verwalten).
@@ -114,6 +122,7 @@ fn main() -> eframe::Result {
     let (width, height) = font_size::BASE_MIN_SIZE;
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
+        .with_icon(versekit_ui::window_look::program_icon())
         .with_inner_size([width.max(1280.0), height.max(820.0)])
         .with_min_inner_size([width, height]);
     // Where the window was: size and place in points of the system scaling,
@@ -133,7 +142,7 @@ fn main() -> eframe::Result {
         "versekit-vorschau",
         options,
         Box::new(move |cc| {
-            // The stored language on real data, German on the sample page; without
+            // The stored language on real data, Russian on the sample page; without
             // this the names from the language file follow the system language.
             versekit_core::language::set_language(language);
             versekit_ui::install(&cc.egui_ctx);

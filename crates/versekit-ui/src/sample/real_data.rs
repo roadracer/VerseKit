@@ -1164,10 +1164,10 @@ fn real_data_start_in_the_stored_language_and_drawing_leaves_it_alone() {
     // Drawing changes no language by itself: other windows and tests share it.
     let _ = look(&mut page, "hf_allgemein");
     assert_eq!(language::current(), language::Lang::De, "drawing switched the language");
-    // Counter-check: the sample page starts German whatever is chosen.
+    // Counter-check: the sample page starts Russian whatever is chosen.
     let mut sample = SamplePage { preview: true, ..SamplePage::new() };
-    sample.ui_language = language::Choice::Ru;
-    assert!(matches!(sample.start_language(), language::Choice::De), "the sample page starts German");
+    sample.ui_language = language::Choice::En;
+    assert!(matches!(sample.start_language(), language::Choice::Ru), "the sample page starts Russian");
     let _ = std::fs::remove_dir_all(dir);
 }
 

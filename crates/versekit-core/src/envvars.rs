@@ -46,6 +46,9 @@ pub const ENV_SECRETS_FILE: &str = "VERSEKIT_SECRETS_FILE";
 /// The language of this run (`de` or `en`), before the one of the system.
 pub const ENV_LANGUAGE: &str = "VERSEKIT_SPRACHE";
 
+/// The folder of the model files of the projections (`holo`).
+pub const ENV_HOLO: &str = "VERSEKIT_HOLO";
+
 /// A name only: the build decides whether it is a test build (`edition::IS_TEST_BUILD`), no variable makes one. The
 /// tests use the name to show that neither it nor its old name has an effect.
 pub const ENV_TEST_BUILD: &str = "VERSEKIT_TESTFASSUNG";
@@ -73,6 +76,7 @@ mod tests {
             ENV_SECRETS,
             ENV_SECRETS_FILE,
             ENV_LANGUAGE,
+            ENV_HOLO,
             ENV_TEST_BUILD,
         ] {
             assert!(name.starts_with("VERSEKIT_"), "{name}");

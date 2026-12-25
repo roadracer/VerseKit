@@ -279,6 +279,7 @@ impl eframe::App for MainWindow {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // File dialogs open above this window.
         versekit_ui::file_dialog::remember_parent(frame);
+        versekit_ui::projection::remember_renderer(frame);
         if !std::mem::replace(&mut self.running, true) {
             trail::step(trail::BOUNDARY);
         }
@@ -540,7 +541,7 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
         None => Some(Paths::new(Host::current())),
     };
     // Apply the stored choice before constructing the pages or the native window title.
-    let choice = paths.as_ref().map_or(language::Choice::De, |paths| language::choice_of(&paths.settings()));
+    let choice = paths.as_ref().map_or(language::Choice::Ru, |paths| language::choice_of(&paths.settings()));
     language::set_language(choice);
     // The overlay writes the same files: one write lock for both processes.
     if let Some(paths) = &paths {

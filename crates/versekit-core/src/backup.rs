@@ -46,8 +46,10 @@ use crate::language::{self, Arg};
 use crate::paths::Paths;
 use crate::pypath::Flavor;
 use crate::text::py_strip;
-use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, writeguard, zip};
+use crate::{data_removal, errors, hangar_inbox, joysticks, legacy, start_programs, storage_move, zip};
 
+#[cfg(windows)]
+use crate::writeguard;
 #[cfg(windows)]
 #[path = "backup_update_archive.rs"]
 mod update_archive;
@@ -1384,7 +1386,7 @@ fn made_at(head: &str) -> String {
     const LINE_ENDS: [char; 10] =
         ['\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}'];
     for line in head.split(LINE_ENDS) {
-        for (start, middle) in [("Erstellt am ", " mit "), ("Created on ", " with ")] {
+        for (start, middle) in [("Erstellt am ", " mit "), ("Created on ", " with "), ("Создано ", " в ")] {
             if let Some(rest) = line.strip_prefix(start) {
                 return rest.split(middle).next().unwrap_or("").to_string();
             }
