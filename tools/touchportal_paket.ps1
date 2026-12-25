@@ -5,7 +5,7 @@
 # Builds the Touch Portal plugin as release and writes the plugin folder and the installable file VerseKit.tpp into
 # the given folder (default: target\touchportal). The release build of VerseKit takes the file from there and puts it
 # beside its program.
-param([string]$Target = "")
+param([string]$Target = "", [switch]$NoBuild)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,8 +17,11 @@ if (Get-Process -Name StarCitizen -ErrorAction SilentlyContinue) { $env:CARGO_BU
 
 Push-Location $root
 try {
-    cargo build --release --locked -p versekit-touchportal
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    # -NoBuild: the release has built the program and both plugins in one go.
+    if (-not $NoBuild) {
+        cargo build --release --locked -p versekit-touchportal
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    }
     $cargoTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
     $exe = Join-Path $cargoTarget "release\versekit-touchportal.exe"
     $run = Start-Process -FilePath $exe -ArgumentList @("--paket", $Target) -Wait -PassThru -NoNewWindow
