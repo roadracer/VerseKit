@@ -23,6 +23,7 @@ pub struct Operations {
     live: live::Live,
     fleet: bool,
     fleet_ship: String,
+    fleet_page: usize,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
     next: Option<Instant>,

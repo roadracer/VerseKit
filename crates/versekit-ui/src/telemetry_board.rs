@@ -291,12 +291,7 @@ impl TelemetryBoard {
             return Json::Null;
         }
         let now = Instant::now();
-        let text = |key| match state.read_key(key, now) {
-            Some(Reading::Text(s)) if !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control) => {
-                Some(s)
-            }
-            _ => None,
-        };
+        let text = |key| party_text(key, state.read_key(key, now)?);
         let number = |key| state.received_number(key, now).filter(|n| n.is_finite());
         let percent = |key| number(key).filter(|n| (0.0..=1.0).contains(n)).map(|n| (n * 100.0).round() as u8);
         let role = match state.read_key("rolle", now) {
@@ -974,6 +969,15 @@ pub(crate) fn ring(ui: &Ui, scheme: &Scheme, center: egui::Pos2, radius: f32, ga
             }
         }
     }
+}
+
+fn party_text(key: &str, reading: Reading) -> Option<String> {
+    let value = match reading {
+        ref r if key == "ort" => catalog::place_of(catalog::entry(key)?, r)?,
+        Reading::Text(s) => s,
+        _ => return None,
+    };
+    (!value.is_empty() && value.chars().count() <= 120 && !value.chars().any(char::is_control)).then_some(value)
 }
 
 /// What the lamps of the board of warnings carry on them, in the order of [`catalog::LAMPS`]: the names of the

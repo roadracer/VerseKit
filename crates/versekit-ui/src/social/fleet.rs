@@ -16,11 +16,11 @@ fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     let mut result = Vec::new();
     for (id, model) in room["ships"].as_object().into_iter().flatten() {
         let crew: Vec<_> = members.iter().filter(|s| s["ship"].as_str() == Some(id.as_str())).collect();
-        let pilot = crew
-            .iter()
-            .find(|s| metrics(s).and_then(|v| v["role"].as_str()).unwrap_or(txt(s, "role")) == "pilot")
-            .copied()
-            .and_then(metrics);
+        let pilot = crew.iter().copied().filter_map(metrics).find(|m| m["role"] == "pilot").or_else(|| {
+            crew.iter().copied().find_map(|s| {
+                metrics(s).filter(|m| m["role"].is_null() && txt(s, "role") == "pilot")
+            })
+        });
         let class = pilot.and_then(|m| m["ship"].as_str()).or_else(|| model.as_str()).unwrap_or_default();
         result.push(Vessel { key: format!("room:{id}"), class, crew, pilot });
     }
@@ -65,14 +65,30 @@ impl Operations {
             ));
         });
         let ships = vessels(room, &self.live, demo);
-        if !ships.iter().any(|v| v.key == self.fleet_ship) {
-            self.fleet_ship = ships.first().map(|v| v.key.clone()).unwrap_or_default();
-        }
         if ships.is_empty() {
+            self.fleet_ship.clear();
             ui.small("Корабли ещё не назначены");
         }
         let count = if ui.available_width() >= 320.0 { 2 } else { 1 };
-        for row in ships.chunks(count) {
+        const PAGE_SIZE: usize = 6;
+        let pages = ships.len().div_ceil(PAGE_SIZE);
+        self.fleet_page = self.fleet_page.min(pages.saturating_sub(1));
+        if pages > 1 {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.fleet_page > 0, egui::Button::new("‹")).clicked() {
+                    self.fleet_page -= 1;
+                }
+                ui.label(format!("{} / {}", self.fleet_page + 1, pages));
+                if ui.add_enabled(self.fleet_page + 1 < pages, egui::Button::new("›")).clicked() {
+                    self.fleet_page += 1;
+                }
+            });
+        }
+        let visible = ships.chunks(PAGE_SIZE).nth(self.fleet_page).unwrap_or_default();
+        if let Some(first) = visible.first() && !visible.iter().any(|v| v.key == self.fleet_ship) {
+            self.fleet_ship = first.key.clone();
+        }
+        for row in visible.chunks(count) {
             ui.columns(count, |cols| {
                 for (v, col) in row.iter().zip(cols) {
                     let stroke = if self.fleet_ship == v.key {
@@ -144,7 +160,7 @@ mod tests {
     #[test]
     fn one_vessel_per_assigned_crew_and_per_unassigned_known_pilot() {
         let room = json!({"ships":{"assigned":"Old manual name"},"members":[
-            {"id":"a","ship":"assigned","role":"pilot"},{"id":"b","ship":"assigned","role":"gunner"},
+            {"id":"b","ship":"assigned","role":"pilot"},{"id":"a","ship":"assigned","role":"gunner"},
             {"id":"c"},{"id":"d"},{"id":"e"}],"preview_metrics":{
             "a":{"role":"pilot","ship":"AEGS_Gladius"},"c":{"role":"pilot","ship":"AEGS_Gladius"},
             "d":{"role":"pilot","ship":"AEGS_Gladius"},"e":{"role":"gunner","ship":"AEGS_Gladius"}}});
