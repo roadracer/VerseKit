@@ -202,6 +202,7 @@ fn an_injured_player_has_the_health_the_game_shows_and_keeps_the_injury() {
     let now = Instant::now();
     let state = state_of(&[message], now);
     let Some(Reading::Number(health)) = state.read_key("gesundheit", now) else { panic!("no health") };
+    assert_eq!(state.received_number("gesundheit", now), Some(health));
     assert!((health - 0.951_612_85).abs() < 1e-6, "the share of 100, not of the sunken max: {health}");
     assert_eq!(state.read_key("sauerstoff", now), Some(Reading::Number(1.0)), "oxygen keeps its own max of 1");
     // The injury of the log stays while the health stands at 95 %.

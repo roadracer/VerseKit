@@ -345,7 +345,40 @@ impl Operations {
             return;
         }
         let leader = txt(r, "leader") == me;
+        if leader || flag(r, "open_invites") {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Пригласить").clicked() {
+                    self.tab = 1;
+                }
+                action(ui, "Код группы", cmd, json!({"action":"invite"}));
+            });
+            if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
+                let code = txt(&self.invite, "code");
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(code);
+                    if ui.button("Копировать код").clicked() {
+                        ui.ctx().copy_text(code.to_owned());
+                    }
+                });
+            }
+        }
+        if leader {
+            let everyone = flag(r, "open_invites");
+            let mut selected = everyone;
+            egui::ComboBox::from_id_salt("invite-policy")
+                .selected_text(if everyone { "Приглашают все" } else { "Только лидер" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selected, false, "Только лидер");
+                    ui.selectable_value(&mut selected, true, "Приглашают все");
+                });
+            if everyone != selected {
+                *cmd = Some(json!({"action":"invite_policy","everyone":selected}));
+            }
+        }
+        ui.separator();
         self.fleet_details(ui, r, demo, me, cmd);
+        ui.separator();
+        ui.add_enabled_ui(demo || r["membership"].is_string(), |ui| self.live.controls(ui));
         ui.collapsing("Состав и места", |ui| {
             for member in list(r, "members") {
                 ui.horizontal_wrapped(|ui| {
@@ -366,32 +399,7 @@ impl Operations {
             }
         });
         ui.vertical(|right| {
-            right.group(|ui| {
-                ui.strong("Мои данные");
-                ui.add_enabled_ui(r["membership"].is_string(), |ui| self.live.controls(ui));
-            });
-            right.group(|ui| {
-                if leader {
-                    let mut everyone = flag(r, "open_invites");
-                    if ui.checkbox(&mut everyone, "Приглашают все участники").changed() {
-                        *cmd = Some(json!({"action":"invite_policy","everyone":everyone}));
-                    }
-                }
-                if leader || flag(r, "open_invites") {
-                    if ui.button("Пригласить друзей").clicked() {
-                        self.tab = 1;
-                    }
-                    action(ui, "Получить код", cmd, json!({"action":"invite"}));
-                    if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
-                        let code = txt(&self.invite, "code");
-                        ui.monospace(code);
-                        if ui.button("Копировать код").clicked() {
-                            ui.ctx().copy_text(code.to_string());
-                        }
-                    }
-                }
-            });
-            right.group(|ui| {
+            right.collapsing("Место встречи", |ui| {
                 entry(ui, "Место для группы", &mut self.place);
                 ui.horizontal_wrapped(|ui| {
                     action(ui, "Поделиться", cmd, json!({"action":"place","place":self.place.trim()}));

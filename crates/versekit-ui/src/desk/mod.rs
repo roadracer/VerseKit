@@ -44,10 +44,49 @@ pub use solid::{forget, remember};
 pub use tabs::SETTING;
 
 /// Draw one stationary, identified ship using the same mesh and projection as the desk.
-pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, name: Option<&str>, theme: &str) {
+pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name: Option<&str>, theme: &str) {
     let size = rect.size();
     let ctx = ui.ctx();
     let key = format!("fleet:{}", name.unwrap_or("fps"));
+    let pixels = (size * ctx.pixels_per_point()).ceil();
+    let pixels = [pixels.x as u32, pixels.y as u32];
+    let texture_key = format!(
+        "fleet-picture:{:?}:{object}:{key}:{theme}:{}",
+        ui.scope_id(),
+        versekit_core::hobokit_models::arrived()
+    );
+    let image = |texture| {
+        ui.painter().image(
+            texture,
+            rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        )
+    };
+    let status = |label| {
+        ui.painter_at(rect).text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(11.0),
+            ui.visuals().weak_text_color(),
+        )
+    };
+    match solid::fleet_texture(&texture_key, pixels) {
+        solid::FleetTexture::Ready(texture) => {
+            image(texture);
+            return;
+        }
+        solid::FleetTexture::Missing => {
+            status("Нет модели");
+            return;
+        }
+        solid::FleetTexture::Wait => {
+            status("Загрузка модели");
+            return;
+        }
+        solid::FleetTexture::Load => {}
+    }
     let pilot = name.is_none();
     let model = match name {
         Some(name) => solid::fleet_ship(ctx, &key, name),
@@ -78,35 +117,21 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, name: Option<&str>,
             flash: [0.0; 4],
             parts: [[0.0; 3]; 6],
         };
-        let pixels = size * ctx.pixels_per_point();
         if let Some(texture) = solid::draw(
             ctx,
-            &key,
+            &texture_key,
             &key,
             &mesh,
             &draw::Colors::of(theme),
             [size.x.into(), size.y.into()],
-            [pixels.x.ceil() as u32, pixels.y.ceil() as u32],
+            pixels,
         ) {
-            ui.painter().image(
-                texture,
-                rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-            return;
+            image(texture);
         }
-    }
-    let label = if model == draw::Model::Reading {
-        "Загрузка модели"
+    } else if model == draw::Model::Missing {
+        solid::fleet_missing(&texture_key);
+        status("Нет модели");
     } else {
-        "Модель недоступна"
-    };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(12.0),
-        ui.visuals().weak_text_color(),
-    );
+        status("Загрузка модели");
+    }
 }

@@ -429,6 +429,8 @@ struct Stage {
     next: Option<Receiver<Option<Read>>>,
     targets: HashMap<String, Target>,
     stills: HashMap<String, Still>,
+    fleet_loading: HashMap<String, Instant>,
+    fleet_missing: HashMap<String, Instant>,
     /// The packs of models that had arrived when the last one was looked for.
     arrived: u64,
 }
@@ -482,6 +484,56 @@ fn coming(model: Model) -> Model {
 /// The model of the ship `class`; read when it is asked for the first time.
 pub fn ship(ctx: &Context, class: &str) -> Model {
     load_ship(ctx, class, None)
+}
+
+pub(super) enum FleetTexture {
+    Ready(TextureId),
+    Load,
+    Wait,
+    Missing,
+}
+
+/// Reuse the stationary texture after its source mesh leaves the eight-mesh cache.
+/// Only two unfinished thumbnails may hold a place while reading or rasterizing.
+pub(super) fn fleet_texture(key: &str, pixels: [u32; 2]) -> FleetTexture {
+    STAGE.with_borrow_mut(|stage| {
+        let Some(stage) = stage else { return FleetTexture::Missing };
+        let now = Instant::now();
+        if let Some(target) =
+            stage.targets.get_mut(key).filter(|target| !target.scene.is_empty() && target.pixels == pixels)
+        {
+            target.shown = now;
+            stage.fleet_loading.remove(key);
+            return FleetTexture::Ready(target.texture);
+        }
+        if let Some(still) =
+            stage.stills.get_mut(key).filter(|still| !still.quick && still.coming.is_none() && still.pixels == pixels)
+            && let Some(texture) = &still.texture
+        {
+            still.shown = now;
+            stage.fleet_loading.remove(key);
+            return FleetTexture::Ready(texture.id());
+        }
+        stage.fleet_loading.retain(|_, at| now.duration_since(*at) < Duration::from_secs(1));
+        stage.fleet_missing.retain(|_, at| now.duration_since(*at) < FORGOTTEN);
+        if let Some(at) = stage.fleet_missing.get_mut(key) {
+            *at = now;
+            return FleetTexture::Missing;
+        }
+        if stage.fleet_loading.len() >= 2 && !stage.fleet_loading.contains_key(key) {
+            return FleetTexture::Wait;
+        }
+        stage.fleet_loading.insert(key.into(), now);
+        FleetTexture::Load
+    })
+}
+pub(super) fn fleet_missing(key: &str) {
+    STAGE.with_borrow_mut(|stage| {
+        if let Some(stage) = stage {
+            stage.fleet_loading.remove(key);
+            stage.fleet_missing.insert(key.into(), Instant::now());
+        }
+    });
 }
 
 pub(super) fn fleet_ship(ctx: &Context, key: &str, name: &str) -> Model {
@@ -706,6 +758,8 @@ impl Stage {
             next: None,
             targets: HashMap::new(),
             stills: HashMap::new(),
+            fleet_loading: HashMap::new(),
+            fleet_missing: HashMap::new(),
             arrived: hobokit_models::arrived(),
         }
     }
@@ -942,5 +996,24 @@ impl Stage {
             still.coming = begun.is_ok().then_some(coming);
         }
         still.texture.as_ref().map(TextureHandle::id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fleet_prepares_two_stationary_textures_and_remembers_unavailable_models() {
+        forget();
+        remember(None);
+        assert!(matches!(fleet_texture("first", [96, 64]), FleetTexture::Load));
+        assert!(matches!(fleet_texture("second", [96, 64]), FleetTexture::Load));
+        for n in 2..12 {
+            assert!(matches!(fleet_texture(&n.to_string(), [96, 64]), FleetTexture::Wait));
+        }
+        fleet_missing("first");
+        assert!(matches!(fleet_texture("first", [96, 64]), FleetTexture::Missing));
+        assert!(matches!(fleet_texture("third", [96, 64]), FleetTexture::Load));
+        forget();
     }
 }

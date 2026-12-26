@@ -155,20 +155,7 @@ impl Operations {
         }
         let index = objects.iter().position(|o| o.0 == self.fleet_ship).unwrap_or(0);
         self.fleet_ship.clone_from(&objects[index].0);
-        // Keep the number of concurrently displayed models within the renderer's resident model budget.
-        let page = index / 7;
-        if objects.len() > 7 {
-            ui.horizontal(|ui| {
-                if ui.add_enabled(page > 0, egui::Button::new("‹")).clicked() {
-                    self.fleet_ship.clone_from(&objects[(page - 1) * 7].0);
-                }
-                ui.small(format!("{}/{}", page + 1, objects.len().div_ceil(7)));
-                if ui.add_enabled((page + 1) * 7 < objects.len(), egui::Button::new("›")).clicked() {
-                    self.fleet_ship.clone_from(&objects[(page + 1) * 7].0);
-                }
-            });
-        }
-        let shown = &objects[page * 7..((page + 1) * 7).min(objects.len())];
+        let shown = &objects;
         let (area, _) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::hover());
         let painter = ui.painter_at(area);
         let center = area.center();
@@ -193,7 +180,15 @@ impl Operations {
         }
         let n = shown.len();
         for (i, (key, class, title, crew)) in shown.iter().enumerate() {
-            let (at, scale) = if n == 1 {
+            let (at, scale) = if n > 7 {
+                // A fixed spiral keeps every crew in the same scene as the group grows.
+                let radius = ((i as f32 + 0.25) / n as f32).sqrt();
+                let angle = i as f32 * 2.399963;
+                (
+                    center + egui::vec2(size.x * 0.43 * radius * angle.cos(), size.y * 0.38 * radius * angle.sin()),
+                    0.60 / (n as f32).sqrt(),
+                )
+            } else if n == 1 {
                 (center, 0.72)
             } else if i == 0 {
                 (center - egui::vec2(0.0, size.y * 0.20), 0.47)
@@ -215,7 +210,7 @@ impl Operations {
                     egui::Stroke::new(1.2, tint),
                 ));
             }
-            crate::desk::fleet_picture(ui, pic, *class, theme);
+            crate::desk::fleet_picture(ui, pic, key, *class, theme);
             let labels =
                 egui::Rect::from_min_size(egui::pos2(at.x - w * 0.68, pic.bottom()), egui::vec2(w * 1.36, 30.0))
                     .intersect(area);
@@ -232,7 +227,7 @@ impl Operations {
                 ui.visuals().weak_text_color(),
             );
             if ui
-                .interact(pic.union(labels).intersect(area), ui.id().with(key), egui::Sense::click())
+                .interact(pic.union(labels).intersect(area), ui.scope_id().with(key), egui::Sense::click())
                 .on_hover_text(crew)
                 .clicked()
             {
