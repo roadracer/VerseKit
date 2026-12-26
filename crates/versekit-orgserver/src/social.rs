@@ -69,7 +69,6 @@ struct Seat {
     updated: u64,
     #[serde(skip)]
     contact: Option<u64>,
-    squad: String,
     ship: Option<String>,
     role: String,
     place: Option<String>,
@@ -111,10 +110,6 @@ enum Command {
     Close,
     Kick {
         member: String,
-    },
-    Squad {
-        member: String,
-        squad: String,
     },
     NewShip {
         model: String,
@@ -179,7 +174,7 @@ impl Social {
                     json!({
                         "id":id, "name":server.member_name(id), "updated":seat.updated, "last_contact":seat.contact,
                         "online":seat.contact.is_some_and(|at| now.saturating_sub(at) <= ONLINE_SECONDS),
-                        "role":seat.role,"squad":seat.squad,"ship":seat.ship,"place":seat.place,
+                        "role":seat.role,"ship":seat.ship,"place":seat.place,
                     })
                 })
                 .collect();
@@ -403,14 +398,6 @@ impl Social {
                         self.listings.remove(&member);
                         room.invite = None;
                         room.invited.clear();
-                    }
-                    Command::Squad { member, squad } if leader => {
-                        if !squad.is_empty() && !label(&squad) {
-                            return Err(invalid());
-                        }
-                        let seat = room.members.get_mut(&member).ok_or_else(denied)?;
-                        seat.squad = squad;
-                        seat.updated = now;
                     }
                     Command::NewShip { model } => {
                         if !label(&model) || room.ships.len() >= 64 {
@@ -739,6 +726,7 @@ mod tests {
         post("b", json!({"action":"new_ship","model":"Gladius"}));
         let room = snapshot("b")["room"].clone();
         assert_eq!(room["ships"].as_object().unwrap().len(), 2);
+        assert!(room["members"].as_array().unwrap().iter().all(|member| member.get("squad").is_none()));
         let first = room["members"][0]["ship"].clone();
         assert_eq!(post("b", json!({"action":"board","ship":first,"role":"pilot"})).0, 409);
         assert_eq!(post("b", json!({"action":"board","ship":first,"role":"gunner"})).0, 200);
@@ -747,7 +735,7 @@ mod tests {
         post("b", json!({"action":"place","place":null}));
         assert!(snapshot("a")["room"]["members"][1]["place"].is_null());
         post("c", json!({"action":"create","title":"C"}));
-        assert_eq!(post("c", json!({"action":"squad","member":"b","squad":"other"})).0, 403);
+        assert_eq!(post("a", json!({"action":"squad","member":"b","squad":"other"})).0, 400);
         assert_eq!(snapshot("b")["room"]["ships"].as_object().unwrap().len(), 1);
         post("a", json!({"action":"invite_policy","everyone":true}));
         post("b", json!({"action":"list","text":"Crew wanted"}));

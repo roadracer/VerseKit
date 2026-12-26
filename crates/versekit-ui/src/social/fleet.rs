@@ -15,7 +15,10 @@ fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     let metrics = |s: &Value| readings(live, room, txt(s, "id"), demo);
     let mut result = Vec::new();
     for (id, model) in room["ships"].as_object().into_iter().flatten() {
-        let crew: Vec<_> = members.iter().filter(|s| s["ship"].as_str() == Some(id.as_str())).collect();
+        let crew: Vec<_> = members
+            .iter()
+            .filter(|s| s["ship"].as_str() == Some(id.as_str()) && metrics(s).is_none_or(|m| m["seat"] != "foot"))
+            .collect();
         let pilot = crew.iter().copied().filter_map(metrics).find(|m| m["role"] == "pilot").or_else(|| {
             crew.iter().copied().find_map(|s| metrics(s).filter(|m| m["role"].is_null() && txt(s, "role") == "pilot"))
         });
@@ -24,6 +27,7 @@ fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     }
     for member in members.iter().filter(|m| !m["ship"].is_string()) {
         if let Some(pilot) = metrics(member)
+            && pilot["seat"] != "foot"
             && pilot["role"] == "pilot"
             && let Some(class) = pilot["ship"].as_str()
         {
@@ -92,21 +96,38 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
         .collect();
     for m in list(room, "members") {
         let reading = readings(live, room, txt(m, "id"), demo);
-        if reading.is_some_and(|v| v["seat"] == "foot") {
-            let mut alerts = Alerts::default();
-            alerts.include(reading);
-            objects.push(Object {
-                key: format!("foot:{}", txt(m, "id")),
-                class: None,
-                title: name(m, reading).to_owned(),
-                crew: "FPS".into(),
-                place: live_place(reading).unwrap_or_default().into(),
-                alerts,
-                note: alerts.detail(),
-            });
+        if ships.iter().any(|v| v.crew.iter().any(|s| s["id"] == m["id"])) {
+            continue;
         }
+        let mut alerts = Alerts::default();
+        alerts.include(reading);
+        objects.push(Object {
+            key: format!("member:{}", txt(m, "id")),
+            class: None,
+            title: name(m, reading).to_owned(),
+            crew: member_status(m, reading, None),
+            place: live_place(reading).unwrap_or_default().into(),
+            alerts,
+            note: alerts.detail(),
+        });
     }
     objects
+}
+
+fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> String {
+    let seat = m.and_then(|m| m["seat"].as_str());
+    let foot = seat == Some("foot");
+    if foot {
+        "FPS".into()
+    } else if seat == Some("turret") || m.is_some_and(|m| m["role"] == "gunner") {
+        "На турели".into()
+    } else if let Some(class) = m.and_then(|m| m["ship"].as_str()).or(class) {
+        model_name(class)
+    } else if !flag(member, "online") {
+        "Нет связи".into()
+    } else {
+        "—".into()
+    }
 }
 
 fn percent(value: Option<&Value>, field: &str) -> String {
@@ -269,25 +290,14 @@ impl Operations {
             let id = txt(member, "id");
             let m = readings(&self.live, room, id, demo);
             let vessel = ships.iter().find(|v| v.crew.iter().any(|s| s["id"] == member["id"]));
-            let seat = m.and_then(|m| m["seat"].as_str());
-            let foot = seat == Some("foot");
-            let status = if foot {
-                "FPS".into()
-            } else if seat == Some("turret") || m.is_some_and(|m| m["role"] == "gunner") {
-                "На турели".into()
-            } else if let Some(class) = m.and_then(|m| m["ship"].as_str()).or(vessel.map(|v| v.class)) {
-                model_name(class)
-            } else if !flag(member, "online") {
-                "Нет связи".into()
-            } else {
-                "—".into()
-            };
-            let key = if foot { format!("foot:{id}") } else { vessel.map_or_else(String::new, |v| v.key.clone()) };
+            let foot = m.is_some_and(|v| v["seat"] == "foot");
+            let status = member_status(member, m, vessel.map(|v| v.class));
+            let key = vessel.map_or_else(|| format!("member:{id}"), |v| v.key.clone());
             let (r, response) = ui.allocate_exact_size(egui::vec2(width, 21.0), egui::Sense::click());
-            if !key.is_empty() && key == self.fleet_ship {
+            if key == self.fleet_ship {
                 ui.painter().rect_filled(r, 2, ui.visuals().selection.bg_fill);
             }
-            if response.clicked() && !key.is_empty() {
+            if response.clicked() {
                 self.fleet_ship = key;
             }
             let online = flag(member, "online");
@@ -423,12 +433,12 @@ impl Operations {
                     }
                 });
             }
-        } else if let Some(id) = self.fleet_ship.strip_prefix("foot:")
+        } else if let Some(id) = self.fleet_ship.strip_prefix("member:")
             && let Some(s) = list(room, "members").iter().find(|s| s["id"] == id)
         {
             let m = readings(&self.live, room, id, demo);
             ui.strong(name(s, m));
-            ui.small(format!("FPS · здоровье {}", percent(m, "health")));
+            ui.small(format!("{} · здоровье {}", member_status(s, m, None), percent(m, "health")));
         }
     }
 }
@@ -505,9 +515,33 @@ mod tests {
         let objects = scene_objects(&ships, &room, &live, true);
         let place = |key| objects.iter().find(|o| o.key == key).unwrap().place.as_str();
         assert_eq!(place("room:b"), "Arden · Yela");
-        assert_eq!(place("foot:Rook"), "Lorville");
-        assert_eq!(place("foot:Vale"), "");
+        assert_eq!(place("member:Rook"), "Lorville");
+        assert_eq!(place("member:Vale"), "");
         assert!(scene_objects(&vessels(&room, &live, false), &room, &live, false).iter().all(|o| o.place.is_empty()));
+    }
+
+    #[test]
+    fn unassigned_gunner_and_assigned_walker_each_have_one_personal_display() {
+        let room = json!({"ships":{"assigned":"Gladius"},"members":[
+            {"id":"a","name":"Walker","ship":"assigned"},{"id":"b","name":"Gunner"}],"preview_metrics":{
+            "a":{"seat":"foot","health":84,"injured":true,"place":"Lorville"},
+            "b":{"seat":"turret","missile":true,"place":"Yela"}}});
+        let live = Live::default();
+        let ships = vessels(&room, &live, true);
+        let objects = scene_objects(&ships, &room, &live, true);
+        let personal: Vec<_> = objects
+            .iter()
+            .filter(|o| o.class.is_none())
+            .map(|o| (o.title.as_str(), o.crew.as_str(), o.place.as_str(), o.alerts.0))
+            .collect();
+        assert_eq!(
+            personal,
+            [
+                ("Walker", "FPS", "Lorville", [false, false, false, true]),
+                ("Gunner", "На турели", "Yela", [false, true, false, false]),
+            ]
+        );
+        assert!(ships.iter().all(|v| v.crew.is_empty()));
     }
 
     #[test]

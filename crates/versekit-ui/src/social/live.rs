@@ -9,7 +9,7 @@ use std::time::Duration;
 pub(super) struct Live {
     grant: Option<String>,
     granted_location: bool,
-    granted_since: Option<Instant>,
+    alerts_since: Option<Instant>,
     pending: Option<(Instant, Receiver<Result<Value, OrgError>>)>,
     next: Option<Instant>,
     members: BTreeMap<String, (Instant, Value)>,
@@ -41,7 +41,7 @@ impl Live {
                     self.failed = false;
                     if let Some(grant) = reply["grant"].as_str() {
                         self.grant = Some(grant.to_owned());
-                        self.granted_since = Some(*sent);
+                        self.alerts_since = Some(*sent);
                         self.granted_location = reply["location"].as_bool().unwrap_or(false);
                         self.next = None;
                     }
@@ -75,7 +75,8 @@ impl Live {
         }
         let mut body = match (permission, self.grant.as_ref()) {
             (Some(location), Some(grant)) if self.granted_location == location => {
-                json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, location, self.granted_since.unwrap_or(instant))})
+                let since = self.alerts_since.replace(instant).unwrap_or(instant);
+                json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, location, since)})
             }
             (Some(location), _) => json!({"op":"enable","location":location}),
             (None, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),

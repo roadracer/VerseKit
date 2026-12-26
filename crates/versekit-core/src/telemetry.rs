@@ -105,13 +105,16 @@ pub struct State {
 }
 
 /// Last lit frame for each cockpit warning, so a flash between party packets
-/// survives one send interval. No event queue or persistent data.
+/// survives scheduling jitter between publications. No queue or persistent data.
 #[derive(Clone, Debug, Default)]
 struct VehicleAlerts {
     name: Vec<u8>,
     class: Vec<u8>,
     lit: [Option<Instant>; 3],
 }
+
+// Upper bound for an unsent party warning while vehicle frames stay fresh.
+const PARTY_ALERT_TTL: Duration = Duration::from_secs(8);
 
 impl VehicleAlerts {
     fn observe(&mut self, frame: &[u8], now: Instant, continuous: bool) {
@@ -139,7 +142,7 @@ impl VehicleAlerts {
         for (last, field) in self.lit.iter_mut().zip([9, 10, 7]) {
             if matches!(wire::last(&lamps, field), Some(Raw::Varint(3..=6))) {
                 *last = Some(now);
-            } else if last.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(3)) {
+            } else if last.is_some_and(|at| now.saturating_duration_since(at) >= PARTY_ALERT_TTL) {
                 *last = None;
             }
         }
@@ -176,11 +179,11 @@ impl State {
         true
     }
 
-    /// Incoming HIT, MISL and RADR lamps in this live vehicle since this membership's grant.
+    /// Incoming HIT, MISL and RADR lamps in this live vehicle since the last publication or this membership’s grant.
     pub fn party_vehicle_alerts(&self, since: Instant, now: Instant) -> [bool; 3] {
         self.vehicle_alerts.lit.map(|last| {
             self.has_group(3, now)
-                && last.is_some_and(|at| at >= since && now.saturating_duration_since(at) < Duration::from_secs(3))
+                && last.is_some_and(|at| at >= since && now.saturating_duration_since(at) < PARTY_ALERT_TTL)
         })
     }
 

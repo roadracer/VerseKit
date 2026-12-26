@@ -929,6 +929,21 @@ fn party_vehicle_alerts_capture_brief_independent_incoming_lamps() {
     assert_eq!(state.party_vehicle_alerts(start, tick(2200)), [false, false, true]);
     state.take(&packet("C", 1, 2, 1), tick(2250));
     assert_eq!(state.party_vehicle_alerts(start, tick(2250)), [false; 3]);
+
+    // A missile flashes 20 ms after publishing. Fresh unlit frames keep arriving
+    // while the UI misses the nominal three-second publish deadline.
+    state.take(&packet("C", 1, 5, 1), tick(2270));
+    for elapsed in (2300..=5300).step_by(100) {
+        state.take(&packet("C", 1, 1, 1), tick(elapsed));
+    }
+    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(5350)), [false, true, false]);
+    // A new membership, or the next publish in this membership, excludes that flash.
+    assert_eq!(state.party_vehicle_alerts(tick(2300), tick(5350)), [false; 3]);
+    assert_eq!(state.party_vehicle_alerts(tick(5350), tick(5400)), [false; 3]);
+    for elapsed in (5400..=10500).step_by(100) {
+        state.take(&packet("C", 1, 1, 1), tick(elapsed));
+    }
+    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(10500)), [false; 3]);
 }
 
 #[test]
