@@ -1364,7 +1364,7 @@ fn the_window_of_a_tile_groups_labels_and_pins_it() {
                 return;
             }
         }
-        panic!("Tab never reached {wanted}");
+        panic!("unreached: {wanted}");
     };
     focus(&mut board, &name);
     show(&mut board, press_key(egui::Key::Enter, egui::Modifiers::NONE));
@@ -1427,7 +1427,8 @@ fn a_board_with_groups_and_long_labels_keeps_its_layout() {
             assert!(preset.put_in_group(key, Some(&group)).is_some());
         }
         preset.tile_mut(&group).expect("the group").label = "Посадка".into();
-        preset.tile_mut("@v_lights").expect("lights").label = "Очень длинная подпись, которая не помещается".into();
+        preset.tile_mut("@v_lights").expect("lights").label =
+            ["Очень", "длинная", "подпись,", "которая", "не", "помещается"].join(" ");
         preset.tile_mut("schilde").expect("schilde").label = "Щитыоченьдлиннымсловомбезпробелов".into();
         let folded = preset.duplicate(&group).expect("a copy");
         preset.tile_mut(&folded).expect("the copy").folded = true;
@@ -1784,7 +1785,7 @@ fn the_content_of_a_file_in_pictures() {
     let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
     let mut preset = board::Preset::shipped(Kind::ConsoleCombat);
     preset.put_in_group("@v_toggle_guns_mode", None).expect("a group");
-    preset.tiles[0].label = "Мои щиты".into();
+    preset.tiles[0].label = "Щиты-2".into();
     let text = console_file::text(&preset).replacen("\"schild_vorn\"", "\"kommt_noch\"", 1);
     for (name, width) in [("breit", 700.0), ("schmal", 330.0)] {
         let mut board = TelemetryBoard::sample();
