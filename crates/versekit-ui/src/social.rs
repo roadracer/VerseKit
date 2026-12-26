@@ -11,6 +11,8 @@ use versekit_core::orgstd::{
 };
 
 mod calendar;
+mod fleet;
+mod live;
 mod sample;
 pub const PAGE: &str = "hk_operations";
 const TABS: [&str; 4] = ["Группа", "Друзья", "Поиск группы", "Календарь"];
@@ -18,6 +20,9 @@ const TABS: [&str; 4] = ["Группа", "Друзья", "Поиск групп�
 #[derive(Default)]
 pub struct Operations {
     tab: usize,
+    live: live::Live,
+    fleet: bool,
+    fleet_ship: String,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
     next: Option<Instant>,
@@ -32,7 +37,7 @@ pub struct Operations {
     code: String,
     place: String,
     ship: String,
-    squad: String,
+    online_only: bool,
     query: String,
     listing: String,
     needed: String,
@@ -68,15 +73,35 @@ fn role(key: &str) -> &str {
         "pilot" => "Пилот",
         "gunner" => "Стрелок",
         "passenger" => "Пассажир",
+        "crew" => "Экипаж",
         "" => "Роль не указана",
         other => other,
     }
 }
+fn metrics_line(metrics: Option<&Value>, heading: &str, manual_place: &str) -> String {
+    let v = metrics.unwrap_or(&Value::Null);
+    let mut parts = Vec::new();
+    if let Some(ship) = v["ship"].as_str().filter(|s| !s.eq_ignore_ascii_case(heading)) {
+        parts.push(ship.to_owned());
+    }
+    for (field, label, unit) in [("shields", "Щиты", "%"), ("hull", "Корпус", "%"), ("speed", "Скорость", "м/с")]
+    {
+        if let Some(n) = v[field].as_u64() {
+            parts.push(format!("{label} {n} {unit}"));
+        }
+    }
+    let place = v["place"].as_str().unwrap_or(manual_place);
+    if !place.is_empty() {
+        parts.push(place.to_owned());
+    }
+    parts.join(" · ")
+}
+
 fn privacy(ui: &mut Ui) {
-    ui.small("Участники увидят ваш позывной, роль, статус связи и место, если вы его укажете. Корабль и место вы указываете вручную.");
+    ui.small("Участники увидят ваш позывной, роль и статус связи. После входа вы сами решаете, передавать ли данные корабля и местоположение.");
 }
 impl Operations {
-    pub fn tick(&mut self, ctx: &egui::Context, hub: &Hub) {
+    pub fn tick(&mut self, ctx: &egui::Context, hub: &Hub, board: &mut crate::telemetry_board::TelemetryBoard) {
         let view = hub.view();
         let account = view
             .connections
@@ -89,13 +114,22 @@ impl Operations {
         if self.account.is_none() || self.login_required {
             return;
         }
+        if let (Some(account), Some(room), Some(membership)) =
+            (&self.account, self.data["room"]["id"].as_str(), self.data["room"]["membership"].as_str())
+            && self.error.is_none()
+        {
+            self.live.tick(ctx, hub, account, room, membership, board);
+        }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(data)) => {
                     if self.data["room"]["invite_revision"] != data["room"]["invite_revision"] {
                         self.invite = Value::Null;
                     }
-                    if self.data["room"]["id"] != data["room"]["id"] {
+                    if self.data["room"]["id"] != data["room"]["id"]
+                        || self.data["room"]["membership"] != data["room"]["membership"]
+                    {
+                        self.live = live::Live::default();
                         self.invite = Value::Null;
                         self.place.clear();
                     }
@@ -119,6 +153,7 @@ impl Operations {
                     self.error = None;
                 }
                 Ok(Err(e)) => {
+                    self.live = live::Live::default();
                     let message = match e.status {
                         409 => "Состав или свободные места изменились. Проверьте обновлённый список.".into(),
                         403 => "Действие недоступно. Проверьте права или срок приглашения.".into(),
@@ -140,7 +175,10 @@ impl Operations {
                         self.error = Some(message);
                     }
                 }
-                Err(TryRecvError::Disconnected) => self.error = Some("Связь прервана".into()),
+                Err(TryRecvError::Disconnected) => {
+                    self.live = live::Live::default();
+                    self.error = Some("Связь прервана".into());
+                }
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(200));
                     return;
@@ -163,7 +201,7 @@ impl Operations {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, hub: &Hub, demo: bool) {
+    pub fn show(&mut self, ui: &mut Ui, hub: &Hub, demo: bool, theme: &str) {
         ui.horizontal_wrapped(|ui| {
             for (i, label) in TABS.iter().enumerate() {
                 let _ = ui.selectable_value(&mut self.tab, i, *label);
@@ -229,7 +267,7 @@ impl Operations {
         let data = &snapshot;
         let mut cmd = None;
         ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| match self.tab {
-            0 => self.room(ui, data, &mut cmd),
+            0 => self.room(ui, data, &mut cmd, theme),
             1 => self.friends(ui, data, &mut cmd),
             2 => self.search(ui, data, &mut cmd),
             _ => self.calendar.show(ui, data, &mut cmd),
@@ -244,6 +282,10 @@ impl Operations {
                 self.notice = "Учебный пример · изменения доступны после входа в основном окне.".into();
                 return;
             }
+            if matches!(command["action"].as_str(), Some("leave" | "close" | "join" | "accept_invite" | "join_listing"))
+            {
+                self.live = live::Live::default();
+            }
             self.notice.clear();
             self.posting = true;
             self.pending = Some(hub.social_request(Some(command)));
@@ -251,7 +293,7 @@ impl Operations {
         }
     }
 
-    fn room(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>) {
+    fn room(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>, theme: &str) {
         let r = &d["room"];
         let me = txt(d, "me");
         for inv in list(d, "invitations") {
@@ -279,119 +321,129 @@ impl Operations {
             });
             return;
         }
-        ui.heading(txt(r, "title"));
         let seats = list(r, "members");
         let leader = txt(r, "leader") == me;
-        ui.small(format!("Участников · {}", seats.len()));
-        ui.columns(2, |cols| {
-            let left = &mut cols[0];
-            let ships = r["ships"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(id, name)| (Some(id.as_str()), name.as_str().unwrap_or("Корабль")));
-            for (id, name) in ships.chain(std::iter::once((None, "Без корабля"))) {
-                let crew: Vec<_> = seats.iter().filter(|s| s["ship"].as_str() == id).collect();
-                if crew.is_empty() && id.is_none() {
-                    continue;
-                }
-                left.separator();
-                let squad = crew.first().map_or("", |s| txt(s, "squad"));
-                left.strong(if squad.is_empty() { name.to_owned() } else { format!("{squad} · {name}") });
-                if let Some(id) = id
-                    && r["ships"]
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(txt(r, "title"));
+            ui.small(format!("Участников · {}", seats.len()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.selectable_value(&mut self.fleet, true, "Флот");
+                ui.selectable_value(&mut self.fleet, false, "Список");
+            });
+        });
+        let width = ui.available_width();
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(width * 0.63, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |left| {
+                    if self.fleet {
+                        self.fleet_map(left, r, theme);
+                        return;
+                    }
+                    let ships = r["ships"]
                         .as_object()
-                        .is_some_and(|ships| ships.values().filter(|v| v.as_str() == Some(name)).count() > 1)
-                {
-                    left.small(format!("Экипаж · {}", id.chars().take(8).collect::<String>()));
-                }
-                for s in crew {
-                    let member = txt(s, "id");
-                    left.label(format!(
-                        "{} · {}{}",
-                        txt(s, "name"),
-                        role(txt(s, "role")),
-                        if member == txt(r, "leader") { " · лидер" } else { "" }
-                    ));
-                    let ago = now().saturating_sub(
-                        s["last_contact"].as_u64().unwrap_or_else(|| s["updated"].as_u64().unwrap_or(now())),
-                    ) / 60;
-                    left.small(format!(
-                        "{} · {} мин · {}",
-                        if flag(s, "online") { "На связи" } else { "Нет связи" },
-                        ago,
-                        [txt(s, "squad"), txt(s, "place")]
-                            .into_iter()
-                            .filter(|x| !x.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    ));
-                    if leader {
-                        left.push_id(member, |ui| {
-                            ui.collapsing("Отряд и участие", |ui| {
-                                entry(ui, "Отряд", &mut self.squad);
-                                action(
-                                    ui,
-                                    "Назначить",
-                                    cmd,
-                                    json!({"action":"squad","member":member,"squad":self.squad.trim()}),
-                                );
-                                if member != me {
-                                    action(ui, "Исключить", cmd, json!({"action":"kick","member":member}));
+                        .into_iter()
+                        .flatten()
+                        .map(|(id, name)| (Some(id.as_str()), name.as_str().unwrap_or("Корабль")));
+                    for (id, name) in ships.chain(std::iter::once((None, "Без корабля"))) {
+                        let crew: Vec<_> = seats.iter().filter(|s| s["ship"].as_str() == id).collect();
+                        if crew.is_empty() && id.is_none() {
+                            continue;
+                        }
+                        left.separator();
+                        left.strong(name);
+                        if let Some(id) = id
+                            && r["ships"]
+                                .as_object()
+                                .is_some_and(|ships| ships.values().filter(|v| v.as_str() == Some(name)).count() > 1)
+                        {
+                            left.small(format!("Экипаж · {}", id.chars().take(8).collect::<String>()));
+                        }
+                        for s in crew {
+                            let member = txt(s, "id");
+                            left.horizontal_wrapped(|ui| {
+                                ui.strong(txt(s, "name"));
+                                ui.label(role(
+                                    self.live
+                                        .metrics(member)
+                                        .and_then(|v| v["role"].as_str())
+                                        .unwrap_or(txt(s, "role")),
+                                ));
+                                ui.small(if flag(s, "online") { "На связи" } else { "Нет связи" });
+                                if leader && member != me {
+                                    ui.push_id(member, |ui| {
+                                        ui.menu_button("⋯", |ui| {
+                                            action(ui, "Исключить", cmd, json!({"action":"kick","member":member}));
+                                        })
+                                    });
                                 }
                             });
-                        });
-                    }
-                }
-                if let Some(id) = id {
-                    left.push_id(id, |ui| {
-                        ui.menu_button("Занять место", |ui| {
-                            for key in ["pilot", "gunner", "passenger"] {
-                                action(ui, role(key), cmd, json!({"action":"board","ship":id,"role":key}));
+                            let detail = metrics_line(self.live.metrics(member), name, txt(s, "place"));
+                            if !detail.is_empty() {
+                                left.small(detail);
                             }
-                        });
-                    });
-                }
-            }
-            let right = &mut cols[1];
-            right.group(|ui| {
-                if leader {
-                    let mut everyone = flag(r, "open_invites");
-                    if ui.checkbox(&mut everyone, "Приглашают все участники").changed() {
-                        *cmd = Some(json!({"action":"invite_policy","everyone":everyone}));
-                    }
-                }
-                if leader || flag(r, "open_invites") {
-                    if ui.button("Пригласить друзей").clicked() {
-                        self.tab = 1;
-                    }
-                    action(ui, "Получить код", cmd, json!({"action":"invite"}));
-                    if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
-                        let code = txt(&self.invite, "code");
-                        ui.monospace(code);
-                        if ui.button("Копировать код").clicked() {
-                            ui.ctx().copy_text(code.to_string());
+                        }
+                        if let Some(id) = id {
+                            left.push_id(id, |ui| {
+                                ui.menu_button("Занять место", |ui| {
+                                    for key in ["pilot", "gunner", "passenger"] {
+                                        action(ui, role(key), cmd, json!({"action":"board","ship":id,"role":key}));
+                                    }
+                                });
+                            });
                         }
                     }
+                },
+            );
+            ui.separator();
+            ui.vertical(|right| {
+                if self.fleet {
+                    self.fleet_details(right, r);
                 }
-            });
-            right.group(|ui| {
-                entry(ui, "Место для группы", &mut self.place);
-                ui.horizontal(|ui| {
-                    action(ui, "Поделиться", cmd, json!({"action":"place","place":self.place.trim()}));
-                    action(ui, "Убрать", cmd, json!({"action":"place","place":null}));
+                right.group(|ui| {
+                    ui.strong("Мои данные");
+                    ui.add_enabled_ui(r["membership"].is_string(), |ui| self.live.controls(ui));
                 });
-            });
-            right.collapsing("Мой корабль", |ui| {
-                entry(ui, "Модель", &mut self.ship);
-                action(ui, "Создать экипаж", cmd, json!({"action":"new_ship","model":self.ship.trim()}));
-                action(ui, "Покинуть корабль", cmd, json!({"action":"board","ship":null,"role":""}));
-            });
-            right.menu_button("Участие в группе", |ui| {
-                action(ui, "Выйти из группы", cmd, json!({"action":"leave"}));
-                if leader {
-                    action(ui, "Закрыть группу для всех", cmd, json!({"action":"close"}));
-                }
+                right.group(|ui| {
+                    if leader {
+                        let mut everyone = flag(r, "open_invites");
+                        if ui.checkbox(&mut everyone, "Приглашают все участники").changed() {
+                            *cmd = Some(json!({"action":"invite_policy","everyone":everyone}));
+                        }
+                    }
+                    if leader || flag(r, "open_invites") {
+                        if ui.button("Пригласить друзей").clicked() {
+                            self.tab = 1;
+                        }
+                        action(ui, "Получить код", cmd, json!({"action":"invite"}));
+                        if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
+                            let code = txt(&self.invite, "code");
+                            ui.monospace(code);
+                            if ui.button("Копировать код").clicked() {
+                                ui.ctx().copy_text(code.to_string());
+                            }
+                        }
+                    }
+                });
+                right.group(|ui| {
+                    entry(ui, "Место для группы", &mut self.place);
+                    ui.horizontal(|ui| {
+                        action(ui, "Поделиться", cmd, json!({"action":"place","place":self.place.trim()}));
+                        action(ui, "Убрать", cmd, json!({"action":"place","place":null}));
+                    });
+                });
+                right.collapsing("Мой корабль", |ui| {
+                    entry(ui, "Модель", &mut self.ship);
+                    action(ui, "Создать экипаж", cmd, json!({"action":"new_ship","model":self.ship.trim()}));
+                    action(ui, "Покинуть корабль", cmd, json!({"action":"board","ship":null,"role":""}));
+                });
+                right.menu_button("Участие в группе", |ui| {
+                    action(ui, "Выйти из группы", cmd, json!({"action":"leave"}));
+                    if leader {
+                        action(ui, "Закрыть группу для всех", cmd, json!({"action":"close"}));
+                    }
+                });
             });
         });
     }
@@ -403,9 +455,11 @@ impl Operations {
             let ui = &mut cols[0];
             ui.strong(format!("Участники HoboSec · {}", directory.len()));
             entry(ui, "Найти позывной", &mut self.query);
-            for person in
-                directory.iter().filter(|p| txt(p, "name").to_lowercase().contains(&self.query.trim().to_lowercase()))
-            {
+            ui.checkbox(&mut self.online_only, "Только на связи");
+            for person in directory.iter().filter(|p| {
+                (!self.online_only || flag(p, "online"))
+                    && txt(p, "name").to_lowercase().contains(&self.query.trim().to_lowercase())
+            }) {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(txt(person, "name"));

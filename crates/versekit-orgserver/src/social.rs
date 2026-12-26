@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod calendar;
+pub(super) mod live;
 
 const INVITE_SECONDS: u64 = 900;
 const ONLINE_SECONDS: u64 = 45;
@@ -61,6 +62,8 @@ struct Room {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Seat {
+    #[serde(skip)]
+    live: live::Channel,
     joined: u64,
     updated: u64,
     #[serde(skip)]
@@ -168,7 +171,9 @@ impl Social {
         self.contacts.insert(user.to_owned(), now);
         let room = self.room_id(user).and_then(|id| {
             let room = self.rooms.get_mut(&id)?;
-            room.members.get_mut(user)?.contact = Some(now);
+            let own = room.members.get_mut(user)?;
+            own.contact = Some(now);
+            let membership = own.live.membership.get_or_insert_with(|| server.random_hex(16)).clone();
             let seats: Vec<_> = room
                 .members
                 .iter()
@@ -180,7 +185,7 @@ impl Social {
                     })
                 })
                 .collect();
-            Some(json!({"id":id, "title":room.title, "leader":room.leader, "members":seats,
+            Some(json!({"id":id, "membership":membership, "title":room.title, "leader":room.leader, "members":seats,
                 "invite_revision":room.invite.as_ref().map(|_|room.invite_revision),"open_invites":room.open_invites,"ships":room.ships}))
         });
         let hobosec = server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space";
@@ -489,6 +494,7 @@ impl Social {
 }
 
 pub(super) fn tick(server: &Server, state: &mut State, now: u64) {
+    live::expire(&mut state.social, now);
     if state.social.calendar.values().any(|op| op.due(now)) {
         let previous = state.social.clone();
         if calendar::advance(&mut state.social, server, now) && server.try_save(state).is_err() {
@@ -575,6 +581,71 @@ mod tests {
         let current = call(&s, "a", Value::Null, 14).1;
         assert_eq!(current["room"]["id"], b);
         assert!(current["room"]["members"][0]["place"].is_null());
+    }
+
+    #[test]
+    fn live_metrics_belong_only_to_the_current_seat_and_expire_without_history() {
+        let mut s = server();
+        let file = std::env::temp_dir().join(format!("hobokit-room-{}.json", s.random_hex(16)));
+        s.config.state_file = Some(file.clone());
+        let room = call(&s, "a", json!({"action":"create","title":"Cargo"}), 10).1["room"]["id"].clone();
+        let code = call(&s, "a", json!({"action":"invite"}), 11).1["invite"]["code"].clone();
+        let b = call(&s, "b", json!({"action":"join","code":code}), 12).1["room"]["membership"].clone();
+        let a = call(&s, "a", Value::Null, 12).1["room"]["membership"].clone();
+        let live = |user: &str, member: &Value, mut body: Value, at: u64| {
+            body["room"] = room.clone();
+            body["membership"] = member.clone();
+            let req = Request::new(
+                "POST",
+                "/versekit/v1/social/live",
+                &[("Authorization", &format!("Bearer {user}"))],
+                &serde_json::to_vec(&body).unwrap(),
+            );
+            let res = s.handle_at(&req, at);
+            (res.status, serde_json::from_slice::<Value>(&res.body).unwrap())
+        };
+        let view = json!({"op":"view"});
+        let enable = json!({"op":"enable","location":false});
+        assert_eq!(live("c", &a, view.clone(), 13).0, 403);
+        assert!(live("b", &b, view.clone(), 13).1["members"].as_object().unwrap().is_empty());
+        let grant = live("a", &a, enable.clone(), 13).1["grant"].clone();
+        let publish = |grant: &Value, at: u64| {
+            json!({"op":"publish","grant":grant,"sampled":at,
+            "metrics":{"ship":"TEST_PRIVATE_SHIP","shields":82,"speed":240}})
+        };
+        assert_eq!(live("a", &a, publish(&Value::Null, 14), 14).0, 400);
+        assert_eq!(live("a", &a, publish(&grant, 14), 14).0, 200);
+        let mut with_place = publish(&grant, 14);
+        with_place["metrics"]["place"] = json!("TEST_PRIVATE_PLACE");
+        assert_eq!(live("a", &a, with_place, 14).0, 400);
+        let got = live("b", &b, view.clone(), 15).1;
+        assert_eq!(got["members"]["a"]["metrics"]["shields"], 82);
+        assert!(got["members"]["a"]["metrics"]["place"].is_null());
+        // Exercise an unrelated normal save while a current snapshot exists.
+        assert_eq!(call(&s, "a", json!({"action":"invite_policy","everyone":true}), 15).0, 200);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("TEST_PRIVATE_SHIP"));
+        assert!(!saved.contains(grant.as_str().unwrap()));
+        assert!(!saved.contains(a.as_str().unwrap()));
+        assert!(!call(&s, "b", Value::Null, 15).1.to_string().contains("TEST_PRIVATE_SHIP"));
+        assert_eq!(live("a", &a, json!({"op":"stop","grant":grant}), 16).0, 200);
+        assert!(live("b", &b, view.clone(), 16).1["members"]["a"].is_null());
+        assert_eq!(live("a", &a, publish(&grant, 17), 17).0, 409);
+        let again = live("a", &a, enable.clone(), 18).1["grant"].clone();
+        assert_eq!(live("a", &a, publish(&again, 18), 18).0, 200);
+        assert!(live("b", &b, view.clone(), 26).1["members"]["a"].is_null());
+        assert_eq!(live("a", &a, publish(&again, 26), 26).0, 409);
+        let b_grant = live("b", &b, enable.clone(), 27).1["grant"].clone();
+        assert_eq!(live("b", &b, publish(&b_grant, 27), 27).0, 200);
+        assert_eq!(call(&s, "a", json!({"action":"kick","member":"b"}), 28).0, 200);
+        assert!(live("a", &a, view.clone(), 28).1["members"]["b"].is_null());
+        assert_eq!(live("b", &b, view.clone(), 28).0, 403);
+        let new_code = call(&s, "a", json!({"action":"invite"}), 29).1["invite"]["code"].clone();
+        let new_b = call(&s, "b", json!({"action":"join","code":new_code}), 30).1["room"]["membership"].clone();
+        assert_ne!(b, new_b);
+        assert_eq!(live("b", &b, enable, 30).0, 409);
+        assert_eq!(live("b", &new_b, publish(&b_grant, 30), 30).0, 409);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

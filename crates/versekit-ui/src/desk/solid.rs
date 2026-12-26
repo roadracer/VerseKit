@@ -481,9 +481,21 @@ fn coming(model: Model) -> Model {
 
 /// The model of the ship `class`; read when it is asked for the first time.
 pub fn ship(ctx: &Context, class: &str) -> Model {
+    load_ship(ctx, class, None)
+}
+
+pub(super) fn fleet_ship(ctx: &Context, key: &str, name: &str) -> Model {
+    load_ship(ctx, key, Some(name))
+}
+
+fn load_ship(ctx: &Context, class: &str, exact: Option<&str>) -> Model {
     STAGE.with_borrow_mut(|stage| {
         let Some(stage) = stage else { return Model::Missing };
-        stage.look_for_models(ctx);
+        if exact.is_some() {
+            stage.refresh_models();
+        } else {
+            stage.look_for_models(ctx);
+        }
         let now = Instant::now();
         if !stage.ships.contains_key(class) {
             if stage.ships.len() >= SHIPS
@@ -491,8 +503,12 @@ pub fn ship(ctx: &Context, class: &str) -> Model {
             {
                 stage.ships.remove(&old);
             }
-            let wanted = class.to_string();
-            let coming = reading(ctx, move || Read::ship(Kit::load()?.ship(&wanted)?));
+            let wanted = exact.unwrap_or(class).to_owned();
+            let fleet = exact.is_some();
+            let coming = reading(ctx, move || {
+                let kit = Kit::load()?;
+                Read::ship(if fleet { kit.fleet_ship(&wanted)? } else { kit.ship(&wanted)? })
+            });
             let place = coming.map_or(Place::Missing, Place::Reading);
             stage.ships.insert(class.into(), Kept { place, used: now });
         }
@@ -665,6 +681,10 @@ impl Stage {
     fn look_for_models(&mut self, ctx: &Context) {
         let told = ctx.clone();
         hobokit_models::want(move || told.request_repaint());
+        self.refresh_models();
+    }
+
+    fn refresh_models(&mut self) {
         let arrived = hobokit_models::arrived();
         if self.arrived != arrived {
             self.arrived = arrived;

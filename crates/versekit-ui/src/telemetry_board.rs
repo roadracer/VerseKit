@@ -277,6 +277,40 @@ impl TelemetryBoard {
         }
     }
 
+    /// Only the real SDK reader can supply values for a voluntary group share.
+    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool) -> serde_json::Value {
+        use serde_json::{Value as Json, json};
+        if !self.saves {
+            return Json::Null;
+        }
+        if self.reader.is_none() {
+            self.start(ctx);
+        }
+        let (state, link) = self.snapshot();
+        if link != Link::Reading {
+            return Json::Null;
+        }
+        let now = Instant::now();
+        let text = |key| match state.read_key(key, now) {
+            Some(Reading::Text(s)) if !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control) => {
+                Some(s)
+            }
+            _ => None,
+        };
+        let number = |key| state.received_number(key, now).filter(|n| n.is_finite());
+        let percent = |key| number(key).filter(|n| (0.0..=1.0).contains(n)).map(|n| (n * 100.0).round() as u8);
+        let role = match state.read_key("rolle", now) {
+            Some(Reading::Choice("tm_c_pilot")) => Some("pilot"),
+            Some(Reading::Choice("tm_c_schuetze")) => Some("gunner"),
+            Some(Reading::Choice("tm_c_besatzung")) => Some("crew"),
+            _ => None,
+        };
+        let metrics = json!({"ship":text("schiff_klasse"),"role":role,"shields":percent("schilde"),
+            "hull":percent("zustand"),"speed":number("tempo").filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
+            "place":if place {text("ort")} else {None}});
+        if metrics.as_object().is_some_and(|v| v.values().any(|n| !n.is_null())) { metrics } else { Json::Null }
+    }
+
     fn snapshot(&self) -> (State, Link) {
         self.reader.as_ref().map(Reader::snapshot).unwrap_or((State::default(), Link::Waiting))
     }

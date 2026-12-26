@@ -460,6 +460,15 @@ impl State {
         }
     }
 
+    /// Only a float actually present in a fresh frame, for optional party metrics.
+    pub fn received_number(&self, key: &str, now: Instant) -> Option<f64> {
+        let entry = catalog::entry(key)?;
+        let (Source::Float(path) | Source::ShipFloat(path)) = entry.source else { return None };
+        let (fields, field) = self.parent(path, now)?;
+        wire::last(&fields, field)?;
+        self.read(entry, now)?.number()
+    }
+
     /// The value with this catalogue key.
     pub fn read_key(&self, key: &str, now: Instant) -> Option<Reading> {
         self.read(catalog::entry(key)?, now)

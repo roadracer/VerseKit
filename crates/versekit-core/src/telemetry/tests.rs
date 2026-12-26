@@ -174,6 +174,8 @@ fn the_ship_values_go_when_the_ship_group_stops_coming() {
         state.take(&message, later);
     }
     assert!(!state.has_group(3, later));
+    assert!(state.received_number("tempo", start).is_some());
+    assert_eq!(state.received_number("tempo", later), None);
     assert_eq!(state.read_key("tempo", later), None);
     assert_eq!(state.read_key("waffen", later), None);
     assert_eq!(state.read_key("fortbewegung", later), Some(Reading::Choice("tm_c_zu_fuss")));

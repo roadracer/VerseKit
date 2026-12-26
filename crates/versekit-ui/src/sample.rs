@@ -3677,8 +3677,8 @@ impl SamplePage {
     /// Draws the page; returns how far anything sticks out to the right
     /// (0 = nothing cut off).
     pub fn show(&mut self, ui: &mut egui::Ui) -> f32 {
-        if self.hobosec {
-            self.operations.tick(ui.ctx(), self.orgs.hub());
+        if self.hobosec && self.real() {
+            self.operations.tick(ui.ctx(), self.orgs.hub(), &mut self.telemetry);
             if let Some(note) = self.operations.notification.take() {
                 self.pin_notice = Some((ui.input(|i| i.time), note));
             }
@@ -7084,7 +7084,7 @@ impl SamplePage {
                         }
                         crate::social::PAGE => {
                             let demo = !self.real();
-                            self.operations.show(page, self.orgs.hub(), demo);
+                            self.operations.show(page, self.orgs.hub(), demo, scheme.id);
                         }
                         ORG_STOCK_PAGE => {
                             let link = self.orgs.link();

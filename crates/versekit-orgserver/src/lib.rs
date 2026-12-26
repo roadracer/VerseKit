@@ -841,6 +841,13 @@ impl Server {
             .and_then(|rest| rest.strip_suffix("/deliveries"))
             .filter(|id| !id.is_empty() && !id.contains('/'))
             .map(http::percent_decode);
+        if route == "/social/live" {
+            return if method == "POST" {
+                self.api(request, now, Some("social"), |s, st, c| social::live::handle(s, st, c, request, now))
+            } else {
+                not_allowed()
+            };
+        }
         if route == "/social" {
             return match method {
                 "GET" | "POST" => {
@@ -1080,6 +1087,10 @@ impl Server {
         let mut state = self.lock();
         let family = state.refresh.get(&wanted).or_else(|| state.access.get(&wanted)).map(|g| g.family.clone());
         if let Some(family) = family {
+            if let Some(grant) = state.refresh.get(&wanted).or_else(|| state.access.get(&wanted)) {
+                let member = grant.member.clone();
+                social::live::disconnect(&mut state.social, &member);
+            }
             state.refresh.retain(|_, g| g.family != family);
             state.access.retain(|_, g| g.family != family);
             self.save(&state);

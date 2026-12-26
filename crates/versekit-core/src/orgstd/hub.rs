@@ -251,6 +251,24 @@ impl Hub {
         &self,
         command: Option<serde_json::Value>,
     ) -> std::sync::mpsc::Receiver<Result<serde_json::Value, OrgError>> {
+        self.party_request("/social", command, None)
+    }
+
+    /// Sends one room-bound ephemeral request for the login which granted consent.
+    pub fn live_request(
+        &self,
+        command: serde_json::Value,
+        account: (String, u64),
+    ) -> std::sync::mpsc::Receiver<Result<serde_json::Value, OrgError>> {
+        self.party_request("/social/live", Some(command), Some(account))
+    }
+
+    fn party_request(
+        &self,
+        path: &'static str,
+        command: Option<serde_json::Value>,
+        account: Option<(String, u64)>,
+    ) -> std::sync::mpsc::Receiver<Result<serde_json::Value, OrgError>> {
         let (send, receive) = std::sync::mpsc::channel();
         if self.inner.offline_blocks(SOCIAL_ORIGIN) {
             let _ = send.send(Err(OrgError::new(crate::orgstd::E_OFFLINE)));
@@ -259,13 +277,16 @@ impl Hub {
         let hub = self.clone();
         let _ = std::thread::Builder::new().name("hobokit-social".into()).spawn(move || {
             let result = hub.call_org(SOCIAL_ORIGIN, |client, connection, now| {
+                if account.as_ref().is_some_and(|(id, at)| id != &connection.member || *at != connection.connected_at) {
+                    return Err(OrgError::new(crate::orgstd::E_GONE));
+                }
                 if !connection.scopes.iter().any(|s| s == "social") {
                     return Err(OrgError::new(crate::orgstd::E_SCOPE));
                 }
                 client.call(
                     connection,
                     if command.is_some() { "POST" } else { "GET" },
-                    "/social",
+                    path,
                     command.as_ref(),
                     &[],
                     now,
