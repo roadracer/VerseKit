@@ -45,7 +45,8 @@ fn gauges(ui: &mut Ui, metrics: Option<&Value>) {
             ("hull", "Корпус", egui::Color32::from_rgb(42, 130, 100)),
         ] {
             if let Some(value) = m[field].as_u64() {
-                ui.add(egui::ProgressBar::new(value as f32 / 100.0).fill(tint).text(format!("{label} · {value} %")));
+                ui.small(format!("{label} · {value} %"));
+                ui.add(egui::ProgressBar::new(value as f32 / 100.0).desired_height(4.0).fill(tint));
             }
         }
     }
@@ -99,16 +100,18 @@ impl Operations {
                     let frame = egui::Frame::group(col.style()).stroke(stroke).show(col, |ui| {
                         ui.set_width(ui.available_width());
                         crate::desk::fleet_picture(ui, v.class, theme);
-                        ui.strong(model_name(v.class));
+                        ui.add(egui::Label::new(egui::RichText::new(model_name(v.class)).strong()).truncate());
                         let crew = v.crew.iter().map(|s| txt(s, "name")).collect::<Vec<_>>().join(", ");
-                        if !crew.is_empty() {
-                            ui.small(crew);
-                        }
-                        if v.pilot.is_some() {
-                            gauges(ui, v.pilot);
-                        } else {
-                            ui.small("Нет телеметрии");
-                        }
+                        ui.add(egui::Label::new(egui::RichText::new(&crew).small()).truncate());
+                        ui.scope(|ui| {
+                            let line = ui.text_style_height(&egui::TextStyle::Small);
+                            ui.set_min_height(2.0 * (line + 4.0) + 3.0 * ui.spacing().item_spacing.y);
+                            if v.pilot.is_some_and(|m| m["shields"].is_u64() || m["hull"].is_u64()) {
+                                gauges(ui, v.pilot);
+                            } else {
+                                ui.small("Нет телеметрии");
+                            }
+                        });
                     });
                     if col.interact(frame.response.rect, col.scope_id().with(&v.key), egui::Sense::click()).clicked() {
                         self.fleet_ship = v.key.clone();
