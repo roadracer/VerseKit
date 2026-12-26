@@ -15,7 +15,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Non-activating Windows panel for explicit, single presses of the player's ship controls.
+//! Non-activating Windows panel for explicit, single presses of the player's ship controls, and the same presses for
+//! the buttons on the tabs of the telemetry: one list of actions, one lock, one key at a time.
 
 use std::fs;
 use std::sync::mpsc::{self, Receiver};
@@ -30,125 +31,26 @@ use versekit_core::language::t;
 use versekit_core::overlay::Rect;
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck_keys::{KeySink, MARGIN, SHORTEST, WATCH_EVERY};
+use versekit_core::telemetry::State;
 use versekit_core::telemetry::action::{Fired, Press, Probe};
+use versekit_core::telemetry::controls::{Control as Button, GROUPS, Guard};
 use versekit_core::{joysticks, joysticks_mode, screen_grab};
 use versekit_gamedata::control_profile::{self, Freshness};
+use versekit_ui::control_tile::Reach;
+
+#[path = "key_rescue.rs"]
+mod key_rescue;
+
+/// The longest a key stays down for a button that is held.
+const HELD_MOST: Duration = Duration::from_secs(10);
 
 pub const ID: &str = "game-actions";
 const TITLE: &str = "VerseKit Game Actions";
+/// The timing, in milliseconds, of an action that is done only while its key is held: longer than any click.
+const HELD_ONLY: u32 = 1000;
 const UNLOCK_TIME: Duration = Duration::from_secs(1);
 const REFRESH: Duration = Duration::from_secs(1);
 const RELEASE_ATTEMPTS: usize = 3;
-/// One button of the panel.
-struct Button {
-    /// The action whose key is pressed.
-    action: &'static str,
-    /// The action triggered through the telemetry of the game where `action` has no key that can be pressed.
-    direct: &'static str,
-    label: &'static str,
-}
-
-const fn button(action: &'static str, label: &'static str) -> Button {
-    Button { action, direct: action, label }
-}
-
-const fn mode(action: &'static str, direct: &'static str, label: &'static str) -> Button {
-    Button { action, direct, label }
-}
-
-/// The groups of the panel with the text key of their name. No button fires, ejects or destroys.
-const GROUPS: [(&str, &[Button]); 6] = [
-    (
-        "ov_ga_g_basic",
-        &[
-            button("v_lights", "ov_ga_lights"),
-            button("v_toggle_landing_system", "ov_ga_gear"),
-            button("v_atc_request", "ov_ga_atc"),
-            button("v_toggle_docking_request", "ov_ga_docking"),
-            button("v_toggle_all_doors", "ov_ga_doors"),
-            button("v_toggle_all_doorlocks", "ov_ga_door_locks"),
-            button("v_flightready", "ov_ga_flightready"),
-        ],
-    ),
-    (
-        "ov_ga_g_power",
-        &[
-            button("v_power_toggle", "ov_ga_power"),
-            button("v_power_toggle_weapons", "ov_ga_power_weapons"),
-            button("v_power_toggle_shields", "ov_ga_power_shields"),
-            button("v_power_toggle_thrusters", "ov_ga_power_thrusters"),
-            button("v_engineering_assignment_weapons_increase", "ov_ga_weapons_more"),
-            button("v_engineering_assignment_weapons_decrease", "ov_ga_weapons_less"),
-            button("v_engineering_assignment_shields_increase", "ov_ga_shields_more"),
-            button("v_engineering_assignment_shields_decrease", "ov_ga_shields_less"),
-            button("v_engineering_assignment_engine_increase", "ov_ga_engines_more"),
-            button("v_engineering_assignment_engine_decrease", "ov_ga_engines_less"),
-            button("v_engineering_assignment_reset", "ov_ga_assignment_reset"),
-        ],
-    ),
-    (
-        "ov_ga_g_shields",
-        &[
-            button("v_shield_raise_level_forward", "ov_ga_shield_front"),
-            button("v_shield_raise_level_back", "ov_ga_shield_back"),
-            button("v_shield_raise_level_left", "ov_ga_shield_left"),
-            button("v_shield_raise_level_right", "ov_ga_shield_right"),
-            button("v_shield_raise_level_up", "ov_ga_shield_top"),
-            button("v_shield_raise_level_down", "ov_ga_shield_bottom"),
-            button("v_shield_reset_level", "ov_ga_shield_reset"),
-        ],
-    ),
-    (
-        "ov_ga_g_modes",
-        &[
-            button("v_master_mode_cycle", "ov_ga_master_mode"),
-            mode("v_toggle_flight_mode", "v_set_flight_mode", "ov_ga_mode_flight"),
-            mode("v_toggle_guns_mode", "v_set_guns_mode", "ov_ga_mode_guns"),
-            mode("v_toggle_scan_mode", "v_set_scan_mode", "ov_ga_mode_scan"),
-            mode("v_toggle_quantum_mode", "v_set_quantum_mode", "ov_ga_mode_quantum"),
-            mode("v_toggle_mining_mode", "v_set_mining_mode", "ov_ga_mode_mining"),
-            mode("v_toggle_salvage_mode", "v_set_salvage_mode", "ov_ga_mode_salvage"),
-            mode("v_toggle_refuel_mode", "v_set_refuel_mode", "ov_ga_mode_refuel"),
-        ],
-    ),
-    (
-        "ov_ga_g_flight",
-        &[
-            button("v_vtol_toggle", "ov_ga_vtol"),
-            button("v_transform_cycle", "ov_ga_transform"),
-            button("v_ifcs_vector_decoupling_toggle", "ov_ga_decoupled"),
-            button("v_ifcs_speed_limiter_toggle", "ov_ga_limiter"),
-            button("v_ifcs_gravity_compensation_toggle", "ov_ga_gravity"),
-            button("v_ifcs_proximity_assist_toggle", "ov_ga_proximity"),
-            button("v_weapon_gimbals_state_toggle", "ov_ga_gimbals"),
-            button("v_invoke_ping", "ov_ga_ping"),
-        ],
-    ),
-    (
-        "ov_ga_g_mfd",
-        &[
-            button("v_mfd_interact_cycle_backwards_short", "ov_ga_mfd_previous"),
-            button("v_mfd_interact_cycle_forwards_short", "ov_ga_mfd_next"),
-            button("v_mfd_soft_select_mfd_primary_short", "ov_ga_mfd_primary"),
-            button("v_mfd_soft_select_cast_left_short", "ov_ga_mfd_cast_left"),
-            button("v_mfd_soft_select_cast_right_short", "ov_ga_mfd_cast_right"),
-            button("v_mfd_select_view_self_status_short", "ov_ga_mfd_self"),
-            button("v_mfd_select_view_target_status_short", "ov_ga_mfd_target"),
-            button("v_mfd_select_view_resource_network_short", "ov_ga_mfd_power"),
-            button("v_mfd_select_view_diagnostics_short", "ov_ga_mfd_diagnostics"),
-            button("v_mfd_select_view_configuration_short", "ov_ga_mfd_configuration"),
-            button("v_mfd_select_view_ifcs_short", "ov_ga_mfd_ifcs"),
-            button("v_mfd_select_view_scanning_short", "ov_ga_mfd_scanning"),
-            button("v_mfd_select_view_comms_short", "ov_ga_mfd_comms"),
-            button("v_mfd_movement_up_short", "ov_ga_mfd_up"),
-            button("v_mfd_movement_down_short", "ov_ga_mfd_down"),
-            button("v_mfd_movement_left_short", "ov_ga_mfd_left"),
-            button("v_mfd_movement_right_short", "ov_ga_mfd_right"),
-            button("v_mfd_quick_action_repair_all", "ov_ga_mfd_repair"),
-        ],
-    ),
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileMark {
     path: String,
@@ -212,6 +114,9 @@ impl Binding {
             }
             _ => default,
         };
+        // Never sent as a click: that would be the other action on the same key, one step instead of all.
+        let held = versekit_core::telemetry::controls::all().any(|control| control.action == action && control.held());
+        let timing = if held && timing == Some(Timing::Follow) { Some(Timing::AtLeast(HELD_ONLY)) } else { timing };
         Self { how: binding.how, timing }
     }
 
@@ -234,6 +139,16 @@ impl Binding {
         };
         Some((keys, duration))
     }
+
+    /// The keys that stay down as long as a button does; none where the game counts the presses or wants them short.
+    fn held_press(&self) -> Option<&[Key]> {
+        matches!(self.timing?, Timing::Follow | Timing::AtLeast(_)).then(|| self.keyboard_chord()).flatten()
+    }
+
+    /// Whether the player's key can carry out a press of this kind.
+    fn by_key(&self, guard: Guard) -> bool {
+        self.single_press().is_some() || guard == Guard::Down && self.held_press().is_some()
+    }
 }
 
 /// How a button reaches the game.
@@ -247,8 +162,8 @@ enum Way {
 }
 
 impl Way {
-    fn of(button: &Button, binding: &Binding, taken: impl Fn(&str) -> bool) -> Self {
-        if binding.single_press().is_some() {
+    fn of(button: &Button, binding: &Binding, guard: Guard, taken: impl Fn(&str) -> bool) -> Self {
+        if binding.by_key(guard) {
             Way::Key
         } else if taken(button.direct) {
             Way::Direct
@@ -316,13 +231,24 @@ impl KeySink for ForegroundKeys<'_> {
         if self.rejected_down.swap(false, Relaxed) {
             return Ok(());
         }
-        key_send::send_player_keys(events)
+        // The rescue knows the keys before they go down, and forgets them once they are up.
+        let up = events.iter().all(|event| event.up);
+        if !up {
+            key_rescue::watch(events.iter().rev().map(|event| KeyEvent { up: true, ..*event }).collect());
+        }
+        let sent = key_send::send_player_keys(events);
+        if up && sent.is_ok() {
+            key_rescue::done();
+        }
+        sent
     }
 }
 
 struct HeldChord {
     up: Vec<KeyEvent>,
     until: Instant,
+    /// The game does not see a key that goes up sooner.
+    least: Instant,
 }
 
 impl HeldChord {
@@ -386,7 +312,30 @@ impl Control {
             return false;
         }
         let Some((keys, duration)) = binding.single_press() else { return false };
-        let chord = HeldChord { up: key_send::key_events(keys, true), until: now + duration };
+        self.key_down(keys, sink, now, duration, duration)
+    }
+
+    /// The button is down: its keys go down once and stay so until [`Control::let_go`], at most [`HELD_MOST`].
+    fn press_down(&mut self, binding: &Binding, sink: &dyn KeySink, now: Instant) -> bool {
+        if !self.armed || self.chord.is_some() || !sink.game_in_front() {
+            return false;
+        }
+        match binding.held_press() {
+            Some(keys) => self.key_down(keys, sink, now, MARGIN, HELD_MOST),
+            None => self.press(binding, sink, now),
+        }
+    }
+
+    /// The button came up: its keys follow, as soon as the game has seen them.
+    fn let_go(&mut self, sink: &dyn KeySink, now: Instant) {
+        if let Some(chord) = &mut self.chord {
+            chord.until = chord.until.min(chord.least.max(now));
+        }
+        self.watch(sink, now);
+    }
+
+    fn key_down(&mut self, keys: &[Key], sink: &dyn KeySink, now: Instant, least: Duration, most: Duration) -> bool {
+        let chord = HeldChord { up: key_send::key_events(keys, true), until: now + most, least: now + least };
         self.chord = Some(chord);
         if sink.send(&key_send::key_events(keys, false)).is_err() {
             // A partial send can still have pressed some keys.
@@ -400,8 +349,12 @@ impl Control {
 #[derive(Default)]
 pub struct Panel {
     open: bool,
+    /// The chosen tab of the telemetry holds buttons: bindings and lock are kept for them without the panel.
+    on_tab: bool,
     native: isize,
     control: Control,
+    /// The action of the button that is down now. It went to the game once; nothing more until the button comes up.
+    down: Option<String>,
     last_poll: Option<Instant>,
     wanted: Option<ProfileMark>,
     bindings: Option<Bindings>,
@@ -413,6 +366,8 @@ pub struct Panel {
     probe: Option<Probe>,
     /// A call to the game under way.
     calling: Option<Receiver<Fired>>,
+    /// What the telemetry tells of the state of the buttons, while the panel is open.
+    told: Option<State>,
     /// The words for a call the game did not take.
     refused: Option<&'static str>,
 }
@@ -427,7 +382,7 @@ impl Panel {
     }
 
     pub fn close(&mut self) {
-        if !self.open {
+        if !self.open && !self.on_tab {
             return;
         }
         self.control.lock(&ForegroundKeys::new(""));
@@ -492,10 +447,152 @@ impl Panel {
         });
     }
 
-    pub fn step(&mut self, ctx: &egui::Context, paths: &Paths, overlay: Rect) {
-        if !self.open {
+    /// The binding of a control, where the ones read belong to the profile of now.
+    fn binding(&self, action: &str) -> Option<(&'static Button, &Binding)> {
+        let list = self.bindings.as_ref().filter(|b| Some(&b.mark) == self.wanted.as_ref())?.list.as_ref()?;
+        GROUPS
+            .iter()
+            .zip(list)
+            .flat_map(|((_, buttons), bindings)| buttons.iter().zip(bindings))
+            .find(|(button, _)| button.action == action)
+    }
+
+    /// How a button is pressed: as the player chose, but held down where the game takes its key only held for long.
+    pub fn guard(&self, action: &str, chosen: Guard) -> Guard {
+        match self.binding(action) {
+            Some((_, binding)) if !binding.by_key(chosen) && binding.by_key(Guard::Down) => Guard::Down,
+            _ => chosen,
+        }
+    }
+
+    /// Whether a button on a tab can be pressed now. A key still down or a call under way does not change its look:
+    /// a click in that moment is not taken.
+    pub fn reach(&self, action: &str, guard: Guard) -> Reach {
+        let listing = self.probe.as_ref().map(Probe::listing);
+        let takes = |name: &str| listing.as_ref().is_some_and(|l| l.takes_name(name));
+        match self.binding(action) {
+            Some((button, binding)) if Way::of(button, binding, guard, takes) != Way::None => {
+                if !self.in_front() {
+                    Reach::Behind
+                } else if self.control.armed {
+                    Reach::Ready
+                } else {
+                    Reach::Locked
+                }
+            }
+            _ => Reach::Unbound,
+        }
+    }
+
+    fn in_front(&self) -> bool {
+        ForegroundKeys::new(self.wanted.as_ref().map_or("", |profile| profile.folder.as_str())).game_in_front()
+    }
+
+    /// The lock as the tab shows it.
+    pub fn lock_shown(&self) -> versekit_ui::overlay::Lock {
+        let armed = self.control.armed;
+        versekit_ui::overlay::Lock { armed, can_unlock: !self.control.release_failed && self.in_front() }
+    }
+
+    /// The player put the lock on at the tab.
+    pub fn lock(&mut self) {
+        let folder = self.wanted.as_ref().map_or(String::new(), |profile| profile.folder.clone());
+        self.control.lock(&ForegroundKeys::new(&folder));
+    }
+
+    /// The player holds the bar of the tab that takes the lock off, or let go of it.
+    pub fn hold_unlock(&mut self, inside: bool, released: bool) {
+        if !self.control.armed {
+            self.control.hold(inside, released, Instant::now());
+        }
+    }
+
+    /// One click of the player on a button of a tab: one action, or none.
+    pub fn press(&mut self, action: &str, ctx: &egui::Context, paths: &Paths) {
+        self.act(action, Guard::Click, ctx, paths);
+    }
+
+    /// The button of a tab that is down in this frame ([`Guard::Down`]), or none: its action begins with the first
+    /// frame, once, and its keys come up when the button does.
+    pub fn keep_down(&mut self, action: Option<&str>, ctx: &egui::Context, paths: &Paths) {
+        if self.down.as_deref() == action {
             return;
         }
+        if self.down.take().is_some() {
+            let folder = self.wanted.as_ref().map_or(String::new(), |profile| profile.folder.clone());
+            self.control.let_go(&ForegroundKeys::new(&folder), Instant::now());
+        }
+        if let Some(action) = action {
+            self.down = Some(action.to_string());
+            self.act(action, Guard::Down, ctx, paths);
+        }
+    }
+
+    fn act(&mut self, action: &str, guard: Guard, ctx: &egui::Context, paths: &Paths) {
+        let free = self.control.armed && self.control.chord.is_none() && self.calling.is_none();
+        if !free || self.reach(action, guard) != Reach::Ready {
+            return;
+        }
+        let listing = self.probe.as_ref().map(Probe::listing);
+        let Some((button, binding)) = self.binding(action) else { return };
+        let way = Way::of(button, binding, guard, |name| listing.as_ref().is_some_and(|l| l.takes_name(name)));
+        let index = GROUPS
+            .iter()
+            .enumerate()
+            .find_map(|(group, (_, buttons))| buttons.iter().position(|b| b.action == action).map(|at| (group, at)));
+        if let Some(index) = index {
+            self.send(index, (way, guard), ctx, paths, Instant::now());
+        }
+    }
+
+    /// Sends the action at this place of [`GROUPS`] once, by its key or directly.
+    fn send(
+        &mut self,
+        (group, at): (usize, usize),
+        (way, guard): (Way, Guard),
+        ctx: &egui::Context,
+        paths: &Paths,
+        now: Instant,
+    ) {
+        self.refused = None;
+        let folder = self.wanted.as_ref().map_or(String::new(), |profile| profile.folder.clone());
+        let sink = ForegroundKeys::new(&folder);
+        if ProfileMark::read(paths) != self.wanted {
+            self.failed = true;
+            self.control.lock(&sink);
+            self.last_poll = None;
+            return;
+        }
+        let Self { control, bindings, .. } = self;
+        let binding = bindings.as_ref().and_then(|b| b.list.as_ref()).and_then(|list| list.get(group)?.get(at));
+        self.failed = match way {
+            Way::None => true,
+            Way::Direct => !(control.armed && sink.game_in_front()),
+            Way::Key if guard == Guard::Down => !binding.is_some_and(|b| control.press_down(b, &sink, now)),
+            Way::Key => !binding.is_some_and(|binding| control.press(binding, &sink, now)),
+        };
+        if way == Way::Direct && !self.failed {
+            self.call(GROUPS[group].1[at].direct, ctx);
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The telemetry of now; `None` while nothing comes.
+    pub fn tell(&mut self, state: Option<State>) {
+        self.told = state;
+    }
+
+    /// One frame: `on_tab` tells that the chosen tab of the telemetry shows buttons.
+    pub fn step(&mut self, ctx: &egui::Context, paths: &Paths, overlay: Rect, on_tab: bool) {
+        if !self.open && !on_tab {
+            self.close();
+            return;
+        }
+        self.on_tab = on_tab;
+        key_rescue::beat();
         let now = Instant::now();
         self.refresh(paths, ctx, now);
         self.probe.get_or_insert_with(|| {
@@ -513,6 +610,16 @@ impl Panel {
             self.control.lock(&sink);
             self.failed = false;
             self.refused = None;
+        }
+
+        let delay = if self.control.chord.is_some() || self.control.armed || self.control.held_unlock.is_some() {
+            WATCH_EVERY
+        } else {
+            Duration::from_millis(150)
+        };
+        ctx.request_repaint_after(delay);
+        if !self.open {
+            return;
         }
 
         // The viewport stays hidden until its native click guard is attached successfully.
@@ -551,12 +658,6 @@ impl Panel {
                 self.native = hwnd;
             }
         }
-        let delay = if self.control.chord.is_some() || self.control.armed || self.control.held_unlock.is_some() {
-            WATCH_EVERY
-        } else {
-            Duration::from_millis(150)
-        };
-        ctx.request_repaint_after(delay);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, paths: &Paths, in_front: bool, now: Instant) -> bool {
@@ -616,37 +717,25 @@ impl Panel {
             if group == "ov_ga_g_mfd" {
                 ui.label(t("ov_ga_mfd_hint"));
             }
-            for (button, binding) in buttons.iter().zip(&list[self.group]) {
-                let way = Way::of(button, binding, |name| listing.as_ref().is_some_and(|l| l.takes_name(name)));
+            for (at, (button, binding)) in buttons.iter().zip(&list[self.group]).enumerate() {
+                let taken = |name: &str| listing.as_ref().is_some_and(|l| l.takes_name(name));
+                let way = Way::of(button, binding, Guard::Click, taken);
                 ui.horizontal_wrapped(|ui| {
                     let enabled = free && way != Way::None;
                     let shown = ui.add_enabled(enabled, egui::Button::new(t(button.label)));
                     if shown.clicked_by(egui::PointerButton::Primary) {
-                        press = Some((button, binding, way));
+                        press = Some((at, way));
                     }
                     ui.label(way_text(way, binding));
+                    if let Some(status) = self.told.as_ref().and_then(|state| button.status(state, now)) {
+                        let ink = if status.on == Some(true) { scheme.good } else { scheme.sub };
+                        ui.label(egui::RichText::new(t(status.word)).color(versekit_ui::color(ink)));
+                    }
                 });
             }
         });
-        if let Some((button, binding, way)) = press {
-            self.refused = None;
-            let fresh = ProfileMark::read(paths) == self.wanted;
-            let mut call = false;
-            self.failed = !fresh
-                || match way {
-                    Way::Direct => {
-                        call = sink.game_in_front();
-                        !call
-                    }
-                    _ => !self.control.press(binding, &sink, now),
-                };
-            if !fresh {
-                self.control.lock(&sink);
-                self.last_poll = None;
-            }
-            if call {
-                self.call(button.direct, ui.ctx());
-            }
+        if let Some((at, way)) = press {
+            self.send((self.group, at), (way, Guard::Click), ui.ctx(), paths, now);
         }
         false
     }
@@ -870,13 +959,110 @@ mod tests {
 
     #[test]
     fn a_key_comes_first_and_the_direct_way_only_for_what_the_game_takes() {
-        let button = mode("v_toggle_scan_mode", "v_set_scan_mode", "ov_ga_mode_scan");
+        let button = *versekit_core::telemetry::controls::of_key("@v_toggle_scan_mode").unwrap();
         let unbound = Binding { how: How::Unbound, timing: Some(Timing::Follow) };
         let takes = |name: &str| name == "v_set_scan_mode";
-        assert_eq!(Way::of(&button, &binding(Timing::Follow), takes), Way::Key);
-        assert_eq!(Way::of(&button, &unbound, takes), Way::Direct);
-        assert_eq!(Way::of(&button, &binding(Timing::Twice), takes), Way::Direct);
-        assert_eq!(Way::of(&button, &unbound, |_| false), Way::None);
+        let way = |binding: &Binding, guard| Way::of(&button, binding, guard, takes);
+        assert_eq!(way(&binding(Timing::Follow), Guard::Click), Way::Key);
+        assert_eq!(way(&unbound, Guard::Click), Way::Direct);
+        assert_eq!(way(&binding(Timing::Twice), Guard::Down), Way::Direct);
+        assert_eq!(way(&binding(Timing::AtLeast(3000)), Guard::Click), Way::Direct);
+        assert_eq!(way(&binding(Timing::AtLeast(3000)), Guard::Down), Way::Key);
+        assert_eq!(Way::of(&button, &unbound, Guard::Down, |_| false), Way::None);
         assert_eq!(way_text(Way::None, &unbound), t("sd_ga_nicht_belegt"));
+    }
+
+    /// A key held with its button goes down once and up once: when the button does, when the game loses the front, when
+    /// the panel closes, and after the longest time.
+    #[test]
+    fn a_held_key_comes_up_with_its_button_and_in_every_other_case() {
+        let binding = binding(Timing::AtLeast(1500));
+        let keys = binding.keyboard_chord().unwrap();
+        let (down, up) = (key_send::key_events(keys, false), key_send::key_events(keys, true));
+        let now = Instant::now();
+        let later = now + Duration::from_secs(3);
+        for case in 0..5 {
+            let sink = Sink::new(0);
+            let mut control = Control { armed: true, ..Default::default() };
+            assert!(!control.press(&binding, &sink, now), "too long for a click");
+            assert!(control.press_down(&binding, &sink, now));
+            control.watch(&sink, later);
+            assert!(!control.press_down(&binding, &sink, later), "down already");
+            assert_eq!(*sink.events.lock().unwrap(), down, "still down");
+            match case {
+                0 => control.let_go(&sink, later),
+                1 => {
+                    sink.front.store(false, Relaxed);
+                    control.lock(&sink);
+                }
+                2 => {
+                    let mut panel = Panel { on_tab: true, control, ..Panel::default() };
+                    panel.control.lock(&sink);
+                    panel.close();
+                    control = std::mem::take(&mut panel.control);
+                }
+                3 => control.watch(&sink, now + HELD_MOST),
+                // Let go at once: up as soon as the game has seen it.
+                _ => {
+                    control.let_go(&sink, now);
+                    assert!(control.chord.is_some());
+                    control.watch(&sink, now + MARGIN);
+                }
+            }
+            assert!(control.chord.is_none(), "case {case}");
+            control.let_go(&sink, later);
+            assert_eq!(*sink.events.lock().unwrap(), [down.clone(), up.clone()].concat(), "case {case}");
+        }
+        let mut locked = Control::default();
+        let sink = Sink::new(0);
+        assert!(!locked.press_down(&binding, &sink, now) && sink.events.lock().unwrap().is_empty());
+    }
+
+    /// "Max" shares its key with one step more: a click sends nothing, only the key held with the button does.
+    #[test]
+    fn an_action_done_only_while_held_is_never_sent_as_a_click() {
+        for (action, held) in [
+            ("v_engineering_assignment_weapons_max", true),
+            ("v_engineering_assignment_shields_max", true),
+            ("v_engineering_assignment_engine_max", true),
+            ("v_engineering_assignment_weapons_increase", false),
+        ] {
+            let profile = Profile::from_xml(&format!(
+                r#"<ActionMaps><actionmap name="spaceship_power">
+                    <action name="{action}" UILabel="@ui_power" keyboard="f5"/>
+                </actionmap></ActionMaps>"#,
+            ))
+            .unwrap();
+            let binding = Binding::resolve(action, &[], &profile);
+            let sink = Sink::new(0);
+            let mut control = Control { armed: true, ..Default::default() };
+            assert_eq!(control.press(&binding, &sink, Instant::now()), !held, "{action}");
+            assert_eq!(sink.events.lock().unwrap().is_empty(), held, "{action}");
+            assert!(binding.by_key(Guard::Down), "{action}");
+            assert_eq!(binding.by_key(Guard::Click), !held, "{action}");
+        }
+    }
+
+    /// Two clicks in a row on a tab send one action while the first key is down; a locked, an unassigned or an unknown
+    /// one sends nothing, and leaving the tab lets the key go and puts the lock on.
+    #[test]
+    fn a_tab_uses_the_lock_of_the_panel_and_sends_one_action_for_a_click() {
+        let sink = Sink::new(0);
+        let now = Instant::now();
+        let mut panel = Panel { on_tab: true, ..Panel::default() };
+        assert_eq!(panel.reach("v_lights", Guard::Click), Reach::Unbound, "no bindings read: nothing to press");
+        assert!(!panel.lock_shown().armed);
+        assert!(!panel.control.press(&binding(Timing::Follow), &sink, now), "locked");
+        assert!(sink.events.lock().unwrap().is_empty());
+        panel.control.armed = true;
+        assert!(panel.control.press(&binding(Timing::Follow), &sink, now));
+        assert!(!panel.control.press(&binding(Timing::Follow), &sink, now), "the first key is still down");
+        panel.control.lock(&sink);
+        let downs = sink.events.lock().unwrap().iter().filter(|e| !e.up).count();
+        let ups = sink.events.lock().unwrap().iter().filter(|e| e.up).count();
+        assert_eq!((downs, ups), (2, 2), "one chord of two keys, down and up");
+        panel.control.armed = true;
+        panel.close();
+        assert!(!panel.control.armed && !panel.on_tab);
     }
 }

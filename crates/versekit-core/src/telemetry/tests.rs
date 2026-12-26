@@ -500,9 +500,12 @@ fn the_shipped_presets_are_lean_and_name_only_values_of_the_catalogue() {
     let board = Board::shipped();
     assert_eq!(board.presets.len(), Kind::SHIPPED.len());
     for preset in &board.presets {
-        assert!((5..=14).contains(&preset.tiles.len()), "{:?}", preset.kind);
+        // The cockpit holds its four screens, the others values.
+        let screens = preset.kind == Kind::Cockpit;
+        let count = if screens { 4..=4 } else { 5..=14 };
+        assert!(count.contains(&preset.tiles.len()), "{:?}", preset.kind);
         for tile in &preset.tiles {
-            assert!(tile.entry().is_some(), "{} not in the catalogue", tile.key);
+            assert!(tile.entry().is_some() != screens && tile.is_screen() == screens, "{} is unknown", tile.key);
         }
         assert!(preset.overlay);
         assert!(preset.is_shipped());
@@ -633,7 +636,7 @@ fn presets_are_saved_and_read_back_and_bad_entries_are_dropped() {
     )
     .unwrap();
     let read = Board::of_value(Some(&odd));
-    assert_eq!(read.presets.len(), 5, "the own one and the kinds that are newer than this list");
+    assert_eq!(read.presets.len(), 6, "the own one and the kinds that are newer than this list");
     let keys: Vec<(&str, (u8, u8))> = read.presets[0].tiles.iter().map(|t| (t.key.as_str(), t.cells)).collect();
     assert_eq!(
         keys,
@@ -700,7 +703,7 @@ fn an_update_adds_the_new_kinds_at_the_end_and_keeps_places_and_changes() {
     .expect("json");
     let board = Board::of_value(Some(&saved));
     let kinds: Vec<Kind> = board.presets.iter().map(|p| p.kind).collect();
-    let later = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    let later = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining, Kind::Cockpit];
     assert_eq!(kinds[..3], [Kind::General, Kind::Flight, Kind::Own], "in their places; the one on foot is not added");
     assert_eq!(kinds[3..], later);
     let (Value::Array(now), Value::Array(before)) = (board.to_value(), saved) else { panic!("lists") };
@@ -1378,4 +1381,347 @@ fn the_reader_connects_to_the_port_of_the_offer_and_waits_at_least_a_second_betw
     assert!(came, "the offer's port was used");
     // The game locks out a wrong passphrase for one second.
     assert!(RETRY >= Duration::from_secs(1));
+}
+
+/// Buttons stand among the values in the order of the player, keep their size and come back after a restart; a
+/// list saved before there were buttons is read and saved letter by letter as it was.
+#[test]
+fn buttons_are_kept_among_the_values_and_an_earlier_list_stays_as_it_was() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    let preset = &mut board.presets[own];
+    assert!(preset.show("tempo") && preset.show("@v_lights") && preset.show("schilde"));
+    assert!(!preset.show("@v_lights"), "each once");
+    assert!(!preset.show("@v_eject") && !preset.show("v_lights"), "only what the list of controls holds");
+    preset.tiles[1].cells = (3, 1);
+    preset.move_tile(1, 0);
+    let again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board);
+    let keys: Vec<&str> = again.presets[own].tiles.iter().map(|t| t.key.as_str()).collect();
+    assert_eq!(keys, ["@v_lights", "tempo", "schilde"]);
+    let tile = &again.presets[own].tiles[0];
+    assert!(tile.control().is_some() && tile.entry().is_none() && tile.cells == (3, 1));
+    assert!(again.presets[own].tiles[1].control().is_none(), "a value never acts");
+
+    let text = r#"[{"art":"eigen","name":"Alt","werte":["tempo:gross","fahrwerk","licht:3x2"],"overlay":false}]"#;
+    let saved = crate::jsonio::loads(text).expect("json");
+    let Value::Array(items) = Board::of_value(Some(&saved)).to_value() else { panic!("a list") };
+    let Value::Array(before) = saved else { panic!("a list") };
+    assert_eq!(items[0], before[0]);
+}
+
+/// The button for a value is offered, never put there by itself, and takes its place and size.
+#[test]
+fn a_button_takes_the_place_of_its_value_only_when_asked() {
+    let mut preset = Preset::shipped(Kind::Ground);
+    let (at, cells) = (preset.tiles.iter().position(|t| t.key == "licht").expect("licht"), (2, 1));
+    preset.tiles[at].cells = cells;
+    let (value, control) = preset.replaceable().into_iter().find(|(value, _)| *value == "licht").expect("offered");
+    assert!(preset.replace(value, control));
+    assert_eq!((preset.tiles[at].key.as_str(), preset.tiles[at].cells), ("@v_lights", cells));
+    assert!(!preset.contains("licht") && !preset.replaceable().iter().any(|(value, _)| *value == "licht"));
+    assert!(!preset.replace(value, control));
+}
+
+/// Each control names a value of the catalogue, none is told without telemetry, and none stays on once the last
+/// message is too old.
+#[test]
+fn a_control_tells_its_state_only_while_the_telemetry_is_fresh() {
+    use super::controls;
+    let now = Instant::now();
+    let mut state = State::default();
+    for control in controls::all() {
+        assert!(control.value().is_none_or(|key| super::catalog::entry(key).is_some()), "{}", control.action);
+        assert_eq!(control.status(&state, now), None, "{}", control.action);
+        assert_eq!(controls::of_key(&control.key()).map(|c| c.action), Some(control.action));
+    }
+    for message in super::sample::flying() {
+        state.take(&message, now);
+    }
+    let told: Vec<_> = controls::all().filter(|c| c.status(&state, now).is_some()).collect();
+    assert!(told.iter().any(|c| c.action == "v_toggle_landing_system"), "{told:?}");
+    let later = now + super::FRESH + std::time::Duration::from_millis(1);
+    assert!(controls::all().all(|c| c.status(&state, later).is_none()), "old values are no state");
+    assert!(controls::of_key("@v_atc_request").expect("atc").status(&state, now).is_none(), "the game does not tell");
+}
+
+/// A group with labels, a pin, hidden and copied tiles comes back after a restart as it was; a tile with nothing of its
+/// own stays one word.
+#[test]
+fn groups_and_labels_come_back_after_a_restart() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    let preset = &mut board.presets[own];
+    for key in ["tempo", "@v_lights", "schilde", "wasserstoff"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("@v_lights", None).expect("a new group");
+    assert_eq!(preset.tiles[1].id(), group, "in the place of its first tile");
+    assert_eq!(preset.put_in_group("tempo", Some(&group)).as_deref(), Some(group.as_str()));
+    assert_eq!(preset.put_in_group(&group, None), None, "no group in a group");
+    assert!(preset.contains("tempo") && preset.tiles.len() == 3, "it counts as on the preset: {:?}", preset.tiles);
+    let copy = preset.duplicate("tempo").expect("a copy");
+    assert_eq!(copy, "tempo#2");
+    preset.tile_mut("tempo#2").expect("the copy").label = "  Скорость у земли ".into();
+    let frame = preset.tile_mut(&group).expect("the group");
+    (frame.label, frame.pinned, frame.folded) = ("Посадка".into(), true, true);
+    preset.tile_mut("schilde").expect("schilde").hidden = true;
+    preset.tile_mut("wasserstoff").expect("wasserstoff").unlabelled = true;
+
+    let saved = board.to_value();
+    let again = Board::of_value(Some(&crate::jsonio::loads(&crate::jsonio::dumps(&saved, None, false)).expect("json")));
+    let preset = &again.presets[own];
+    assert_eq!(again.to_value(), saved);
+    let ids: Vec<String> = preset.all_tiles().map(board::Tile::id).collect();
+    assert_eq!(ids, [group.as_str(), "@v_lights", "tempo", "tempo#2", "schilde", "wasserstoff"]);
+    let frame = preset.tile(&group).expect("the group");
+    assert!(frame.pinned && frame.folded && frame.title() == "Посадка");
+    assert_eq!(preset.tile("tempo#2").expect("the copy").title(), "Скорость у земли");
+    assert_eq!(preset.tile("wasserstoff").expect("wasserstoff").own_label(), Some(""));
+    let shown: Vec<String> = preset.shown_tiles().map(board::Tile::id).collect();
+    assert_eq!(shown, ["@v_lights", "tempo", "tempo#2", "wasserstoff"], "neither the frame nor what is hidden");
+    let Value::Array(items) = saved else { panic!("a list") };
+    let Some(Value::Array(werte)) = items[own].get("werte") else { panic!("werte") };
+    assert_eq!(
+        werte[0].get("inhalt"),
+        Some(&Value::Array(vec![
+            Value::str("@v_lights"),
+            Value::str("tempo"),
+            Value::Object(vec![
+                ("wert".into(), Value::str("tempo#2")),
+                ("titel".into(), Value::str("Скорость у земли"))
+            ]),
+        ]))
+    );
+}
+
+/// A copied group holds copies of all its tiles, an apart one leaves them in its place, and nothing is lost or doubled.
+#[test]
+fn a_group_is_copied_moved_and_taken_apart_whole() {
+    let mut preset = Preset { kind: Kind::Own, name: String::new(), tiles: Vec::new(), overlay: true };
+    for key in ["tempo", "@v_lights", "schilde"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("tempo", None).expect("a group");
+    assert!(preset.put_in_group("@v_lights", Some(&group)).is_some());
+    let copy = preset.duplicate(&group).expect("a copy");
+    let ids = |preset: &Preset| preset.all_tiles().map(board::Tile::id).collect::<Vec<_>>();
+    assert_eq!(ids(&preset), [&group, "tempo", "@v_lights", &copy, "tempo#2", "@v_lights#2", "schilde"]);
+    preset.move_tile(1, 0);
+    assert_eq!(preset.tiles[0].id(), copy);
+    assert!(preset.take_out("tempo#2") && !preset.take_out("tempo#2"));
+    assert_eq!(preset.tiles[1].id(), "tempo#2", "right after its group");
+    assert!(preset.ungroup(&copy) && !preset.ungroup("schilde"));
+    assert_eq!(ids(&preset), ["@v_lights#2", "tempo#2", &group, "tempo", "@v_lights", "schilde"]);
+    assert!(preset.hide(&group));
+    assert_eq!(ids(&preset), ["@v_lights#2", "tempo#2", "schilde"]);
+}
+
+/// A damaged or strange list loses only what is not known: no group in a group, no tile twice, no endless label.
+#[test]
+fn a_strange_list_of_tiles_is_read_without_harm() {
+    let label = "Ж".repeat(500);
+    let text = format!(
+        r#"[{{"art":"eigen","name":"X","werte":["tempo","tempo","tempo#1","tempo#0","tempo#x","+gruppe",7,null,
+        {{"titel":"ohne wert"}},{{"wert":"unbekannt"}},{{"wert":"schilde:9x9","titel":"{label}","fest":"ja"}},
+        {{"wert":"+gruppe:3x2","inhalt":["tempo","licht",{{"wert":"+gruppe#2","inhalt":["durst"]}}]}}]}}]"#
+    );
+    let board = Board::of_value(Some(&crate::jsonio::loads(&text).expect("json")));
+    let preset = &board.presets[0];
+    let ids: Vec<String> = preset.all_tiles().map(board::Tile::id).collect();
+    assert_eq!(ids, ["tempo", "schilde", "+gruppe", "licht"]);
+    let shields = preset.tile("schilde").expect("schilde");
+    assert_eq!((shields.label.chars().count(), shields.cells, shields.pinned), (board::LABEL_MOST, (1, 1), false));
+}
+
+/// The number of the window of a group is its own: kept after a restart, not taken along by a copy, never shared.
+#[test]
+fn no_two_groups_share_a_window() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    assert_eq!(board.free_window(), 1);
+    let group = board.presets[own].add_group().expect("room");
+    board.presets[own].tile_mut(&group).expect("the group").window = 1;
+    let copy = board.presets[own].duplicate(&group).expect("a copy");
+    assert_eq!((board.presets[own].tile(&copy).expect("the copy").window, board.free_window()), (0, 2));
+    let mut again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board);
+    again.presets[own].tile_mut(&copy).expect("the copy").window = 1;
+    let read = Board::of_value(Some(&again.to_value()));
+    let windows: Vec<u16> = read.presets[own].tiles.iter().map(|tile| tile.window).collect();
+    assert_eq!(windows, [1, 0]);
+}
+
+/// How a button is pressed goes with the preset; a click needs no word of its own, a word of a later version keeps the
+/// button guarded, and a value has no guard.
+#[test]
+fn the_guard_of_a_button_is_saved_with_the_preset() {
+    use super::controls::Guard;
+    let mut board = Board::shipped();
+    let own = board.add_own("Pult").expect("room");
+    let preset = &mut board.presets[own];
+    for key in ["@v_power_toggle", "@v_lights", "@v_toggle_landing_system", "tempo"] {
+        assert!(preset.show(key));
+    }
+    let guard = |board: &Board, key: &str| board.presets[own].tile(key).expect("a tile").guard;
+    assert_eq!(guard(&board, "@v_power_toggle"), Guard::Hold, "a slip would end the flight");
+    assert_eq!(guard(&board, "@v_lights"), Guard::Click);
+    board.presets[own].tile_mut("@v_power_toggle").expect("power").guard = Guard::Click;
+    board.presets[own].tile_mut("@v_toggle_landing_system").expect("gear").guard = Guard::Cover;
+    let again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board, "the choice of the player stays, a click too");
+    assert_eq!(Guard::of("spaeter"), Guard::Cover);
+    assert!(Guard::ALL.into_iter().all(|guard| Guard::of(guard.saved()) == guard));
+}
+
+/// Several tiles are made alike and put side by side, in their order, whatever stood before them; a pinned one stays.
+#[test]
+fn picked_tiles_are_made_alike_and_stand_side_by_side() {
+    use super::board::{Alike, Kind, Preset};
+    let mut preset = Preset::shipped(Kind::Own);
+    for key in ["schilde", "tempo", "ort", "@v_lights", "quantum"] {
+        assert!(preset.show(key));
+    }
+    preset.tile_mut("ort").expect("a tile").cells = (3, 2);
+    preset.tile_mut("quantum").expect("a tile").pinned = true;
+    let ids = ["ort", "schilde", "@v_lights", "quantum"].map(String::from);
+    preset.make_alike(&ids, Alike::Width);
+    let cells = |preset: &Preset, id: &str| preset.tile(id).expect("a tile").cells;
+    assert_eq!((cells(&preset, "schilde"), cells(&preset, "@v_lights")), ((3, 1), (3, 1)));
+    assert_eq!((cells(&preset, "quantum"), cells(&preset, "tempo")), ((1, 1), (1, 1)));
+    preset.make_alike(&ids, Alike::Height);
+    assert_eq!(cells(&preset, "schilde"), (3, 2));
+    preset.make_alike(&ids, Alike::Together);
+    let order: Vec<String> = preset.tiles.iter().map(super::board::Tile::id).collect();
+    assert_eq!(order, ["tempo", "ort", "schilde", "@v_lights", "quantum"]);
+}
+
+/// A group goes to another preset with all it holds and gets names of its own there; a copy has no window yet.
+#[test]
+fn tiles_go_to_another_preset_moved_or_copied() {
+    use super::board::{Board, Kind, place_kept};
+    let mut board = Board::shipped();
+    let (from, to) = (1, board.add_own("Пульт").expect("room"));
+    let group = board.presets[from].put_in_group("tempo", None).expect("a group");
+    board.presets[from].tile_mut(&group).expect("a group").window = 7;
+    assert!(board.presets[to].show("tempo"));
+    let before = board.clone();
+    let ids = [group.clone()];
+    let copied = board.send(from, &ids, to, true);
+    assert_eq!(board.presets[from], before.presets[from]);
+    let copy = board.presets[to].tile(&copied[0]).expect("the copy").clone();
+    assert_eq!((copy.window, copy.inside[0].id()), (0, "tempo#2".to_string()));
+    let mut board = before.clone();
+    let moved = board.send(from, &ids, to, false);
+    assert!(board.presets[from].tile(&group).is_none());
+    assert_eq!(board.presets[to].tile(&moved[0]).expect("the group").window, 7);
+    assert!(board.send(from, &ids, from, true).is_empty() && board.send(from, &ids, 99, true).is_empty());
+
+    // A step back takes over other presets: a shipped one gone with it does not come back by itself.
+    let ground = before.presets.iter().position(|preset| preset.kind == Kind::Ground).expect("shipped");
+    let mut fewer = before.presets.clone();
+    fewer.remove(ground);
+    assert_eq!(place_kept(&before.presets, &fewer, to), to - 1);
+    let mut board = before.clone();
+    board.replace(fewer);
+    let read = Board::of_value(Some(&board.to_value()));
+    assert!(!read.presets.iter().any(|preset| preset.kind == Kind::Ground));
+    board.replace(before.presets.clone());
+    assert_eq!(Board::of_value(Some(&board.to_value())).presets, before.presets);
+}
+
+/// The look of a tile changes nothing else about it, is saved with it, and is only one the tile can have.
+#[test]
+fn the_look_of_a_tile_leaves_its_place_size_and_label() {
+    use super::board::{Board, Form, Kind, Tile};
+    let mut board = Board::shipped();
+    let at = board.presets.iter().position(|preset| preset.kind == Kind::Flight).expect("shipped");
+    assert!(board.presets[at].show("@v_lights"));
+    let tile = board.presets[at].tile_mut("schilde").expect("a tile");
+    (tile.cells, tile.label) = ((3, 2), "Щит".into());
+    let before = board.presets[at].clone();
+    let forms = |key: &str| Tile::new(key).forms();
+    assert_eq!(forms("schilde"), [Form::Usual, Form::Number, Form::Bar, Form::Ring]);
+    assert_eq!(forms("@v_lights"), [Form::Usual, Form::Switch]);
+    assert_eq!(
+        (forms("ort"), forms("kompass"), forms("+gruppe")),
+        (&[Form::Usual][..], &[Form::Usual][..], &[Form::Usual][..])
+    );
+    for (id, form) in
+        [("schilde", Form::Number), ("schilde", Form::Bar), ("schilde", Form::Ring), ("@v_lights", Form::Switch)]
+    {
+        board.presets[at].tile_mut(id).expect("a tile").form = form;
+        let read = Board::of_value(Some(&board.to_value()));
+        assert_eq!(read.presets, board.presets);
+        let mut plain = read.presets[at].clone();
+        plain.tile_mut(id).expect("a tile").form = Form::Usual;
+        board.presets[at].tile_mut(id).expect("a tile").form = Form::Usual;
+        assert_eq!(plain, before);
+    }
+    // One of a later version, or of another tile, is the usual one.
+    for (id, form) in [("ort", Form::Ring), ("schilde", Form::Switch)] {
+        let mut odd = board.clone();
+        assert!(odd.presets[at].show(id) || odd.presets[at].contains(id));
+        odd.presets[at].tile_mut(id).expect("a tile").form = form;
+        let read = Board::of_value(Some(&odd.to_value()));
+        assert_eq!(read.presets[at].tile(id).expect("a tile").form, Form::Usual);
+    }
+    assert_eq!(Form::of("spaeter"), Form::Usual);
+}
+
+/// A preset takes four screens, in no group; each keeps its page, its place in the list and its window.
+#[test]
+fn a_screen_keeps_its_page_and_a_tab_takes_four() {
+    use super::board::{Board, Kind, SCREEN, SCREENS_MOST, turn};
+    use super::screen::Page;
+    let mut board = Board::shipped();
+    let at = board.add_own("Пульт").expect("room");
+    let preset = &mut board.presets[at];
+    let ids: Vec<String> = (0..SCREENS_MOST).filter_map(|_| preset.add_screen()).collect();
+    assert_eq!(ids, ["+schirm", "+schirm#2", "+schirm#3", "+schirm#4"]);
+    assert_eq!(preset.tiles.iter().map(|tile| tile.page).collect::<Vec<_>>(), Page::ALL);
+    assert_eq!(
+        (preset.add_screen(), preset.duplicate(&ids[0]), preset.put_in_group(&ids[0], None)),
+        (None, None, None)
+    );
+    assert!(preset.show("tempo"));
+    let group = preset.put_in_group("tempo", None).expect("a group");
+    assert_eq!(preset.put_in_group(&ids[1], Some(&group)), None);
+    // What a page shows is not on the preset: the same value can still be added, and no button on it is offered twice.
+    assert!(!preset.contains("schilde") && preset.shown_tiles().any(|tile| tile.key == "schilde"));
+    preset.tile_mut(&ids[2]).expect("a screen").window = 3;
+    assert!(turn(&mut board.presets, at, &ids[2], Page::Weapons));
+    assert!(
+        !turn(&mut board.presets, at, &group, Page::Weapons) && !turn(&mut board.presets, 99, &ids[0], Page::Power)
+    );
+    let read = Board::of_value(Some(&board.to_value()));
+    assert_eq!(read, board);
+    assert_eq!(read.pages(), board.pages());
+
+    // A fifth one in a file is left out, one in a group too.
+    let text = format!(
+        r#"[{{"art":"eigen","name":"x","werte":[{{"wert":"+gruppe","inhalt":[{{"wert":"{SCREEN}"}},"ort"]}},{}]}}]"#,
+        (1..=6).map(|n| format!(r#"{{"wert":"{SCREEN}#{}","seite":"spaeter"}}"#, n + 1)).collect::<Vec<_>>().join(",")
+    );
+    let read = Board::of_value(Some(&crate::jsonio::loads(&text).expect("json")));
+    let own = read.presets.iter().find(|preset| preset.kind == Kind::Own).expect("the own one");
+    assert_eq!(own.tiles.iter().filter(|tile| tile.is_screen()).count(), SCREENS_MOST);
+    assert!(own.tiles[0].inside.len() == 1 && own.tiles[1].page == Page::State);
+}
+
+/// The cockpit comes once to a player who has presets already, at their end, and changes none of them.
+#[test]
+fn the_cockpit_is_added_and_the_other_tabs_stay() {
+    use super::board::{Board, Kind};
+    let mut old = Board::shipped();
+    old.presets.retain(|preset| preset.kind != Kind::Cockpit);
+    old.presets[1].name = "Мой полёт".into();
+    old.presets[1].tiles.remove(2);
+    let read = Board::of_value(Some(&old.to_value()));
+    assert_eq!(read.presets[..old.presets.len()], old.presets);
+    let cockpit = read.presets.last().expect("the new one");
+    assert_eq!((read.presets.len(), cockpit.kind, cockpit.tiles.len()), (old.presets.len() + 1, Kind::Cockpit, 4));
+    let mut gone = read.clone();
+    assert!(gone.remove(gone.presets.len() - 1));
+    assert_eq!(Board::of_value(Some(&gone.to_value())).presets, old.presets);
 }

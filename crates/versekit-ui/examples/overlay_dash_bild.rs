@@ -173,6 +173,8 @@ fn main() -> eframe::Result {
         lamps: None,
         whole: None,
         text: false,
+        control: None,
+        decor: Default::default(),
     })
     .chain(
         [
@@ -193,6 +195,8 @@ fn main() -> eframe::Result {
             lamps: Some(lamps),
             whole: None,
             text: false,
+            control: None,
+            decor: Default::default(),
         }),
     )
     .collect();
@@ -203,6 +207,9 @@ fn main() -> eframe::Result {
         waiting: None,
         names: false,
         rows: false,
+        groups: Vec::new(),
+        lock: None,
+        columns: None,
     };
     let (send, receive) = channel();
     let mut options = eframe::NativeOptions {

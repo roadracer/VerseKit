@@ -46,8 +46,10 @@ pub enum Act {
     /// The tab at the first place moved to the second.
     Move(usize, usize),
     AddOwn,
-    /// A shipped preset that is not on the board comes back.
+    /// A shipped preset that is not on the board comes back, or a console comes.
     Bring(Kind),
+    /// A preset out of a file.
+    Open,
 }
 
 pub struct Row<'a> {
@@ -56,6 +58,8 @@ pub struct Row<'a> {
     pub settings_open: bool,
     /// The shipped presets the "+" offers again.
     pub missing: &'a [Kind],
+    /// The consoles it offers.
+    pub consoles: &'a [Kind],
     pub can_add: bool,
 }
 
@@ -189,16 +193,25 @@ impl Row<'_> {
         }
         widgets::focus_ring(ui, &response, scheme, crate::control_radius(scheme));
         let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&name);
-        if self.missing.is_empty() {
-            return response.clicked().then_some(Act::AddOwn);
-        }
         let mut act = None;
         egui::Popup::menu(&response).show(|menu| {
             if menu.button(t("tm_neu_eigen")).clicked() {
                 act = Some(Act::AddOwn);
             }
+            if menu.button(t("tm_datei_oeffnen")).clicked() {
+                act = Some(Act::Open);
+            }
             for kind in self.missing {
                 if menu.button(tf("tm_neu_zurueck", &[("0", Arg::from(t(kind.text_key())))])).clicked() {
+                    act = Some(Act::Bring(*kind));
+                }
+            }
+            if !self.consoles.is_empty() {
+                menu.separator();
+                menu.label(egui::RichText::new(t("tm_neu_pulte")).small().color(color(scheme.sub)));
+            }
+            for kind in self.consoles {
+                if menu.button(t(kind.text_key())).clicked() {
                     act = Some(Act::Bring(*kind));
                 }
             }

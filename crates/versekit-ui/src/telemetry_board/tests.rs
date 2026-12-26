@@ -188,6 +188,29 @@ fn a_shipped_preset_goes_with_the_bin_and_comes_back_by_undo_or_the_plus() {
     assert_eq!(board.chosen, board.board.presets.len() - 1);
 }
 
+/// The plus offers the consoles; one taken stands at the end and is chosen, and no other preset changes.
+#[test]
+fn a_console_comes_from_the_menu_of_the_plus() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    let before = board.board.presets.clone();
+    frame(&ctx, &mut board, Vec::new());
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    frame(&ctx, &mut board, click(find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus")));
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    for kind in Kind::CONSOLES {
+        assert!(find(&nodes, Role::Button, &t(kind.text_key())).is_some(), "{kind:?}");
+    }
+    let combat = find(&nodes, Role::Button, &t(Kind::ConsoleCombat.text_key())).expect("the combat console");
+    frame(&ctx, &mut board, click(combat));
+    assert_eq!(board.board.presets[..before.len()], before);
+    assert_eq!(board.board.presets[before.len()].kind, Kind::ConsoleCombat);
+    assert_eq!(board.chosen, before.len());
+    set_thread_language(Choice::De);
+}
+
 #[test]
 fn a_tab_is_dragged_to_another_place_and_the_overlay_keeps_its_preset() {
     let _guard = crate::language_lock();
@@ -316,6 +339,9 @@ fn a_hidden_value_comes_onto_the_preset_with_one_click_and_the_plus_adds_an_own_
     let nodes = frame(&ctx, &mut board, Vec::new());
     let plus = find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus");
     frame(&ctx, &mut board, click(plus));
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    let own = find(&nodes, Role::Button, &t("tm_neu_eigen")).expect("an own preset in the menu");
+    frame(&ctx, &mut board, click(own));
     let shipped = Kind::SHIPPED.len();
     assert_eq!(board.board.presets.len(), shipped + 1);
     assert_eq!(board.chosen, shipped);
@@ -1107,8 +1133,8 @@ fn the_hidden_values_stand_as_compact_tiles_with_an_example_and_a_hover_sentence
     };
     assert!(first.height() <= button * 2.0 + 1.0, "about two buttons high: {} against {button}", first.height());
     assert!(first.height() > button, "taller than a button: it holds two lines");
-    // Whole page: all values in a few rows.
-    assert!(buttons[0] < 1700.0, "compact: {}", buttons[0]);
+    // Whole page: all values and, below them, all buttons of the ship in a few rows.
+    assert!(buttons[0] < 2000.0, "compact: {}", buttons[0]);
     // The hover.
     let speed = catalog::entry("tempo").unwrap();
     let said = mini_help(speed, "216 m/s");
@@ -1294,4 +1320,566 @@ fn every_russian_name_stands_on_a_tile_of_one_cell() {
     }
     set_thread_language(Choice::De);
     assert!(gone.is_empty(), "no name on the tile: {gone:?}");
+}
+
+fn press_key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    vec![event(true), event(false)]
+}
+
+/// A tile is put into a group, labelled, folded, copied and taken apart from its window: by the mouse, and the window
+/// opens with Enter too. A pinned one stays where it is.
+#[test]
+fn the_window_of_a_tile_groups_labels_and_pins_it() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    for key in ["tempo", "@v_lights"] {
+        assert!(board.board.presets[at].show(key));
+    }
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        for event in events {
+            frame(&ctx, board, vec![event]);
+        }
+        frame(&ctx, board, Vec::new());
+        frame(&ctx, board, Vec::new())
+    };
+    let place = |nodes: &[(Role, String, egui::Pos2)], label: &str| {
+        find(nodes, Role::Button, label).unwrap_or_else(|| panic!("{label} in {nodes:?}"))
+    };
+    let lights = |board: &TelemetryBoard| board.board.presets[at].tile("@v_lights").expect("lights").clone();
+    let nodes = show(&mut board, Vec::new());
+    let name = format!("{}, 1 × 1", lights(&board).title());
+    // Enter opens the window of the tile that has the keyboard, Escape closes it.
+    let focus = |board: &mut TelemetryBoard, wanted: &str| {
+        for _ in 0..200 {
+            frame(&ctx, board, press_key(egui::Key::Tab, egui::Modifiers::NONE));
+            if ctx.memory(|m| m.focused()).is_some_and(|id| {
+                ctx.read_response(id).is_some_and(|r| (r.rect.center() - place(&nodes, wanted)).length() < 2.0)
+            }) {
+                return;
+            }
+        }
+        panic!("unreached: {wanted}");
+    };
+    focus(&mut board, &name);
+    show(&mut board, press_key(egui::Key::Enter, egui::Modifiers::NONE));
+    assert_eq!(board.editing.as_deref(), Some("@v_lights"));
+    show(&mut board, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+    assert_eq!(board.editing, None);
+
+    let nodes = show(&mut board, click(place(&nodes, &name)));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_in_neue"))));
+    let group = board.board.presets[at].group_of("@v_lights").expect("in a group").id();
+    // The window goes over to the new group, to name it.
+    assert_eq!(board.editing.as_ref(), Some(&group));
+    assert!(find(&nodes, Role::Button, &t("tm_ed_aufloesen")).is_some());
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_fertig"))));
+    let nodes = show(&mut board, click(place(&nodes, &name)));
+    assert!(find(&nodes, Role::Button, &t("tm_ed_heraus")).is_some(), "the way out of the group");
+    // The exact size and the pin.
+    let nodes = show(&mut board, click(place(&nodes, &format!("{} +", t("tm_ed_breite")))));
+    assert_eq!(lights(&board).cells, (2, 1));
+    show(&mut board, click(place(&nodes, &t("tm_ed_fertig"))));
+    assert_eq!(board.editing, None);
+    // Pinned: neither Delete nor its X takes it off.
+    board.board.presets[at].tile_mut("tempo").expect("tempo").pinned = true;
+    let nodes = show(&mut board, Vec::new());
+    let tempo = format!("{}, 1 × 1", board.board.presets[at].tile("tempo").expect("tempo").title());
+    show(&mut board, click(place(&nodes, &tempo)));
+    show(&mut board, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+    show(&mut board, press_key(egui::Key::Delete, egui::Modifiers::NONE));
+    assert!(board.board.presets[at].tile("tempo").is_some());
+    // The arrow of the group folds it: its tiles are gone from the board, not from the preset.
+    let nodes = show(&mut board, Vec::new());
+    let fold = format!("{}: {}", t("tm_ed_zu"), t("tm_gruppe"));
+    let nodes = show(&mut board, click(place(&nodes, &fold)));
+    assert!(board.board.presets[at].tile(&group).expect("the group").folded);
+    assert!(!nodes.iter().any(|(_, label, _)| *label == format!("{}, 2 × 1", lights(&board).title())), "{nodes:?}");
+    assert_eq!(lights(&board).cells, (2, 1), "folding keeps the sizes");
+    set_thread_language(Choice::De);
+}
+
+/// A board with groups, own and overlong labels: nothing stands beyond its tile, in the main window and as a picture.
+#[test]
+fn a_board_with_groups_and_long_labels_keeps_its_layout() {
+    use crate::test_picture::{dark_and_light, frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    for scheme in dark_and_light() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let mut board = TelemetryBoard::sample();
+        board.card.on = false;
+        let at = board.board.add_own("Пульт").expect("room");
+        board.chosen = at;
+        let preset = &mut board.board.presets[at];
+        for key in ["tempo", "@v_lights", "@v_toggle_landing_system", "schilde", "wasserstoff", "@v_power_toggle"] {
+            preset.show(key);
+        }
+        let group = preset.put_in_group("@v_lights", None).expect("a group");
+        for key in ["@v_toggle_landing_system", "schilde", "tempo"] {
+            assert!(preset.put_in_group(key, Some(&group)).is_some());
+        }
+        preset.tile_mut(&group).expect("the group").label = "Посадка".into();
+        preset.tile_mut("@v_lights").expect("lights").label =
+            ["Очень", "длинная", "подпись,", "которая", "не", "помещается"].join(" ");
+        preset.tile_mut("schilde").expect("schilde").label = "Щитыоченьдлиннымсловомбезпробелов".into();
+        let folded = preset.duplicate(&group).expect("a copy");
+        preset.tile_mut(&folded).expect("the copy").folded = true;
+        preset.add_group().expect("an empty group");
+        let words = texts();
+        let large = t("s_ke_gross");
+        let tile_texts = TileTexts {
+            unpin: &words[0],
+            swap: &words[1],
+            size: &words[2],
+            hide: &words[3],
+            hidden: &words[4],
+            keys: &words[5],
+            sizes: [&words[6], &words[7], &words[8], &large],
+        };
+        // The rows take the height their tiles need with the second frame.
+        let mut image = None;
+        for _ in 0..3 {
+            crate::tiles::drawn_tiles::take();
+            image = Some(frame(&ctx, scheme, egui::vec2(1000.0, 700.0), 1.0, |ui| board.show(ui, scheme, &tile_texts)));
+        }
+        let drawn = crate::tiles::drawn_tiles::take();
+        assert!(drawn.len() >= 7, "{}", drawn.len());
+        for tile in &drawn {
+            assert!(tile.tile.expand(1.5).contains_rect(tile.card), "{tile:?}");
+        }
+        if let Some(path) = keep(&image.expect("a frame"), &format!("gruppen-{}.png", scheme.id)) {
+            eprintln!("picture: {}", path.display());
+        }
+    }
+    set_thread_language(Choice::De);
+}
+
+/// The window of a group over the game: switched on in the window of the tile it gets a number and a place, which the
+/// overlay reads; switched off it keeps the place.
+#[test]
+fn a_group_goes_into_a_window_of_its_own_and_back() {
+    use versekit_core::overlay_tabs::Panes;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let (mut board, folder) = stored_board("gruppe-fenster");
+    let paths = Paths::new(made_up_host(&folder));
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    board.board.presets[at].show("tempo");
+    let group = board.board.presets[at].put_in_group("tempo", None).expect("a group");
+    board.editing = Some(group.clone());
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        // The window finds its height and its place first.
+        (0..4).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        frame(&ctx, board, Vec::new())
+    };
+    let nodes = show(&mut board, Vec::new());
+    let switch = |nodes: &[(Role, String, egui::Pos2)]| {
+        let wanted = t("tm_ed_fenster");
+        nodes.iter().find(|(role, label, _)| *role == Role::CheckBox && *label == wanted).expect("the switch").2
+    };
+    let nodes = show(&mut board, click(switch(&nodes)));
+    let number = board.board.presets[at].tile(&group).expect("the group").window;
+    assert_eq!(number, 1);
+    let window = Panes::read(&paths).group(number).expect("a place");
+    assert!(window.out && window.rect.w >= 180);
+    show(&mut board, click(switch(&nodes)));
+    let back = Panes::read(&paths).group(number).expect("its place");
+    assert_eq!((back.out, back.rect), (false, window.rect));
+    set_thread_language(Choice::De);
+}
+
+/// A tile, a button and a group with a condition show while the game says it holds; without telemetry all stand there,
+/// none with a state.
+#[test]
+fn a_condition_hides_its_tile_while_the_game_says_otherwise() {
+    use versekit_core::telemetry::when::When;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let now = Instant::now();
+    let mut state = State::default();
+    for message in versekit_core::telemetry::sample::flying() {
+        state.take(&message, now);
+    }
+    let mut board = Board::shipped();
+    let at = board.add_own("Пульт").expect("room");
+    let preset = &mut board.presets[at];
+    preset.overlay = true;
+    for key in ["tempo", "@v_lights", "@v_toggle_landing_system", "schilde"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("schilde", None).expect("a group");
+    for (id, when) in [("tempo", When::Foot), ("@v_lights", When::Seated), (group.as_str(), When::Landed)] {
+        preset.tile_mut(id).expect("a tile").when = when;
+    }
+    let board = Board::of_value(Some(&board.to_value()));
+    let shown = |state: &State, link, now| {
+        let dashboard = dashboard_of(&board, at, state, link, now, &Limits::default(), true);
+        let names: Vec<String> = dashboard.tiles.iter().map(|tile| tile.name.clone()).collect();
+        let told = dashboard.tiles.iter().filter(|t| t.control.is_some_and(|c| c.status.is_some())).count();
+        (names, dashboard.groups.len(), told)
+    };
+    let (names, groups, told) = shown(&state, Link::Reading, now);
+    assert_eq!((names.len(), groups, told), (2, 0, 2), "{names:?}");
+    let (names, groups, told) = shown(&state, Link::Waiting, now);
+    assert_eq!((names.len(), groups, told), (4, 1, 0), "{names:?}");
+    let later = now + versekit_core::telemetry::FRESH + std::time::Duration::from_millis(1);
+    let (names, _, told) = shown(&state, Link::Reading, later);
+    assert_eq!((names.len(), told), (1, 0), "old words neither show a tile nor tell a state: {names:?}");
+    set_thread_language(Choice::De);
+}
+
+/// Several tiles are picked from the window of the first one with plain clicks; what is done to them, and any other
+/// change, goes back and on with the buttons and the keys, down to how it was when the window opened.
+#[test]
+fn picked_tiles_change_together_and_every_change_goes_back() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    for key in ["tempo", "@v_lights", "schilde"] {
+        assert!(board.board.presets[at].show(key));
+    }
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..4).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        // Changes this close to each other would count as one.
+        std::thread::sleep(std::time::Duration::from_millis(420));
+        frame(&ctx, board, Vec::new())
+    };
+    let place = |nodes: &[(Role, String, egui::Pos2)], label: &str| {
+        find(nodes, Role::Button, label).unwrap_or_else(|| panic!("{label} in {nodes:?}"))
+    };
+    let title = |board: &TelemetryBoard, id: &str| {
+        let tile = board.board.presets[at].tile(id).expect("a tile");
+        format!("{}, {} × {}", tile.title(), tile.cells.0, tile.cells.1)
+    };
+    let nodes = show(&mut board, Vec::new());
+    let first = board.board.presets.clone();
+    assert!(find(&nodes, Role::Button, &t("tm_rueckgaengig")).is_none(), "nothing to take back yet");
+    let (tempo, lights) = (title(&board, "tempo"), title(&board, "@v_lights"));
+    let nodes = show(&mut board, click(place(&nodes, &tempo)));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_aw_mehr"))));
+    assert_eq!((board.editing.clone(), board.picked.ids.len()), (None, 1));
+    show(&mut board, click(place(&nodes, &lights)));
+    let nodes = show(&mut board, Vec::new());
+    assert_eq!((board.editing.clone(), board.picked.ids.len()), (None, 2));
+
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_in_neue"))));
+    let grouped = board.board.presets.clone();
+    assert_eq!(grouped[at].tiles[0].inside.len(), 2);
+    show(&mut board, click(place(&nodes, &t("tm_ed_weg"))));
+    let removed = board.board.presets.clone();
+    assert_eq!(removed[at].tiles.len(), 1);
+
+    let ctrl = egui::Modifiers::COMMAND;
+    show(&mut board, press_key(egui::Key::Z, ctrl));
+    assert_eq!(board.board.presets, grouped);
+    show(&mut board, press_key(egui::Key::Y, ctrl));
+    assert_eq!(board.board.presets, removed);
+    let nodes = show(&mut board, press_key(egui::Key::Z, ctrl));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_rueckgaengig"))));
+    assert_eq!(board.board.presets, first);
+    show(&mut board, click(place(&nodes, &t("tm_wiederholen"))));
+    let nodes = show(&mut board, press_key(egui::Key::Z, ctrl | egui::Modifiers::SHIFT));
+    assert_eq!(board.board.presets, removed);
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_alles_zurueck"))));
+    assert_eq!(board.board.presets, first);
+    show(&mut board, click(place(&nodes, &t("tm_rueckgaengig"))));
+    assert_eq!(board.board.presets, removed);
+    set_thread_language(Choice::De);
+}
+
+/// Every look of a value in small and large tiles, and buttons beside switches, on the board and in the overlay.
+#[test]
+fn the_looks_of_values_and_buttons_in_pictures() {
+    use crate::test_picture::{dark_and_light, frame, keep};
+    use versekit_core::telemetry::board::Tile;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let usual = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    board.board.presets.truncate(1);
+    let mut tiles = Vec::new();
+    for (row, cells) in [(1, 1), (2, 1), (2, 2)].into_iter().enumerate() {
+        for (at, form) in [Form::Usual, Form::Number, Form::Bar, Form::Ring].into_iter().enumerate() {
+            let copy = (row * 4 + at) as u16;
+            tiles.push(Tile { copy, cells, form, ..Tile::new("schilde") });
+        }
+    }
+    for (copy, form) in [(0, Form::Usual), (1, Form::Switch)] {
+        for key in ["@v_lights", "@v_toggle_landing_system", "@v_atc_request"] {
+            tiles.push(Tile { copy, cells: (2, 1), form, ..Tile::new(key) });
+        }
+    }
+    board.board.presets[0].tiles = tiles;
+    for scheme in [usual, dark_and_light()[1]] {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let image = frame(&ctx, scheme, egui::vec2(1180.0, 900.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+        assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)), "{}: drawn", scheme.id);
+        keep(&image, &format!("formen-{}.png", scheme.id));
+    }
+    // The overlay draws the same looks on its small tiles and in its rows.
+    board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+    let (state, link) = board.snapshot();
+    let mut shown = dashboard_of(&board.board, 0, &state, link, Instant::now(), &Limits::default(), true);
+    for rows in [false, true] {
+        shown.rows = rows;
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, usual);
+        let image = frame(&ctx, usual, egui::vec2(460.0, 420.0), 2.0, |ui| {
+            crate::overlay::dashboard_alone(ui, usual, &shown);
+        });
+        keep(&image, &format!("formen-overlay-{rows}.png"));
+    }
+    set_thread_language(Choice::De);
+}
+
+/// The pages of a screen turn with the arrows and the list on the screen itself, are kept in the preset, and a page the
+/// overlay turned comes over without a step to take back.
+#[test]
+fn a_screen_turns_its_pages_and_follows_the_overlay() {
+    use versekit_core::telemetry::screen::Page;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let folder = versekit_core::testdir::Dir::new("schirm");
+    let paths = Paths::new(made_up_host(&folder));
+    let ctx = context();
+    let mut board = TelemetryBoard::with_files(&paths);
+    board.reader = TelemetryBoard::sample().reader;
+    board.card.on = false;
+    let at = board.board.presets.iter().position(|preset| preset.kind == Kind::Cockpit).expect("shipped");
+    board.chosen = at;
+    assert!(paths.set_setting(board::SETTING, board.board.to_value()));
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..3).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        frame(&ctx, board, Vec::new())
+    };
+    let pages = |board: &TelemetryBoard| board.board.presets[at].tiles.iter().map(|tile| tile.page).collect::<Vec<_>>();
+    let nodes = show(&mut board, Vec::new());
+    assert_eq!(pages(&board), Page::ALL);
+    let next = find(&nodes, Role::Button, &t("tm_schirm_weiter")).expect("the arrow");
+    show(&mut board, click(next));
+    assert_eq!(pages(&board).iter().filter(|page| **page == Page::Power).count(), 2);
+    // The list opens in place of the tiles.
+    let nodes = show(&mut board, Vec::new());
+    let list = tf("tm_schirm_liste", &[("0", Arg::from(Page::Settings.name()))]);
+    let nodes = show(&mut board, click(find(&nodes, Role::Button, &list).expect("the list")));
+    show(&mut board, click(find(&nodes, Role::Button, &Page::Weapons.name()).expect("a page")));
+    let turned = pages(&board);
+    assert_eq!(turned.iter().filter(|page| **page == Page::Weapons).count(), 2);
+    assert!(board.editing.is_none(), "turning opens no window");
+    assert!(paths.set_setting(board::SETTING, board.board.to_value()));
+
+    // The overlay turns the first one: only that page changes in the file, and it comes over here.
+    let steps = board.history.can_undo();
+    board.pages_read = Some((Instant::now() - PAGES_EVERY, board.board.pages()));
+    let saved = board.board.with_page(&paths, at, "+schirm", Page::State).expect("the screen");
+    assert!(paths.set_setting(board::SETTING, saved));
+    show(&mut board, Vec::new());
+    assert_eq!(pages(&board)[0], Page::State);
+    assert_eq!(pages(&board)[1..], turned[1..]);
+    assert_eq!(board.history.can_undo(), steps);
+    assert!(board.board.with_page(&paths, at, "tempo", Page::State).is_none());
+    set_thread_language(Choice::De);
+}
+
+/// A preset goes into a file and comes back as another own one, after its content was shown; a damaged file says so
+/// and adds nothing.
+#[test]
+fn a_preset_goes_into_a_file_and_is_looked_at_before_it_is_added() {
+    use crate::file_dialog::{Pending, stand_in};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let (mut board, folder) = stored_board("pult-datei");
+    let ctx = context();
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..3).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        frame(&ctx, board, Vec::new())
+    };
+    let at = board.board.add_shipped(Kind::ConsolePilot).expect("room");
+    board.board.presets[at].tiles[0].label = "Ход".into();
+    (board.chosen, board.settings_open) = (at, true);
+    let before = board.board.clone();
+    let path = folder.path().join("pilot.hobokit.json").to_string_lossy().into_owned();
+
+    let nodes = show(&mut board, Vec::new());
+    let save = find(&nodes, Role::Button, &t("tm_datei_speichern")).expect("the button that saves");
+    stand_in::start();
+    show(&mut board, click(save));
+    assert_eq!(stand_in::stop(), ["save"]);
+    let own = board.board.presets[at].clone();
+    board.exchange.answer_save(&own, Pending::answered(Some(path.clone())));
+    let nodes = show(&mut board, Vec::new());
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_ed_fertig")).expect("saved")));
+    assert!(std::path::Path::new(&path).is_file() && board.exchange.shown.is_none());
+
+    // From the menu of the plus: looked at, not added yet.
+    let nodes = show(&mut board, Vec::new());
+    let nodes = show(&mut board, click(find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus")));
+    stand_in::start();
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_datei_oeffnen")).expect("in the menu")));
+    assert_eq!(stand_in::stop(), ["open"]);
+    board.exchange.answer_open(Pending::answered(Some(path.clone())));
+    let nodes = show(&mut board, Vec::new());
+    assert!(has_text(&nodes, &t("tm_datei_neu")), "{nodes:?}");
+    assert!(board.board == before, "looking adds nothing");
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_datei_dazu")).expect("the button that adds")));
+    assert_eq!(board.board.presets[..=at], before.presets);
+    let added = &board.board.presets[at + 1];
+    assert_eq!((added.kind, &added.tiles), (Kind::Own, &before.presets[at].tiles));
+    assert_ne!(added.title(), before.presets[at].title());
+    assert_eq!(board.chosen, at + 1);
+
+    // Cancelled, and a damaged one.
+    let after = board.board.clone();
+    board.exchange.answer_open(Pending::answered(None));
+    show(&mut board, Vec::new());
+    assert!(board.exchange.shown.is_none());
+    std::fs::write(&path, "{\"hobokit\": \"pult\"").expect("written");
+    board.exchange.answer_open(Pending::answered(Some(path)));
+    let nodes = show(&mut board, Vec::new());
+    assert!(has_text(&nodes, &t("tm_datei_kaputt")), "{nodes:?}");
+    assert!(find(&nodes, Role::Button, &t("tm_datei_dazu")).is_none());
+    assert!(board.board == after);
+    set_thread_language(Choice::De);
+}
+
+/// The window with the content of a file, wide and narrow.
+#[test]
+fn the_content_of_a_file_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    use versekit_core::telemetry::console_file;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let mut preset = board::Preset::shipped(Kind::ConsoleCombat);
+    preset.put_in_group("@v_toggle_guns_mode", None).expect("a group");
+    preset.tiles[0].label = "Щиты-2".into();
+    let text = console_file::text(&preset).replacen("\"schild_vorn\"", "\"kommt_noch\"", 1);
+    for (name, width) in [("breit", 700.0), ("schmal", 330.0)] {
+        let mut board = TelemetryBoard::sample();
+        let found = console_file::of_text(&text).expect("a preset");
+        assert_eq!(found.unknown, 1);
+        board.exchange.shown = Some(exchange::Shown::Look(Box::new(found)));
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let image = frame(&ctx, scheme, egui::vec2(width, 560.0), 1.5, |ui| board.show_tabs(ui, scheme));
+        keep(&image, &format!("datei-{name}.png"));
+    }
+    set_thread_language(Choice::De);
+}
+
+/// Every console on the board and in the overlay.
+#[test]
+fn the_consoles_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let fresh = || {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        ctx
+    };
+    for kind in Kind::CONSOLES {
+        let at = board.board.add_shipped(kind).expect("room");
+        board.chosen = at;
+        let image = frame(&fresh(), scheme, egui::vec2(900.0, 560.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+        keep(&image, &format!("{}.png", kind.text_key()));
+        board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+        let (state, link) = board.snapshot();
+        let shown = dashboard_of(&board.board, at, &state, link, Instant::now(), &Limits::default(), true);
+        let image = frame(&fresh(), scheme, egui::vec2(330.0, 620.0), 1.5, |ui| {
+            crate::overlay::dashboard_alone(ui, scheme, &shown);
+        });
+        keep(&image, &format!("{}-overlay.png", kind.text_key()));
+    }
+    set_thread_language(Choice::De);
+}
+
+/// The cockpit on the board and in the overlay, narrow and wide.
+#[test]
+fn the_cockpit_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.presets.iter().position(|preset| preset.kind == Kind::Cockpit).expect("shipped");
+    board.chosen = at;
+    let fresh = || {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        ctx
+    };
+    let image = frame(&fresh(), scheme, egui::vec2(1180.0, 1000.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+    keep(&image, "kabine.png");
+    board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+    let (state, link) = board.snapshot();
+    let shown = dashboard_of(&board.board, at, &state, link, Instant::now(), &Limits::default(), true);
+    assert_eq!(shown.groups.iter().filter(|group| group.page.is_some()).count(), 4);
+    for (name, size) in [("schmal", (330.0, 1300.0)), ("breit", (700.0, 720.0)), ("eng", (180.0, 1500.0))] {
+        let image = frame(&fresh(), scheme, egui::vec2(size.0, size.1), 1.5, |ui| {
+            crate::overlay::dashboard_alone(ui, scheme, &shown);
+        });
+        keep(&image, &format!("kabine-overlay-{name}.png"));
+    }
+    set_thread_language(Choice::De);
 }

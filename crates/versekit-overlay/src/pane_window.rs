@@ -42,6 +42,17 @@ pub struct Step {
     pub put_back: bool,
     /// A preset of the dashboard was chosen in the window.
     pub preset: Option<usize>,
+    /// What the player did with the buttons of the ship, as in [`view::Output`].
+    pub control: Option<&'static str>,
+    pub unlock: Option<(bool, bool)>,
+    pub lock: bool,
+    pub held: Option<&'static str>,
+    /// The player begins or ends placing the windows of the groups.
+    pub edit: bool,
+    /// Back to where the window stood before the last move.
+    pub undo: bool,
+    /// A screen was turned ([`view::Output::page`]).
+    pub page: Option<(usize, String, versekit_core::telemetry::screen::Page)>,
 }
 
 /// What the window holds while a drag runs.
@@ -55,6 +66,8 @@ enum Hold {
 
 pub struct PaneWindow {
     pane: Pane,
+    /// The number of the group of the dashboard that stands in it, in place of the part.
+    group: Option<u16>,
     id: egui::ViewportId,
     /// Where the window stands in screen pixels.
     rect: Rect,
@@ -73,6 +86,7 @@ impl PaneWindow {
     pub fn new(pane: Pane, rect: Rect) -> PaneWindow {
         PaneWindow {
             pane,
+            group: None,
             id: egui::ViewportId::from_hash_of(("versekit-reiter", pane.saved())),
             rect,
             hold: None,
@@ -83,6 +97,19 @@ impl PaneWindow {
             grow: 0,
             shown: rect,
         }
+    }
+
+    /// The window of the group `number` of the dashboard.
+    pub fn of_group(number: u16, rect: Rect) -> PaneWindow {
+        PaneWindow {
+            group: Some(number),
+            id: egui::ViewportId::from_hash_of(("versekit-gruppe", number)),
+            ..PaneWindow::new(Pane::Dashboard, rect)
+        }
+    }
+
+    pub fn group(&self) -> Option<u16> {
+        self.group
     }
 
     /// Where the window stands on the screen, its growth with it, in screen pixels.
@@ -101,12 +128,13 @@ impl PaneWindow {
 
     fn title(&self) -> String {
         let name = versekit_core::language::t(self.pane.text_key());
-        versekit_core::language::window_title(&format!("VerseKit {name}"))
+        let number = self.group.map(|number| format!(" {number}")).unwrap_or_default();
+        versekit_core::language::window_title(&format!("VerseKit {name}{number}"))
     }
 
     /// One frame of the window: `saved` is where the settings keep it, `movable` whether the lock is open, `overlay`
     /// where the overlay stands (a drop there puts the part back), `others` the other windows of the program it lines
-    /// up with when let go beside one.
+    /// up with when let go beside one, `frame` how the window of a group stands.
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
@@ -118,11 +146,16 @@ impl PaneWindow {
         auto_through: bool,
         overlay: Rect,
         others: &[Rect],
+        frame: &view::GroupFrame,
     ) -> Step {
         let mut out = Step::default();
         if self.hold.is_none() {
-            self.rect = saved;
+            // In sight also where its screen is gone; its place stays saved until the player moves it.
+            let screens: Vec<Rect> = versekit_core::screen::screens().into_iter().map(Rect::from_area).collect();
+            self.rect = versekit_core::overlay::in_sight(saved, &screens);
         }
+        // The window of a group stands still but while the player places the windows.
+        let placing = movable && (self.group.is_none() || frame.editing && !frame.pinned);
         let ppp = ctx.pixels_per_point().max(0.01);
         let place = place_scale(ctx, self.id, 1.0, ppp);
         let work = super::work_at(self.rect.x + self.rect.w / 2, self.rect.y + self.rect.h / 2);
@@ -148,15 +181,28 @@ impl PaneWindow {
             .with_mouse_passthrough(self.passing)
             .with_visible(self.may_show());
         let pane = self.pane;
+        let frame = view::GroupFrame {
+            place: self.hold.map(|_| {
+                let r = self.rect;
+                format!("{}, {} · {} × {}", r.x, r.y, r.w, r.h)
+            }),
+            ..frame.clone()
+        };
+        let grouped = self.group.is_some();
         let (drawn, primary_down) = ctx.show_viewport_immediate(self.id, builder, |ui, _| {
-            (view::show_alone(ui, content, pane), ui.input(|i| i.pointer.primary_down()))
+            let drawn =
+                if grouped { view::show_group(ui, content, &frame) } else { view::show_alone(ui, content, pane) };
+            (drawn, ui.input(|i| i.pointer.primary_down()))
         });
         out.put_back = drawn.put_back;
+        (out.edit, out.undo) = (drawn.edit_groups, drawn.undo_place);
         out.preset = drawn.preset;
+        out.page = drawn.page.clone();
+        (out.control, out.unlock, out.lock, out.held) = (drawn.control, drawn.unlock, drawn.lock_on, drawn.held);
         if let Some(p) = pointer {
             match drawn.drag {
-                Some(Drag::Move) if movable => self.hold = Some(Hold::Move(p.x - shown.x, p.y - shown.y)),
-                Some(Drag::Resize) if movable => {
+                Some(Drag::Move) if placing => self.hold = Some(Hold::Move(p.x - shown.x, p.y - shown.y)),
+                Some(Drag::Resize) if placing => {
                     // The size seen is where the resize begins; the content tells anew what it lacks after it.
                     self.rect = shown;
                     self.grow = 0;
@@ -173,7 +219,7 @@ impl PaneWindow {
                 ctx.request_repaint();
             }
         }
-        self.follow(ctx, primary_down && movable, pointer, overlay, others, &mut out);
+        self.follow(ctx, primary_down && placing, pointer, overlay, others, &mut out);
         self.find_native();
         if self.native != 0 && self.last_topmost.elapsed() >= Duration::from_secs(1) {
             os::reassert_topmost(self.native);
@@ -200,12 +246,16 @@ impl PaneWindow {
         if held {
             if let Some(p) = pointer {
                 self.rect = held_rect(self.rect, hold, p);
+                if self.group.is_some() {
+                    self.rect = gridded(self.rect);
+                }
             }
             ctx.request_repaint();
             return;
         }
         self.hold = None;
-        let over_overlay = pointer.is_some_and(|p| overlay.contains(p.x, p.y));
+        // A group lies over the overlay without going back into it: its button does that.
+        let over_overlay = self.group.is_none() && pointer.is_some_and(|p| overlay.contains(p.x, p.y));
         if matches!(hold, Hold::Move(..)) && over_overlay {
             out.put_back = true;
         } else {
@@ -253,6 +303,14 @@ impl PaneWindow {
         #[cfg(target_os = "macos")]
         let _ = title;
     }
+}
+
+/// The window of a group on the grid of the screen under its middle, no smaller than [`MIN_SIZE`].
+fn gridded(rect: Rect) -> Rect {
+    let middle = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+    let origin = versekit_core::screen::monitor_area(middle.0, middle.1, false).map_or((0, 0), |(x, y, ..)| (x, y));
+    let on = versekit_core::overlay::on_grid(rect, origin);
+    Rect { w: on.w.max(MIN_SIZE.0), h: on.h.max(MIN_SIZE.1), ..on }
 }
 
 /// The window at its place `rect`, `grow` pixels taller downwards, no taller than the work area `work` allows, and
@@ -369,6 +427,15 @@ mod tests {
         // In the middle, far from all: it stays.
         let place = Rect::new(200, 800, 280, 150);
         assert_eq!(let_go(place, place, screen, work, &[overlay, other]), place);
+    }
+
+    /// Two windows with buttons share one lock: held in one of them it counts, although the pointer is not in the other.
+    #[test]
+    fn a_hold_in_one_window_is_not_undone_by_another() {
+        use super::super::both_unlocks;
+        assert_eq!(both_unlocks(Some((false, false)), Some((true, false))), Some((true, false)));
+        assert_eq!(both_unlocks(Some((false, true)), Some((false, false))), Some((false, true)));
+        assert_eq!((both_unlocks(None, Some((true, false))), both_unlocks(None, None)), (Some((true, false)), None));
     }
 
     #[test]

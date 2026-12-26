@@ -375,3 +375,11 @@ s_pa_bereich_wikelo
 
 # The groups of the ship panel: the displays of the ship, named alike in every language.
 ov_ga_g_mfd
+ov_ga_atc_k
+ov_ga_master_mode_k
+ov_ga_mode_quantum_k
+ov_ga_vtol_k
+ov_ga_mfd_ifcs_k
+tm_seite_max
+tm_preset_kabine
+ov_ga_mobiglas_k

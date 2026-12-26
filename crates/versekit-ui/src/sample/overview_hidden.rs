@@ -146,7 +146,7 @@ fn the_overview_shows_the_settings_and_what_is_hidden_only_while_the_gear_has_th
         click(&mut page, &after, &value);
         assert!(page.telemetry.board.presets[0].contains("tempo"), "the value is back on the preset");
 
-        // Nothing hidden: one sentence.
+        // Everything shown: the frames are still there to add.
         let preset = &mut page.telemetry.board.presets[0];
         for group in Group::ALL {
             let keys: Vec<&str> = catalog::of_group(group).map(|entry| entry.key).collect();
@@ -154,8 +154,11 @@ fn the_overview_shows_the_settings_and_what_is_hidden_only_while_the_gear_has_th
                 preset.show(key);
             }
         }
+        for control in versekit_core::telemetry::controls::all() {
+            preset.show(&control.key());
+        }
         let empty = settled(&mut page);
-        assert_eq!(count(&empty, &t("s_ub_nichts")), 1, "{empty:?}");
+        assert_eq!(count(&empty, &t("tm_gruppe")), 1, "{empty:?}");
         assert_eq!(count(&empty, &t("s_ub_karten")), 0);
 
         // Without the telemetry there are no tabs: a hidden card is reached by a button of its own.

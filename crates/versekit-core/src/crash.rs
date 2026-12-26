@@ -146,6 +146,7 @@ mod seh {
     }
 
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
+        super::last_act();
         // SAFETY: the system passes a valid structure; a null pointer is checked.
         let record = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) };
         if let Some(record) = record {
@@ -166,6 +167,22 @@ pub fn exception_dump(code: u32, address: usize, thread: &str) -> String {
     format!(
         "Windows fatal exception: code 0x{code:08x} at address 0x{address:x}\n\nCurrent thread '{thread}' (most recent call first):\n  (call stack not available)\n"
     )
+}
+
+/// What must still happen when the program breaks down.
+static LAST_ACT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Has `act` called when the program panics or the system ends it; the first one given stays. It must not wait for a
+/// lock: the thread that holds it may be the one that broke down.
+pub fn on_breakdown(act: fn()) {
+    let _ = LAST_ACT.set(act);
+}
+
+/// Calls what [`on_breakdown`] was given.
+pub fn last_act() {
+    if let Some(act) = LAST_ACT.get() {
+        act();
+    }
 }
 
 fn is_file(path: &str) -> bool {

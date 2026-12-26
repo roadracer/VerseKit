@@ -31,6 +31,7 @@ use versekit_core::language::{Arg, t, tf};
 #[cfg(not(test))]
 use versekit_core::logsource::LogSource;
 use versekit_core::outfit::{Outfit, Slot};
+use versekit_core::overlay_tabs::Panes;
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck::{self, Seat, SeatWatch, WorkWatch};
 #[cfg(not(test))]
@@ -38,16 +39,22 @@ use versekit_core::telemetry;
 #[cfg(not(test))]
 use versekit_core::telemetry::biometrics::Tail;
 use versekit_core::telemetry::biometrics::{self, Body, Card};
-use versekit_core::telemetry::board::{self, Board, Kind};
+use versekit_core::telemetry::board::{self, Board, Form, Kind};
 use versekit_core::telemetry::catalog::{self, Entry, Group, Reading};
+use versekit_core::telemetry::controls::{self, Control};
 use versekit_core::telemetry::look::{self, Gauge, Tone};
 use versekit_core::telemetry::warnings::Limits;
 use versekit_core::telemetry::{Link, Reader, State};
 use versekit_core::theme::{Color, Scheme};
 
+mod editor;
+mod exchange;
+mod history;
 mod passphrase_card;
+mod selection;
 mod tabs;
 
+use crate::control_tile::{self, Reach};
 use crate::layout::GAP;
 use crate::tiles::{self, TileTexts};
 use crate::widgets::{self, ButtonKind};
@@ -94,6 +101,18 @@ pub struct TelemetryBoard {
     pub settings_open: bool,
     /// The field of the name takes the keyboard in the next frame (a preset was just added).
     name_wanted: bool,
+    /// The tile whose window is open.
+    editing: Option<String>,
+    /// The tiles picked, for what is done to several at once.
+    picked: selection::Picked,
+    /// What was changed on the presets, to take it back.
+    history: history::History,
+    /// A preset on its way into a file or out of one.
+    exchange: exchange::Exchange,
+    /// The pages of the screens as the settings had them last, and when they were read: the overlay turns them too.
+    pages_read: Option<(Instant, board::Pages)>,
+    /// The windows of the groups on the sample, which keeps its changes to itself.
+    sample_windows: Panes,
     /// The tab of the overlay in the settings, moved along when the presets changed their places, and the frame it
     /// was moved in: only that frame writes it, the overlay chooses it itself otherwise.
     overlay_tab: Option<(u64, usize)>,
@@ -105,6 +124,9 @@ pub struct TelemetryBoard {
     /// The debug switch of the game profile as last read and when: read at most every [`DEBUG_SWITCH_EVERY`].
     debug_switch: Option<(Instant, Option<bool>)>,
 }
+
+/// The time between two looks at the pages the overlay turned.
+const PAGES_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The time between two looks at the debug switch of the game profile.
 const DEBUG_SWITCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -144,6 +166,12 @@ impl TelemetryBoard {
             work: WorkWatch::default(),
             settings_open: false,
             name_wanted: false,
+            editing: None,
+            picked: Default::default(),
+            history: Default::default(),
+            exchange: Default::default(),
+            pages_read: None,
+            sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
             key: Default::default(),
@@ -185,6 +213,12 @@ impl TelemetryBoard {
             work: WorkWatch::default(),
             settings_open: false,
             name_wanted: false,
+            editing: None,
+            picked: Default::default(),
+            history: Default::default(),
+            exchange: Default::default(),
+            pages_read: None,
+            sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
             key: Default::default(),
@@ -242,7 +276,7 @@ impl TelemetryBoard {
             .board
             .presets
             .get(self.chosen)
-            .is_some_and(|preset| preset.tiles.iter().filter_map(board::Tile::entry).any(Entry::is_debug));
+            .is_some_and(|preset| preset.shown_tiles().filter_map(board::Tile::entry).any(Entry::is_debug));
         if !wants_debug || state.has_debug(now) {
             return false;
         }
@@ -327,6 +361,7 @@ impl TelemetryBoard {
         crate::projection::wear(ui.ctx(), &self.outfit.lock().unwrap_or_else(PoisonError::into_inner));
         // One card for the whole board: its tiles stand apart from the tiles of the overview below. The cells of the
         // board are room the tiles are dragged into and grown over, so the card is noted as a board.
+        self.edit_row(ui, scheme);
         let shown = widgets::card(ui, scheme, |ui| {
             ui.set_width(ui.available_width());
             self.body(ui, scheme, texts, &state, &body, now, live);
@@ -342,6 +377,25 @@ impl TelemetryBoard {
         }
     }
 
+    /// Turns the screens the overlay turned since the last look. Only what changed in the settings counts: a page
+    /// turned here a moment ago is not saved yet.
+    fn follow_pages(&mut self, now: Instant) {
+        let Some(paths) = self.paths.as_ref().filter(|_| self.saves) else { return };
+        if self.pages_read.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < PAGES_EVERY) {
+            return;
+        }
+        let Some(saved) = Board::pages_saved(paths) else { return };
+        let known = self.pages_read.replace((now, saved.clone())).map(|(_, pages)| pages);
+        // The first look compares with what this window began with.
+        let known = known.unwrap_or_else(|| self.board.pages());
+        for (preset, id, page) in saved.iter().filter(|page| !known.contains(page)) {
+            board::turn(&mut self.board.presets, *preset, id, *page);
+            self.history.follow(|presets| {
+                board::turn(presets, *preset, id, *page);
+            });
+        }
+    }
+
     /// The tiles of the chosen preset, and the biometrics card at their top left while it is shown.
     #[allow(clippy::too_many_arguments)]
     fn body(
@@ -354,55 +408,53 @@ impl TelemetryBoard {
         now: Instant,
         live: bool,
     ) {
+        self.follow_pages(now);
         let chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
         // The card stands at the top left of the board; the board keeps that corner free.
         let origin = ui.cursor().min;
         let card_size = (self.card.on && live).then(|| card_size(&self.card, ui.available_width()));
         // Without the game every tile stands, so each can be taken off the preset.
         let hide_empty = self.board.hide_empty && live;
+        let free_window = if self.editing.is_some() { self.board.free_window() } else { 0 };
         let Some(preset) = self.board.presets.get_mut(chosen) else { return };
         // A value the game does not send shows no tile while the switch leaves those out; it stays on the preset.
-        let shown: Vec<bool> = preset
-            .tiles
-            .iter()
-            .map(|tile| !hide_empty || tile.entry().is_some_and(|entry| state.read(entry, now).is_some()))
-            .collect();
-        let mut list: Vec<tiles::Tile> =
-            preset.tiles.iter().zip(&shown).filter(|(_, shown)| **shown).map(|(tile, _)| board_tile(tile)).collect();
+        let picked = &self.picked.ids;
+        let drawing = editor::Drawing { scheme, texts, state, now, live, hide_empty, picked, limits: self.limits };
+        let mut placed = Vec::new();
         let empty = if preset.tiles.is_empty() {
             Some("tm_leer")
-        } else if list.is_empty() {
+        } else if !preset.tiles.iter().any(|tile| drawing.shows(tile)) {
             Some("tm_leer_wartet")
         } else {
             None
         };
         if card_size.is_some() || empty.is_none() {
-            let limits = self.limits;
-            let mut add = |tile: &mut Ui, key: &str| {
-                if let Some(entry) = catalog::entry(key) {
-                    if !live {
-                        tile.set_opacity(DIMMED);
-                    }
-                    value_tile(tile, scheme, entry, state, now, &limits);
-                }
-            };
-            let title = |key: &str| catalog::entry(key).map(Entry::name).unwrap_or_default();
             let salt = format!("telemetrie-{chosen}");
-            tiles::board_beside(ui, scheme, &salt, &mut list, texts, &mut add, &title, card_size, Some(CELL));
+            // What the board changed: order, sizes, hidden values, the groups.
+            let drawn = drawing.board(ui, &salt, &preset.tiles, texts, card_size, editor::BOARD_CELL);
+            preset.tiles = drawn.tiles;
+            if let Some(id) = drawn.asked {
+                // With one picked, or with Ctrl, a click picks; else it opens the window of the tile.
+                if !self.picked.ids.is_empty() || ui.input(|input| input.modifiers.command) {
+                    self.picked.toggle(id);
+                } else {
+                    self.editing = Some(id);
+                }
+            }
         }
         if let Some(key) = empty {
             widgets::hint(ui, scheme, &t(key));
         }
-        // What the board changed: order, sizes, hidden values. The values left out keep their places; the shown ones
-        // fill the places of the shown ones in their new order.
-        let mut changed = list.iter().filter(|tile| !tile.hidden).map(preset_tile);
-        let merged: Vec<board::Tile> = preset
-            .tiles
-            .iter()
-            .zip(&shown)
-            .filter_map(|(tile, shown)| if *shown { changed.next() } else { Some(tile.clone()) })
-            .collect();
-        preset.tiles = merged;
+        if let Some(id) = self.editing.take() {
+            let paths = self.paths.as_ref().filter(|_| self.saves);
+            let mut places = editor::Places::new(paths, &mut self.sample_windows, free_window);
+            self.editing = editor::window(ui.ctx(), scheme, preset, &id, &mut places);
+            if places.pick {
+                self.picked.toggle(id);
+            }
+            placed = places.changed;
+        }
+        self.history.look(&self.board.presets, chosen, placed, now);
         if let Some(size) = card_size {
             let limits = self.limits;
             let rect = egui::Rect::from_min_size(origin, size);
@@ -466,20 +518,14 @@ impl TelemetryBoard {
         }
     }
 
-    /// Whether the telemetry comes and the chosen preset leaves out a value of the catalogue; starts the reader on
-    /// real data and looks again while it waits for the game.
+    /// Whether the telemetry comes, so the chosen preset takes values, buttons and frames; starts the reader on real
+    /// data and looks again while it waits for the game.
     pub fn hides_values(&mut self, ctx: &egui::Context) -> bool {
         self.start(ctx);
         if self.reader.as_ref().is_some_and(|r| r.link().looks_again()) {
             ctx.request_repaint_after(LOOK_EVERY);
         }
-        if !self.visible() {
-            return false;
-        }
-        let chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
-        self.board.presets.get(chosen).is_some_and(|preset| {
-            Group::ALL.into_iter().any(|group| catalog::of_group(group).any(|e| !preset.contains(e.key)))
-        })
+        self.visible() && !self.board.presets.is_empty()
     }
 
     /// The values the chosen preset does not show, by group below the name of the preset, each a button that adds it;
@@ -519,6 +565,7 @@ impl TelemetryBoard {
             chosen: self.chosen,
             settings_open: self.settings_open,
             missing: &self.board.missing(),
+            consoles: &self.board.consoles(),
             can_add: titles.len() < board::MOST,
         };
         match row.show(ui, scheme) {
@@ -539,6 +586,7 @@ impl TelemetryBoard {
                     (self.chosen, self.settings_open, self.name_wanted) = (at, true, true);
                 }
             }
+            Some(tabs::Act::Open) => self.exchange.open(ui.ctx()),
             Some(tabs::Act::Bring(kind)) => {
                 if let Some(at) = self.board.add_shipped(kind) {
                     self.chosen = at;
@@ -547,6 +595,7 @@ impl TelemetryBoard {
         }
         ui.add_space(GAP);
         self.undo_row(ui, scheme);
+        self.show_exchange(ui, scheme);
     }
 
     /// The presets changed their places: the chosen tab here and the one of the overlay stay on their presets.
@@ -636,7 +685,8 @@ impl TelemetryBoard {
     fn preset_row(&mut self, ui: &mut Ui, scheme: &Scheme) {
         let Some(preset) = self.board.presets.get_mut(self.chosen) else { return };
         let wants_name = std::mem::take(&mut self.name_wanted);
-        let mut reset = false;
+        let (mut reset, mut save) = (false, false);
+        let writes = self.saves && self.paths.is_some();
         ui.horizontal_wrapped(|row| {
             // A preset without a name of its own shows the one of its kind.
             let (label, usual) = (t("tm_name"), t(preset.kind.text_key()));
@@ -660,7 +710,15 @@ impl TelemetryBoard {
                 let button = if shipped { button.blocked(Some(&reason)) } else { button };
                 reset = row.add(button).on_hover_text(&reason).clicked() && !shipped;
             }
+            // The sample writes nothing.
+            if writes {
+                let text = t("tm_datei_speichern");
+                save = row.add(widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("download")).clicked();
+            }
         });
+        if save && let Some(preset) = self.board.presets.get(self.chosen) {
+            self.exchange.save(ui.ctx(), preset);
+        }
         let before = self.board.presets.get(self.chosen).cloned();
         if reset && self.board.reset(self.chosen) {
             self.undo = before.map(|p| (self.chosen, p, Undo::Reset));
@@ -713,6 +771,9 @@ impl TelemetryBoard {
         }
     }
 }
+
+/// The least room of a ring the player chose, smaller than one the tile takes by itself.
+const RING_SMALL: f32 = 20.0;
 
 /// The most letters the name of a preset has.
 const NAME_MOST: usize = 40;
@@ -775,18 +836,6 @@ pub const CELL: f32 = 130.0;
 
 /// How strongly the tiles show while the game serves no telemetry.
 const DIMMED: f32 = 0.45;
-
-/// A value of a preset as a tile of the board of square cells.
-fn board_tile(tile: &board::Tile) -> tiles::Tile {
-    tiles::Tile::in_cells(&tile.key, (usize::from(tile.cells.0), usize::from(tile.cells.1)))
-}
-
-/// A tile of the board of square cells as a value of a preset.
-fn preset_tile(tile: &tiles::Tile) -> board::Tile {
-    let clamp = |n: usize| (n.min(255) as u8).clamp(*board::CELLS.start(), *board::CELLS.end());
-    let (across, down) = tile.cells();
-    board::Tile { key: tile.key.clone(), cells: (clamp(across), clamp(down)) }
-}
 
 /// The ring of a value, where it has one, with the thresholds of the warnings.
 pub(crate) fn gauge_of(entry: &Entry, reading: Option<&Reading>, limits: &Limits) -> Option<Gauge> {
@@ -997,15 +1046,15 @@ pub(crate) fn lamp_help(name: &str, whole: &str, states: &[u8; 10]) -> String {
 
 /// The tile of the board of warning lamps: its name small above where it fits, the lamps, the number that light
 /// below.
-fn lamp_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option<Reading>) {
-    let name = entry.name();
+fn lamp_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, label: Option<&str>, reading: Option<Reading>) {
+    let name = said_name(entry, label);
     let whole = reading.as_ref().map_or_else(|| "–".to_string(), |r| catalog::shown(entry, r));
     let states = lamp_states_of(reading.as_ref());
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
     let mut room = rect.shrink(TILE_GAP * 2.0);
     let line = ui.text_style_height(&egui::TextStyle::Small);
     if room.height() >= 60.0
-        && let Some(named) = head_name(ui, scheme, entry, room.width() - HEAD_ICON - HEAD_GAP)
+        && let Some(named) = head(ui, scheme, entry, label, room.width() - HEAD_ICON - HEAD_GAP)
     {
         let tall = named.size().y.max(HEAD_ICON);
         if let Some(icon) = icons::image(catalog::icon_of(entry, reading.as_ref()), scheme.accent, HEAD_ICON) {
@@ -1139,10 +1188,48 @@ pub(crate) fn gauge_bar(ui: &Ui, scheme: &Scheme, rect: egui::Rect, gauge: Gauge
 /// the short one or smaller writing fits; a name that does not fit takes its short form or two rows, else it stands on
 /// hover with the value. A tall tile shows the ring in place of the bar, the compass its rose. A value that runs low or
 /// leaves its good range tints the tile.
+#[cfg(test)]
 pub(crate) fn value_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, state: &State, now: Instant, limits: &Limits) {
+    value_tile_named(ui, scheme, entry, (None, Form::Usual), state, now, limits);
+}
+
+/// [`value_tile`] with the label of the player in place of the name, an empty one for none.
+fn value_tile_named(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    entry: &Entry,
+    named: (Option<&str>, Form),
+    state: &State,
+    now: Instant,
+    limits: &Limits,
+) {
     let reading = state.read(entry, now);
     note_trail(ui, entry, reading.as_ref());
-    reading_tile(ui, scheme, entry, reading, limits);
+    reading_tile_named(ui, scheme, entry, named, reading, limits);
+}
+
+/// The name said of a tile: the label of the player, or the usual one also where none is shown.
+fn said_name(entry: &Entry, label: Option<&str>) -> String {
+    label.filter(|label| !label.is_empty()).map_or_else(|| entry.name(), str::to_string)
+}
+
+/// The writing at the head of a tile: the label of the player in up to two rows, cut where it is longer; else the name
+/// ([`head_name`]).
+fn head(
+    ui: &Ui,
+    scheme: &Scheme,
+    entry: &Entry,
+    label: Option<&str>,
+    width: f32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    match label {
+        None => head_name(ui, scheme, entry, width),
+        Some("") => None,
+        Some(label) => {
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            Some(crate::text_fit::in_rows(ui.painter(), label, font, color(scheme.sub), width.max(1.0), 2))
+        }
+    }
 }
 
 /// How long the trail of a value reaches back, how often a point is noted, both in seconds, and the least height that
@@ -1213,7 +1300,7 @@ fn paint_trail(ui: &Ui, scheme: &Scheme, entry: &Entry, rect: egui::Rect) {
 fn attention(preset: &board::Preset, state: &State, now: Instant, limits: &Limits) -> (Vec<(String, bool)>, bool) {
     let mut found: Vec<(String, bool)> = Vec::new();
     let mut judged = false;
-    for entry in preset.tiles.iter().filter_map(board::Tile::entry) {
+    for entry in preset.shown_tiles().filter_map(board::Tile::entry) {
         let reading = state.read(entry, now);
         let Some(gauge) = gauge_of(entry, reading.as_ref(), limits) else { continue };
         judged = true;
@@ -1308,7 +1395,11 @@ fn head_name(ui: &Ui, scheme: &Scheme, entry: &Entry, width: f32) -> Option<std:
         [&name, &short]
             .into_iter()
             .filter(|text| text.split_whitespace().all(|word| one_row(word).size().x <= width))
-            .map(|text| crate::text_fit::in_rows(ui.painter(), text, font.clone(), color(scheme.sub), width, 2))
+            // A name a hair wider than the room can still be laid on one row that is too wide: a little less room parts it.
+            .flat_map(|text| [(text, width), (text, width - 2.0)])
+            .map(|(text, width)| {
+                crate::text_fit::in_rows(ui.painter(), text, font.clone(), color(scheme.sub), width.max(1.0), 2)
+            })
             .find(|g| !g.elided && g.size().x <= width)
     })
 }
@@ -1387,11 +1478,22 @@ fn value_galley(
 
 /// A tile of [`value_tile`] for `reading` itself, `None` while the game sends nothing.
 pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option<Reading>, limits: &Limits) {
+    reading_tile_named(ui, scheme, entry, (None, Form::Usual), reading, limits);
+}
+
+fn reading_tile_named(
+    ui: &mut Ui,
+    scheme: &Scheme,
+    entry: &Entry,
+    (label, form): (Option<&str>, Form),
+    reading: Option<Reading>,
+    limits: &Limits,
+) {
     if entry.source == catalog::Source::Lamps {
-        lamp_tile(ui, scheme, entry, reading);
+        lamp_tile(ui, scheme, entry, label, reading);
         return;
     }
-    let name = entry.name();
+    let name = said_name(entry, label);
     let whole = reading.as_ref().map_or_else(|| "–".to_string(), |r| catalog::shown(entry, r));
     let short = reading.as_ref().map_or_else(|| "–".to_string(), |r| short_value(entry, r));
     // A path of names (the location) writes its place alone; the whole path stands on hover.
@@ -1403,12 +1505,15 @@ pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option
     let gauge = gauge_of(entry, reading.as_ref(), limits);
     let compass = entry.key == "kompass";
     alert_ground(ui, scheme, rect.expand(TILE_GAP), gauge);
+    // A number alone still warns by its ground.
+    let gauge = gauge.filter(|_| form != Form::Number);
     let room = rect.shrink2(vec2((rect.width() * 0.04).min(5.0), 1.0));
     let unchecked = (!entry.checked).then(|| icons::image("circle-question-mark", scheme.sub, 12.0)).flatten();
     let mark_room = if unchecked.is_some() { 16.0 } else { 0.0 };
-    let named = head_name(ui, scheme, entry, room.width() - HEAD_ICON - HEAD_GAP - mark_room);
+    let named = head(ui, scheme, entry, label, room.width() - HEAD_ICON - HEAD_GAP - mark_room);
     let mut head = named.as_ref().map_or(HEAD_ICON, |g| g.size().y.max(HEAD_ICON)) + TILE_GAP;
-    let mut foot = if gauge.is_some() && !compass { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
+    let barred = gauge.is_some() && !compass && form != Form::Ring;
+    let mut foot = if barred { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
     let value_in = |tall: f32, most: f32| {
         let forms = (whole_main.as_str(), short_main.as_str());
         value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)), most)
@@ -1439,8 +1544,13 @@ pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option
         }
     }
     let ring_room = (room.height() - head - value.size().y - TILE_GAP * 2.0).min(room.width()).min(RING_MOST);
-    let ring_least = if compass { ROSE_LEAST } else { RING_LEAST };
-    if head > 0.0 && ring_room >= ring_least && (compass || gauge.is_some()) {
+    let ring_least = match form {
+        _ if compass => ROSE_LEAST,
+        Form::Ring => RING_SMALL,
+        _ => RING_LEAST,
+    };
+    let ringed = head > 0.0 || form == Form::Ring;
+    if ringed && form != Form::Bar && ring_room >= ring_least && (compass || gauge.is_some()) {
         // Tall: the ring in the middle, the value below it.
         let block = ring_room + TILE_GAP + value.size().y;
         let top = room.top() + head + ((room.height() - head - block) / 2.0).max(0.0);
@@ -1554,26 +1664,87 @@ fn card_size_name(card: &Card) -> String {
     format!("{} × {}", shown(tiles), shown(rows))
 }
 
-/// Every value the preset does not show, by group, each a small tile that adds it.
+/// What the player can add: the instruments and the controls the preset does not show, each kind under its own
+/// heading and by group, narrowed by the search; above them the buttons that can take the place of a value.
 fn hidden_values(ui: &mut Ui, scheme: &Scheme, preset: &mut board::Preset) {
-    let mut add: Option<&'static str> = None;
+    let mut add: Option<String> = None;
     let height = mini_height(ui);
+    let mut swap = None;
+    ui.horizontal_wrapped(|row| {
+        for (value, control) in preset.replaceable() {
+            let text = tf("tm_ersetzen", &[("0", Arg::from(control.name()))]);
+            let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("rotate-ccw");
+            if row.add(button).on_hover_text(t("tm_ersetzen_h")).clicked() {
+                swap = Some((value, control));
+            }
+        }
+    });
+    let id = egui::Id::unique("telemetrie-suche");
+    let mut search = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    let hint = t("tm_add_suche");
+    if ui.add(widgets::text_field(&mut search, &hint, scheme).desired_width(260.0)).on_hover_text(&hint).changed() {
+        ui.data_mut(|data| data.insert_temp(id, search.clone()));
+    }
+    let wanted = search.trim().to_lowercase();
+    let fits = |names: &[String]| wanted.is_empty() || names.iter().any(|name| name.to_lowercase().contains(&wanted));
+    let mut found = false;
+    let kind = |ui: &mut Ui, key: &str| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(t(key)).strong().color(color(scheme.fg)));
+    };
+    let mut headed = false;
     for group in Group::ALL {
-        let entries: Vec<&Entry> = catalog::of_group(group).filter(|e| !preset.contains(e.key)).collect();
+        let entries: Vec<&Entry> =
+            catalog::of_group(group).filter(|e| !preset.contains(e.key) && fits(&[e.name()])).collect();
         if entries.is_empty() {
             continue;
         }
+        if !std::mem::replace(&mut headed, true) {
+            kind(ui, "tm_add_geraete");
+        }
+        found = true;
         ui.label(RichText::new(t(group.text_key())).small().color(color(scheme.sub)));
         ui.horizontal_wrapped(|row| {
             for entry in entries {
                 if mini_tile(row, scheme, entry, height).clicked() {
-                    add = Some(entry.key);
+                    add = Some(entry.key.to_string());
                 }
             }
         });
     }
+    let mut headed = false;
+    for (group, buttons) in controls::GROUPS {
+        let buttons: Vec<&'static Control> = buttons
+            .iter()
+            .filter(|control| !preset.contains(&control.key()) && fits(&[control.name(), t(control.label)]))
+            .collect();
+        if buttons.is_empty() {
+            continue;
+        }
+        if !std::mem::replace(&mut headed, true) {
+            kind(ui, "tm_add_steuerung");
+        }
+        found = true;
+        ui.label(RichText::new(t(group)).small().color(color(scheme.sub)));
+        ui.horizontal_wrapped(|row| {
+            for control in buttons {
+                let name = control.name();
+                let button = widgets::Button::new(&name, ButtonKind::Normal, scheme).icon(control.icon());
+                if row.add(button).on_hover_text(t(control.label)).clicked() {
+                    add = Some(control.key());
+                }
+            }
+        });
+    }
+    found |= editor::frames_and_hidden(ui, scheme, preset, fits(&[t("tm_gruppe"), t("tm_add_rahmen")]));
+    if !found {
+        widgets::hint(ui, scheme, &t("tm_add_nichts"));
+    }
     if let Some(key) = add {
-        preset.show(key);
+        preset.show(&key);
+    }
+    if let Some((value, control)) = swap {
+        preset.replace(value, control);
     }
 }
 
@@ -1631,7 +1802,8 @@ fn mini_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, height: f32) -> egui::
 }
 
 /// The dashboard of the overlay: the presets that show there, the chosen one (`tab`, the first one shown where it
-/// is not among them) with its values as small tiles (without the values the game does not send, while the board
+/// is not among them) with its values as small tiles (without those whose condition does not hold, which all show while
+/// no telemetry comes, so the player keeps his buttons; without the values the game does not send, while the board
 /// leaves those out); while no telemetry comes, the state of the link and every tile of the preset with "–", so the
 /// player sees the board waiting; `names` writes the name of each value on its tile.
 pub fn dashboard_of(
@@ -1644,41 +1816,85 @@ pub fn dashboard_of(
     names: bool,
 ) -> crate::overlay::Dashboard {
     let presets: Vec<(usize, String)> = board.in_overlay().into_iter().map(|(i, p)| (i, p.title())).collect();
-    let chosen = if presets.iter().any(|(i, _)| *i == tab) { tab } else { presets.first().map_or(0, |(i, _)| *i) };
+    let chosen = board.overlay_choice(tab);
     let waiting = (link != Link::Reading).then(|| t(link.text_key()));
-    let tiles = match board.presets.get(chosen) {
-        Some(preset) => preset
-            .tiles
-            .iter()
-            .filter_map(board::Tile::entry)
-            .filter_map(|entry| {
-                let reading = if waiting.is_some() { None } else { state.read(entry, now) };
-                // A value the game does not send shows no tile while the switch leaves those out.
-                if waiting.is_none() && board.hide_empty && reading.is_none() {
-                    return None;
-                }
-                // A path of names shows its place alone, the tile takes the forms of it that fit; the whole path
-                // stands on hover.
-                let place = reading.as_ref().and_then(|r| catalog::place_of(entry, r));
-                Some(crate::overlay::DashTile {
-                    icon: catalog::icon_of(entry, reading.as_ref()),
-                    name: entry.name(),
-                    value: place
-                        .clone()
-                        .or_else(|| reading.as_ref().map(|r| short_value(entry, r)))
-                        .unwrap_or_else(|| "–".to_string()),
-                    gauge: gauge_of(entry, reading.as_ref(), limits),
-                    lamps: (entry.source == catalog::Source::Lamps).then(|| lamp_states_of(reading.as_ref())),
-                    whole: reading.as_ref().and_then(|r| {
-                        place.as_ref().map(|_| catalog::shown(entry, r)).or_else(|| catalog::whole_text(entry, r))
-                    }),
-                    text: matches!(reading, Some(Reading::Text(_))),
-                })
+    let mut groups: Vec<crate::overlay::DashGroup> = Vec::new();
+    let mut placed: Vec<(&board::Tile, Option<usize>)> = Vec::new();
+    let shows = |tile: &&board::Tile| !tile.hidden && (waiting.is_some() || tile.when.holds(state, now));
+    for tile in board.presets.get(chosen).into_iter().flat_map(|preset| &preset.tiles).filter(shows) {
+        if tile.is_frame() {
+            let usual = tile.usual_name();
+            groups.push(crate::overlay::DashGroup {
+                page: tile.is_screen().then_some(tile.page),
+                titled: !tile.unlabelled && !tile.label.trim().is_empty(),
+                id: tile.id(),
+                title: tile.own_label().unwrap_or(&usual).to_string(),
+                folded: tile.folded,
+                window: tile.window,
+                pinned: tile.pinned,
+            });
+            let group = Some(groups.len() - 1);
+            placed.extend(tile.held().iter().filter(shows).map(|tile| (tile, group)));
+        } else {
+            placed.push((tile, None));
+        }
+    }
+    let tiles = placed
+        .into_iter()
+        .filter_map(|(tile, group)| {
+            let own = !tile.label.trim().is_empty();
+            let decor = crate::overlay::Decor { group, own, unlabelled: tile.unlabelled, form: tile.form };
+            if let Some(control) = tile.control() {
+                let status = if waiting.is_some() { None } else { control.status(state, now) };
+                let shown = control_tile::Shown {
+                    control,
+                    status,
+                    reach: Reach::Elsewhere,
+                    guard: tile.guard,
+                    switch: tile.form == Form::Switch,
+                };
+                return Some(crate::overlay::DashTile {
+                    icon: control.icon(),
+                    name: tile.title(),
+                    decor,
+                    value: shown.word(),
+                    gauge: None,
+                    lamps: None,
+                    whole: None,
+                    text: false,
+                    control: Some(shown),
+                });
+            }
+            let entry = tile.entry()?;
+            let reading = if waiting.is_some() { None } else { state.read(entry, now) };
+            // A value the game does not send shows no tile while the switch leaves those out; on the page of a screen
+            // every tile keeps its place.
+            let on_page = group.and_then(|group| groups.get(group)).is_some_and(|group| group.page.is_some());
+            if waiting.is_none() && board.hide_empty && reading.is_none() && !on_page {
+                return None;
+            }
+            // A path of names shows its place alone, the tile takes the forms of it that fit; the whole path
+            // stands on hover.
+            let place = reading.as_ref().and_then(|r| catalog::place_of(entry, r));
+            Some(crate::overlay::DashTile {
+                icon: catalog::icon_of(entry, reading.as_ref()),
+                name: tile.title(),
+                decor,
+                value: place
+                    .clone()
+                    .or_else(|| reading.as_ref().map(|r| short_value(entry, r)))
+                    .unwrap_or_else(|| "–".to_string()),
+                gauge: gauge_of(entry, reading.as_ref(), limits),
+                lamps: (entry.source == catalog::Source::Lamps).then(|| lamp_states_of(reading.as_ref())),
+                whole: reading.as_ref().and_then(|r| {
+                    place.as_ref().map(|_| catalog::shown(entry, r)).or_else(|| catalog::whole_text(entry, r))
+                }),
+                text: matches!(reading, Some(Reading::Text(_))),
+                control: None,
             })
-            .collect(),
-        None => Vec::new(),
-    };
-    crate::overlay::Dashboard { presets, chosen, tiles, waiting, names, rows: false }
+        })
+        .collect();
+    crate::overlay::Dashboard { presets, chosen, tiles, groups, waiting, names, rows: false, lock: None, columns: None }
 }
 
 /// A value short enough for a small tile, in the language of this thread.

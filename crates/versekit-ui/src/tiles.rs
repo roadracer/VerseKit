@@ -92,11 +92,13 @@ pub struct Tile {
     pub pinned: bool,
     /// On a board of square cells: the cells across and down, where they are not the span of `size`.
     pub cells: Option<(usize, usize)>,
+    /// It is neither moved nor resized nor hidden here; a click still opens it.
+    pub fixed: bool,
 }
 
 impl Tile {
     pub fn new(key: &str, size: TileSize) -> Self {
-        Tile { key: key.to_string(), size, hidden: false, pinned: false, cells: None }
+        Tile { key: key.to_string(), size, hidden: false, pinned: false, cells: None, fixed: false }
     }
 
     /// The tile on a board of square cells, `cells` across and down.
@@ -378,7 +380,9 @@ pub fn board_beside(
         // Click and drag, not drag alone: a widget that senses only dragging
         // starts its drag on the press itself, which would turn a click on the
         // X into moving the tile.
-        let grab = ui.interact(rect, ui.make_persistent_id((id_salt, "tile", &tiles[i].key)), Sense::click_and_drag());
+        let fixed = tiles[i].fixed;
+        let sense = if fixed { Sense::click() } else { Sense::click_and_drag() };
+        let grab = ui.interact(rect, ui.make_persistent_id((id_salt, "tile", &tiles[i].key)), sense);
         // The name says which tile and what size it has: a change of the size is heard with the next look.
         let size_said = if halves {
             let (across, down) = tiles[i].cells();
@@ -401,7 +405,7 @@ pub fn board_beside(
         // With the keyboard: Tab selects a tile, Enter opens it (a click), Delete hides it (a pinned page is
         // loosened), Shift and the arrow keys change its size, Ctrl and the arrow keys left and right move it
         // one place (Alt and the arrow keys are the history of the window). The ring is painted after the box.
-        if grab.has_focus() {
+        if grab.has_focus() && !fixed {
             let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|input| input.consume_key(modifiers, key));
             if pressed(Modifiers::NONE, Key::Delete) {
                 action = Some(Action::Hide(i));
@@ -436,6 +440,7 @@ pub fn board_beside(
             for (key, other) in [(Key::ArrowLeft, k.checked_sub(1)), (Key::ArrowRight, Some(k + 1))] {
                 if pressed(Modifiers::CTRL, key)
                     && let Some(&to) = other.and_then(|at| visible.get(at))
+                    && !tiles[to].fixed
                 {
                     action = Some(Action::Swap(i, to));
                 }
@@ -449,7 +454,7 @@ pub fn board_beside(
             let taken = pressed.map_or(rect.size() / 2.0, |p| p - rect.min);
             ui.data_mut(|d| d.insert_temp(drag_id.with("offset"), taken));
         }
-        if dragging.is_some_and(|d| d != i) && ui.rect_contains_pointer(rect) {
+        if dragging.is_some_and(|d| d != i) && !fixed && ui.rect_contains_pointer(rect) {
             drop_on = Some(i);
         }
         if dragging == Some(i) {
@@ -502,6 +507,9 @@ pub fn board_beside(
                 Stroke::new(2.0, color(scheme.accent)),
                 StrokeKind::Inside,
             );
+        }
+        if fixed {
+            continue;
         }
         // The bottom right corner resizes, like a window: on top of the tile
         // and its content, so a press there never moves the tile.
@@ -600,8 +608,11 @@ pub fn board_beside(
     }
 
     // The keys of the tiles, in a line of their own below them, where it covers no tile.
-    ui.add_space(4.0);
-    ui.add(egui::Label::new(RichText::new(texts.keys).small().color(color(scheme.sub))).wrap());
+    // None for a board in a tile of another one, which has the line.
+    if !texts.keys.is_empty() {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(texts.keys).small().color(color(scheme.sub))).wrap());
+    }
 
     // An empty label leaves the hidden tiles to the caller, who shows them with `hidden_row` elsewhere.
     if !texts.hidden.is_empty() && tiles.iter().any(|tile| tile.hidden) {

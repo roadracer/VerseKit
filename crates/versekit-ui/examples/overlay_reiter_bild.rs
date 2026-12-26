@@ -149,6 +149,8 @@ fn main() -> eframe::Result {
                 lamps: None,
                 whole: None,
                 text: false,
+                control: None,
+                decor: Default::default(),
             })
             .collect();
     let board = Dashboard {
@@ -159,6 +161,9 @@ fn main() -> eframe::Result {
         waiting: Some(String::new()),
         names: false,
         rows: false,
+        groups: Vec::new(),
+        lock: None,
+        columns: None,
     };
     let mut rows = Rows::default();
     rows.push(Row::Hint { text: Message::Plain("Die Datei wurde neu gelesen".into()), contract: None }, 9);
