@@ -740,7 +740,7 @@ fn people_and_roles_stay_across_a_restart_sessions_and_secrets_do_not() {
 
     let saved = std::fs::read_to_string(&file).unwrap();
     let root: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(root["format"], 3);
+    assert_eq!(root["format"], versekit_orgserver::STATE_FORMAT);
     assert_eq!(root["portal"]["users"][VEGA]["name"], "Vega");
     assert_eq!(root["portal"]["users"][GAST]["manual"], "blocked");
     assert_eq!(root["portal"]["roles"]["lead"][0], LEAD_ROLE);

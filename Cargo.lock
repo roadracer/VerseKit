@@ -4960,6 +4960,7 @@ version = "1.1.0"
 dependencies = [
  "ring",
  "rustls",
+ "serde",
  "serde_json",
  "ureq",
 ]

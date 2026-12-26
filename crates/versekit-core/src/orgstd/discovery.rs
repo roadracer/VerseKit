@@ -161,8 +161,11 @@ impl Discovery {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let scopes: Vec<String> =
+        let mut scopes: Vec<String> =
             crate::orgstd::SCOPES.iter().filter(|s| offered.contains(s)).map(|s| s.to_string()).collect();
+        if origin.url() == crate::orgstd::hub::SOCIAL_ORIGIN && offered.contains(&"social") {
+            scopes.push("social".into());
+        }
         if scopes.is_empty() {
             return Err(OrgError::new(E_NO_STANDARD));
         }

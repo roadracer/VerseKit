@@ -110,7 +110,11 @@ fn connect(url: &str, scopes: Option<&[&str]>) -> Connection {
 /// [`connect`] as the member whose personal key is `key`.
 fn connect_as(url: &str, key: &str, scopes: Option<&[&str]>) -> Connection {
     let client = client();
-    let discovery = client.discover(url).unwrap();
+    let mut discovery = client.discover(url).unwrap();
+    // The local test server supports the HoboSec extension. Production discovery only exposes it on HoboSec.
+    if scopes == Some(&["social"][..]) {
+        discovery.scopes = vec!["social".into()];
+    }
     let code = client.start_login(&discovery).unwrap();
     assert_eq!(client.poll_login(&discovery, &code).unwrap(), Poll::Pending);
     let mut form = vec![("user_code", code.user_code.as_str()), ("key", key), ("action", "approve")];
@@ -394,4 +398,37 @@ fn a_disconnect_without_the_server_forgets_the_connection_here() {
     hub.check(&dead);
     let view = wait_for(&hub, |v| v.busy.is_empty() && v.outcomes.iter().any(|(_, o)| matches!(o, Outcome::Failed(_))));
     assert!(matches!(view.outcomes[0].1, Outcome::Failed(e) if e.code == versekit_core::orgstd::E_GONE), "{view:?}");
+}
+
+#[test]
+fn two_social_clients_share_a_party_without_warehouse_rights() {
+    let (_server, url) = start();
+    let client_a = client();
+    let client_b = client();
+    let mut a = connect(&url, Some(&["social"]));
+    let mut b = connect_as(&url, "schluessel-der-zweiten-0002", Some(&["social"]));
+    let call = |c: &OrgClient, connection: &mut Connection, cmd: Value| {
+        c.call(
+            connection,
+            if cmd.is_null() { "GET" } else { "POST" },
+            "/social",
+            (!cmd.is_null()).then_some(&cmd),
+            &[],
+            now(),
+        )
+        .unwrap()
+    };
+    call(&client_a, &mut a, json!({"action":"create","title":"Test"}));
+    let code = call(&client_a, &mut a, json!({"action":"invite"}))["invite"]["code"].clone();
+    call(&client_b, &mut b, json!({"action":"join","code":code}));
+    let group = call(&client_a, &mut a, Value::Null)["room"].clone();
+    assert_eq!(group["members"].as_array().unwrap().len(), 2);
+    let restored = client();
+    let other = call(&restored, &mut b, Value::Null)["room"].clone();
+    assert_eq!(other["id"], group["id"]);
+    assert_eq!(other["members"].as_array().unwrap().len(), 2);
+    assert_eq!(restored.org_stock(&mut b, now()).unwrap_err().status, 403);
+    call(&client_b, &mut b, json!({"action":"leave"}));
+    assert_eq!(call(&client_a, &mut a, Value::Null)["room"]["members"].as_array().unwrap().len(), 1);
+    assert!(call(&client_a, &mut a, json!({"action":"leave"}))["room"].is_null());
 }

@@ -133,6 +133,13 @@ fn main() {
     for finding in setup::findings(&server, versekit_orgserver::unix_now()).iter().filter(|f| !f.ok) {
         eprintln!("self-check: {}", finding.en);
     }
+    let clock = server.clone();
+    std::thread::spawn(move || {
+        loop {
+            clock.tick_social(versekit_orgserver::unix_now());
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    });
     if checking {
         let watched = server.clone();
         std::thread::spawn(move || {

@@ -35,6 +35,8 @@ use crate::orgstd::{E_EXPIRED, E_GONE, E_STORE, OrgError};
 pub use data::{Kind, MAX_AGE, OrgData, PAUSE, Slot, SlotInfo};
 pub use write::{Booking, FILE as SHARED_FILE, Shared, Thing};
 
+pub use crate::hobosec::ORG as SOCIAL_ORIGIN;
+
 mod data;
 mod write;
 
@@ -243,8 +245,48 @@ impl Hub {
         });
     }
 
+    /// Runs one room or calendar request off the UI thread, using the existing token-rotation lock.
+    /// A pane owns the receiver and starts its next poll only after consuming the answer.
+    pub fn social_request(
+        &self,
+        command: Option<serde_json::Value>,
+    ) -> std::sync::mpsc::Receiver<Result<serde_json::Value, OrgError>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        if self.inner.offline_blocks(SOCIAL_ORIGIN) {
+            let _ = send.send(Err(OrgError::new(crate::orgstd::E_OFFLINE)));
+            return receive;
+        }
+        let hub = self.clone();
+        let _ = std::thread::Builder::new().name("hobokit-social".into()).spawn(move || {
+            let result = hub.call_org(SOCIAL_ORIGIN, |client, connection, now| {
+                if !connection.scopes.iter().any(|s| s == "social") {
+                    return Err(OrgError::new(crate::orgstd::E_SCOPE));
+                }
+                client.call(
+                    connection,
+                    if command.is_some() { "POST" } else { "GET" },
+                    "/social",
+                    command.as_ref(),
+                    &[],
+                    now,
+                )
+            });
+            let _ = send.send(result);
+        });
+        receive
+    }
+
     /// Starts a login at the address the member typed; a login running before ends.
     pub fn connect(&self, typed: &str) {
+        self.start_connect(typed, false);
+    }
+
+    /// Requests the social extension and retains only previously granted org scopes.
+    pub fn connect_social(&self) {
+        self.start_connect(SOCIAL_ORIGIN, true);
+    }
+
+    fn start_connect(&self, typed: &str, social: bool) {
         let number = self.inner.login_number.fetch_add(1, Ordering::SeqCst) + 1;
         let address = typed.trim().to_string();
         self.change(|view| view.login = Some(Login::Looking { address: address.clone() }));
@@ -252,7 +294,7 @@ impl Hub {
         std::thread::Builder::new()
             .name("orga-anmeldung".into())
             .spawn(move || {
-                let result = hub.run_login(number, &address);
+                let result = hub.run_login(number, &address, social);
                 if hub.current(number) {
                     hub.change(|view| {
                         view.login = Some(match result {
@@ -296,9 +338,21 @@ impl Hub {
         self.current(number)
     }
 
-    fn run_login(&self, number: u64, typed: &str) -> Result<(String, String), OrgError> {
+    fn run_login(&self, number: u64, typed: &str, social: bool) -> Result<(String, String), OrgError> {
         let client = &self.inner.client;
-        let discovery = client.discover(typed)?;
+        if self.inner.offline_blocks(typed) {
+            return Err(OrgError::new(crate::orgstd::E_OFFLINE));
+        }
+        let mut discovery = client.discover(typed)?;
+        if social {
+            if !discovery.scopes.iter().any(|s| s == "social") {
+                return Err(OrgError::new(crate::orgstd::E_SCOPE));
+            }
+            let previous = self.view().connections.into_iter().find(|c| c.id == SOCIAL_ORIGIN);
+            discovery.scopes.retain(|s| s == "social" || previous.as_ref().is_some_and(|c| c.scopes.contains(s)));
+        } else {
+            discovery.scopes.retain(|s| s != "social");
+        }
         let code = client.start_login(&discovery)?;
         let started = (self.inner.clock)();
         if !self.current(number) {

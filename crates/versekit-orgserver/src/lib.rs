@@ -42,6 +42,7 @@ pub mod net;
 mod panel;
 pub mod portal;
 pub mod setup;
+mod social;
 mod status;
 pub mod updates;
 
@@ -76,7 +77,7 @@ pub const PAGE_MAX: usize = 1000;
 /// Wrong member keys for one user code before it is dropped.
 pub const PANEL_TRIES: u32 = 5;
 /// The format of the state file this version writes; older ones are moved after a backup, newer ones refused.
-pub const STATE_FORMAT: u64 = 3;
+pub const STATE_FORMAT: u64 = 4;
 const CODE_LETTERS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 const MAX_TEXT: usize = 200;
 const MAX_ITEMS: usize = 5000;
@@ -192,13 +193,13 @@ impl Config {
             require_https: false,
             update_check: false,
             discord: None,
-            scopes_offered: SCOPES.to_vec(),
+            scopes_offered: SCOPES.into_iter().chain(["social"]).collect(),
         }
     }
 
     /// The same configuration offering only these rights of the standard; the others are not named and are refused.
     pub fn with_scopes_offered(mut self, offered: &[&str]) -> Config {
-        self.scopes_offered = SCOPES.iter().copied().filter(|s| offered.contains(s)).collect();
+        self.scopes_offered = SCOPES.into_iter().chain(["social"]).filter(|s| offered.contains(s)).collect();
         self
     }
 
@@ -453,6 +454,7 @@ struct Pending {
 
 #[derive(Default)]
 struct State {
+    social: social::Social,
     access: HashMap<String, Grant>,
     refresh: HashMap<String, Grant>,
     pending: Vec<Pending>,
@@ -515,6 +517,7 @@ impl State {
             self.deliveries.iter().map(|(k, (s, b))| (k.clone(), json!({ "status": s, "body": b }))).collect();
         json!({
             "format": STATE_FORMAT,
+            "social": self.social,
             "saved": now,
             "access": grants_of(&self.access),
             "refresh": grants_of(&self.refresh),
@@ -531,8 +534,15 @@ impl State {
 
     /// The state of a file in the current format; format 1 has no contacts, no delivery log and no time of saving,
     /// formats 1 and 2 have no portal; what is missing starts empty.
-    fn from_json(root: &Value) -> State {
+    fn from_json(root: &Value) -> Result<State, String> {
         let mut state = State {
+            social: root
+                .get("social")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("invalid social data: {e}"))?
+                .unwrap_or_default(),
             access: grants_from(root.get("access")),
             refresh: grants_from(root.get("refresh")),
             ..State::default()
@@ -569,7 +579,7 @@ impl State {
                 .collect();
         }
         state.portal = portal::PortalState::from_json(root.get("portal"));
-        state
+        Ok(state)
     }
 }
 
@@ -663,7 +673,7 @@ impl Server {
                                 backup.display()
                             ));
                         }
-                        Some((State::from_json(&root), format < STATE_FORMAT))
+                        Some((State::from_json(&root)?, format < STATE_FORMAT))
                     }
                 }
             }
@@ -828,6 +838,14 @@ impl Server {
             .and_then(|rest| rest.strip_suffix("/deliveries"))
             .filter(|id| !id.is_empty() && !id.contains('/'))
             .map(http::percent_decode);
+        if route == "/social" {
+            return match method {
+                "GET" | "POST" => {
+                    self.api(request, now, Some("social"), |s, st, c| social::handle(s, st, c, request, now))
+                }
+                _ => not_allowed(),
+            };
+        }
         match (method, route) {
             ("POST", "/device/code") => self.device_code(request, now),
             ("POST", "/token") => self.token(request, now),
@@ -862,6 +880,12 @@ impl Server {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.config.public_url)
+    }
+
+    /// Advances due operations even when every client is offline.
+    pub fn tick_social(&self, now: u64) {
+        let mut state = self.lock();
+        social::tick(self, &mut state, now);
     }
 
     fn discovery(&self) -> Response {
@@ -1262,15 +1286,18 @@ impl Server {
     /// Writes the state file through a side file, readable for the owner only; an error goes to stderr without
     /// content.
     fn save(&self, state: &State) {
-        let Some(file) = &self.config.state_file else { return };
-        let side = file.with_extension("tmp");
-        let text = state.to_json(unix_now()).to_string();
-        let result = std::fs::write(&side, text)
-            .and_then(|()| setup::make_private(&side))
-            .and_then(|()| std::fs::rename(&side, file));
-        if let Err(error) = result {
+        if let Err(error) = self.try_save(state) {
             eprintln!("state file not written: {error}");
         }
+    }
+
+    fn try_save(&self, state: &State) -> std::io::Result<()> {
+        let Some(file) = &self.config.state_file else { return Ok(()) };
+        let side = file.with_extension("tmp");
+        let text = state.to_json(unix_now()).to_string();
+        std::fs::write(&side, text)
+            .and_then(|()| setup::make_private(&side))
+            .and_then(|()| std::fs::rename(&side, file))
     }
 
     /// Confirms a waiting login as the panel does after the member's key; for
