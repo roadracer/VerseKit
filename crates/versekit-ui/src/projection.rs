@@ -174,6 +174,9 @@ thread_local! {
 
 /// Notes the renderer of the window; called at the start of each frame.
 pub fn remember_renderer(frame: &eframe::Frame) {
+    if let Some(state) = frame.wgpu_render_state() {
+        crate::desk::remember(state);
+    }
     PLACE.with_borrow_mut(|place| {
         if let (Place::Unknown, Some(state)) = (&*place, frame.wgpu_render_state()) {
             *place = Place::Known(state.clone());

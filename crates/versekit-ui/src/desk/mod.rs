@@ -3,11 +3,25 @@
 
 //! The desk: the page of the game telemetry, built from elements the player places, turns and presses.
 
+mod boxes;
 mod decor;
 mod draw;
+mod edit;
 mod holo;
+mod live;
+mod page;
+mod paint;
 #[cfg(test)]
 mod parity;
 mod raster;
+mod reach;
 mod solid;
 mod state;
+mod tabs;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use paint::{MEDIUM, SEMI};
+pub use page::{Asked, Desk, Feed};
+pub use solid::remember;
+pub use tabs::SETTING;

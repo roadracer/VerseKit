@@ -164,7 +164,6 @@ pub struct Data {
     makers: Vec<String>,
     faces: Vec<usize>,
     num: Vec<String>,
-    pub icons: BTreeMap<String, String>,
 }
 
 pub fn data() -> &'static Data {

@@ -1,0 +1,1358 @@
+// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The desk itself: the row of tabs above, the elements below, and what a press on them does. While the layout is
+//! edited nothing reaches the game ([`super::edit`]); while the simulator runs, neither.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, Id, Key, Mesh, Painter, PointerButton, Pos2, Rect,
+    Response, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, Role, pos2, vec2,
+};
+use versekit_core::outfit::Outfit;
+use versekit_core::paths::Paths;
+use versekit_core::telemetry::State;
+use versekit_core::telemetry::biometrics::Body;
+
+use super::boxes::{Do, Pop, Row, SimPanel};
+use super::draw::{Alarms, Colors, Cx, Ecg, Model, Pending, Solid, hits_of};
+use super::edit::Drag;
+use super::holo::{CUT, home, turn};
+use super::live::Live;
+use super::paint::{self, Tints, Tool, faint, medium, semi, symbol, wide, write};
+use super::raster::{Pictures, Wanted};
+use super::reach::Reach;
+use super::state::{Answer, Item, S, Sim, TRAILS, Trails, Watch, def, note_trail, situation, sit_name};
+use super::tabs::{AUTO, BASE, Room, Tabs, inner_of};
+use super::{draw, solid};
+
+/// The height of the row of tabs.
+const TOP: f32 = 46.0;
+/// How long a button is held before it acts, in milliseconds.
+const HOLD: f64 = 700.0;
+/// The desk moves at most so often, in milliseconds.
+const TICK: f64 = 32.0;
+
+/// What the desk is told in each frame.
+pub struct Feed<'a> {
+    /// The readings of the game, while it sends them.
+    pub live: Option<(&'a State, &'a Body)>,
+    /// The player turned the telemetry off.
+    pub off: bool,
+    pub outfit: &'a Outfit,
+    /// None on the sample, which reads and sends nothing.
+    pub paths: Option<&'a Paths>,
+    /// The colour scheme of the program.
+    pub scheme: &'a str,
+}
+
+/// What a click asks of the program around the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Page(&'static str),
+    /// The connection to the game.
+    Connect,
+}
+
+/// One frame.
+pub(super) struct Env {
+    pub colors: Colors,
+    pub tints: Tints,
+    /// Milliseconds since the desk began.
+    pub now: f64,
+    pub page: Rect,
+    pub canvas: Rect,
+    pub cell: (f64, f64),
+    pub calm: bool,
+    clock: String,
+    outfit: Outfit,
+    pub scale: f32,
+}
+
+impl Env {
+    /// Where `room` lies on the screen.
+    pub fn place(&self, room: Room) -> Rect {
+        let (a, b) = self.cell;
+        let at = self.canvas.min + vec2((room.x * a) as f32, (room.y * b) as f32);
+        Rect::from_min_size(at, vec2((room.w * a) as f32, (room.h * b) as f32))
+    }
+}
+
+/// An element as it was drawn last.
+struct Drawn {
+    it: Item,
+    size: (f64, f64),
+    edit: bool,
+    back: String,
+    front: String,
+    solid: Option<Solid>,
+    since: f64,
+}
+
+/// A button that is held down.
+struct Hold {
+    id: Id,
+    act: String,
+    since: f64,
+    keyboard: bool,
+}
+
+pub(super) struct Toast {
+    pub text: String,
+    pub undo: bool,
+    pub until: f64,
+}
+
+/// An answer the simulator gives later.
+struct Later {
+    at: f64,
+    act: String,
+    answer: Answer,
+    /// The game was asked already and keeps silent.
+    asked: bool,
+}
+
+pub struct Desk {
+    pub tabs: Tabs,
+    pub(super) sim: Sim,
+    /// In the simulator: as if the game had started meanwhile.
+    pub(super) game_shown: bool,
+    live: Live,
+    /// The readings of the game.
+    s: S,
+    /// The game sends.
+    linked: bool,
+    off_by_player: bool,
+    pub(super) watch: Watch,
+    trails: Trails,
+    ecg: Ecg,
+    pub(super) reach: Reach,
+    pictures: Pictures,
+    pub(super) pending: BTreeMap<String, Pending>,
+    later: Vec<Later>,
+    begun: Instant,
+    last: f64,
+    slow: f64,
+    sim_left: f64,
+    /// Until then no press counts: the layout just changed under the pointer.
+    quiet: f64,
+    auto_since: Option<f64>,
+    seat: &'static str,
+    drawn: HashMap<String, Drawn>,
+    hold: Option<Hold>,
+    pub(super) pop: Pop,
+    pub(super) toast: Option<Toast>,
+    pub(super) panel: SimPanel,
+    pub(super) drag: Drag,
+    pub(super) clip: Vec<Item>,
+    /// The element under the pointer while the layout is edited.
+    pub(super) over: Option<String>,
+    /// The tab whose name is being written.
+    pub(super) naming: Option<(usize, String, bool)>,
+    tab_drag: Option<TabDrag>,
+    pub(super) asked: Option<Asked>,
+    /// The saved text of the tabs, with what it was written from.
+    kept: RefCell<Option<(super::tabs::Saved, String)>>,
+    pub(super) zones: Option<(Vec<Room>, f64, Vec<Room>)>,
+}
+
+struct TabDrag {
+    from: usize,
+    grab: f32,
+    start: Pos2,
+    moved: bool,
+    order: Vec<usize>,
+}
+
+impl Desk {
+    pub fn new(saved: Option<&str>, follow: bool) -> Desk {
+        Desk {
+            tabs: Tabs::read(saved, follow),
+            sim: Sim::default(),
+            game_shown: false,
+            live: Live::default(),
+            s: S::default(),
+            linked: false,
+            off_by_player: false,
+            watch: Watch::default(),
+            trails: Trails::new(),
+            ecg: Ecg::default(),
+            reach: Reach::default(),
+            pictures: Pictures::default(),
+            pending: BTreeMap::new(),
+            later: Vec::new(),
+            begun: Instant::now(),
+            last: 0.0,
+            slow: 1.0,
+            sim_left: 0.0,
+            quiet: 0.0,
+            auto_since: None,
+            seat: "",
+            drawn: HashMap::new(),
+            hold: None,
+            pop: Pop::None,
+            toast: None,
+            panel: SimPanel::default(),
+            drag: Drag::None,
+            clip: Vec::new(),
+            over: None,
+            naming: None,
+            tab_drag: None,
+            asked: None,
+            kept: RefCell::default(),
+            zones: None,
+        }
+    }
+
+    /// The menu of the window is folded to its symbols; kept with the desk.
+    pub fn menu_folded(&self) -> bool {
+        self.tabs.saved.min
+    }
+
+    pub fn fold_menu(&mut self, folded: bool) {
+        self.tabs.saved.min = folded;
+    }
+
+    /// What goes into the settings.
+    pub fn text(&self) -> String {
+        let mut kept = self.kept.borrow_mut();
+        match &*kept {
+            Some((saved, text)) if *saved == self.tabs.saved => text.clone(),
+            _ => {
+                let text = self.tabs.text();
+                *kept = Some((self.tabs.saved.clone(), text.clone()));
+                text
+            }
+        }
+    }
+
+    /// Values come, from the game or from the simulator.
+    pub(super) fn on(&self) -> bool {
+        self.sim.on || self.linked
+    }
+
+    pub(super) fn readings(&self) -> &S {
+        if self.sim.on { &self.sim.s } else { &self.s }
+    }
+
+    pub(super) fn faces(&self) -> usize {
+        if self.sim.on { self.sim.faces() } else { self.s.faces.max(1) }
+    }
+
+    /// Works with everything a picture is made from.
+    pub(super) fn with_cx<R>(&self, ctx: &Context, env: &Env, mini: bool, work: impl FnOnce(&Cx) -> R) -> R {
+        let s = self.readings();
+        let no_way = |act: &str| {
+            if self.sim.on { self.sim.answer == Answer::NoKey && !def(act).direct } else { self.reach.no_way(act) }
+        };
+        let empty = Outfit::default();
+        let model = |pilot: bool| match () {
+            () if pilot => solid::pilot(ctx, if self.sim.on { &empty } else { &env.outfit }),
+            () if s.class.is_empty() => Model::Missing,
+            () => solid::ship(ctx, &s.class),
+        };
+        work(&Cx {
+            c: &env.colors,
+            s,
+            on: self.on(),
+            sim: self.sim.on || !self.linked,
+            no_way: &no_way,
+            faces: self.faces(),
+            watch: &self.watch,
+            pending: &self.pending,
+            trails: &self.trails,
+            ecg: &self.ecg,
+            now: env.now,
+            calm: env.calm,
+            alarms: match self.tabs.saved.fx.as_str() {
+                "noglow" => Alarms::NoGlow,
+                "lamps" => Alarms::Lamps,
+                _ => Alarms::Full,
+            },
+            cell: env.cell,
+            edit: self.tabs.edit,
+            mini,
+            views: &self.tabs.tab().vw,
+            model: &model,
+            solid: RefCell::default(),
+            clock: &env.clock,
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, feed: &Feed) -> Option<Asked> {
+        let page = ui.available_rect_before_wrap();
+        ui.advance_cursor_after_rect(page);
+        let colors = Colors::of(feed.scheme);
+        let canvas = Rect::from_min_max(pos2(page.left(), page.top() + TOP), page.max);
+        let tab = self.tabs.tab();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let clock = versekit_core::formats::date_time(versekit_core::language::Lang::Ru, stamp);
+        let env = Env {
+            tints: Tints::of(&colors),
+            colors,
+            now: self.begun.elapsed().as_secs_f64() * 1000.0,
+            page,
+            canvas,
+            cell: (f64::from(canvas.width()) / tab.cols, f64::from(canvas.height()) / tab.rows),
+            calm: versekit_core::motion::reduced(),
+            clock: clock.split(' ').next_back().unwrap_or_default().into(),
+            outfit: feed.outfit.clone(),
+            scale: ui.ctx().pixels_per_point(),
+        };
+        let ctx = ui.ctx().clone();
+        let fast = self.tick(&ctx, &env, feed);
+        let mut inner = ui.new_child(UiBuilder::new().max_rect(page).id_salt("desk"));
+        let ui = &mut inner;
+        ui.set_clip_rect(page.intersect(ui.clip_rect()));
+        ui.painter().rect_filled(page, CornerRadius::ZERO, env.tints.bg);
+        self.keys(&ctx, &env);
+        self.canvas(ui, &env, fast);
+        self.top(ui, &env);
+        self.boxes(&ctx, &env);
+        self.toast(&ctx, &env);
+        if self.hold.is_some() || !matches!(self.drag, Drag::None) {
+            ctx.request_repaint();
+        }
+        self.asked.take()
+    }
+
+    /// One step of time: the readings, the answers, the situation and the tab that fits the seat. Tells which
+    /// pictures are due: `Some(true)` all, `Some(false)` only what moves smoothly.
+    fn tick(&mut self, ctx: &Context, env: &Env, feed: &Feed) -> Option<bool> {
+        let now = env.now;
+        self.off_by_player = feed.off;
+        if !self.sim.on {
+            self.reach.refresh(ctx, feed.paths, Instant::now());
+        }
+        self.pending.retain(|_, said| said.until > now);
+        for (act, said) in self.reach.answers() {
+            if said.word == "Нажато" {
+                let text = format!("HoboKit перешёл в игру и один раз нажал клавишу «{}»", def(&act).said());
+                self.say_below(text, false, now);
+            }
+            self.say(&act, said.word, if said.bad { 1800.0 } else { 800.0 }, said.bad, now);
+        }
+        let due: Vec<Later> = {
+            let (due, wait) = std::mem::take(&mut self.later).into_iter().partition(|later| later.at <= now);
+            self.later = wait;
+            due
+        };
+        for later in due {
+            self.simulated(later, now);
+        }
+        let on = self.on();
+        ctx.request_repaint_after(Duration::from_millis(if on { TICK as u64 } else { 250 }));
+        if now - self.last < TICK && self.last > 0.0 {
+            return None;
+        }
+        let dt = ((now - self.last) / 1000.0).min(0.1);
+        self.last = now;
+        self.slow += dt;
+        let all = self.slow >= 0.1;
+        let slow = self.slow;
+        if all {
+            self.slow = 0.0;
+        }
+        if self.sim.on {
+            self.sim_left += dt;
+            if self.sim_left >= 0.1 {
+                let left = std::mem::take(&mut self.sim_left);
+                self.sim.tick(left, &mut self.watch, &mut self.trails);
+            }
+        }
+        if all || !self.linked {
+            let linked = feed.live.is_some();
+            if linked != self.linked && !self.sim.on {
+                self.watch = Watch::default();
+                self.trails.clear();
+            }
+            self.linked = linked;
+            self.s = match feed.live {
+                Some((state, body)) => self.live.read(state, body, Instant::now(), slow),
+                // Nothing left over from a game that ended.
+                None => S::default(),
+            };
+            if linked && !self.sim.on {
+                for key in TRAILS {
+                    note_trail(&mut self.trails, key, self.s.n(key));
+                }
+            }
+        }
+        if !env.calm {
+            let s = self.readings();
+            let beats = if self.on() && s.link { s.n("pulse") } else { 0.0 };
+            self.ecg.tick(dt, if beats.is_nan() { 0.0 } else { beats });
+        }
+        let rate = if self.sim.on { self.sim.rate.max(1.0) } else { 1.0 };
+        let held = self.hold.is_some() || ctx.input(|i| i.pointer.any_down());
+        let fits = situation(self.readings(), self.on());
+        if fits == self.tabs.auto {
+            self.auto_since = None;
+        } else {
+            let since = *self.auto_since.get_or_insert(now);
+            let wait = if self.tabs.auto == "combat" { 10_000.0 } else { 1500.0 };
+            if (fits == "combat" || now - since > wait / rate) && !held {
+                let before = self.tabs.shown().to_string();
+                self.tabs.auto = fits.into();
+                self.auto_since = None;
+                if !self.tabs.edit && self.tabs.shown() != before {
+                    self.quiet = now + 450.0;
+                }
+            }
+        }
+        let s = self.readings();
+        let seat = match () {
+            () if !self.on() || !s.link => self.seat,
+            () if s.t("seat") == "turret" => "turret",
+            () if s.in_ship() => "flight",
+            () => "foot",
+        };
+        if seat != self.seat && !self.tabs.edit && !held && !matches!(self.pop, Pop::Menu(_)) {
+            self.seat = seat;
+            let at = self.tabs.saved.tabs.iter().position(|tab| tab.kind == seat);
+            if self.tabs.saved.auto
+                && let Some(at) = at
+                && at != self.tabs.saved.at
+            {
+                self.go(at, now);
+                self.quiet = now + 450.0;
+            }
+        }
+        if all {
+            let (s, faces) = (self.readings().clone(), self.faces());
+            self.watch.track(&s, faces, now);
+        }
+        Some(all)
+    }
+
+    pub(super) fn go(&mut self, at: usize, now: f64) {
+        if self.tabs.choose(at) {
+            self.pop = Pop::None;
+            self.quiet = now + 250.0;
+        }
+    }
+
+    pub(super) fn set_edit(&mut self, on: bool) {
+        self.tabs.set_edit(on);
+        self.pop = Pop::None;
+        self.drag = Drag::None;
+        self.hold = None;
+    }
+
+    pub(super) fn say_below(&mut self, text: impl Into<String>, undo: bool, now: f64) {
+        self.toast = Some(Toast { text: text.into(), undo, until: now + if undo { 7000.0 } else { 2600.0 } });
+    }
+
+    // Presses.
+
+    fn ready(&self, act: &str, now: f64) -> bool {
+        !self.pending.contains_key(act) && now > self.quiet
+    }
+
+    fn say(&mut self, act: &str, word: &str, long: f64, bad: bool, now: f64) {
+        self.pending.insert(act.into(), Pending { word: word.into(), bad, until: now + long });
+        self.slow = 1.0;
+    }
+
+    /// One press of the player on `act`: one action, in the simulator none that leaves the desk.
+    fn press(&mut self, ctx: &Context, env: &Env, act: &str) {
+        let now = env.now;
+        if self.tabs.edit || !self.ready(act, now) {
+            return;
+        }
+        let d = def(act);
+        if d.page {
+            self.asked = Some(Asked::Page(if act == "pgHangar" { "hf_hangar" } else { "hf_routen" }));
+            return;
+        }
+        if self.with_cx(ctx, env, false, |cx| cx.look(act).off) {
+            return;
+        }
+        if self.sim.on {
+            let word = if d.direct { "Отправлено" } else { "Перехожу в игру" };
+            self.say(act, word, 1e9, false, now);
+            let at = now + if d.direct { 320.0 } else { 700.0 };
+            self.later.push(Later { at, act: act.into(), answer: self.sim.answer, asked: false });
+        } else {
+            let word = self.reach.first_word(act);
+            self.say(act, word, 1e9, false, now);
+            self.reach.press(act, ctx);
+        }
+    }
+
+    fn simulated(&mut self, later: Later, now: f64) {
+        let act = later.act.as_str();
+        let d = def(act);
+        match later.answer {
+            Answer::Refused => self.say(act, "Игра блокирует", 1800.0, true, now),
+            Answer::Silent if !later.asked => {
+                self.later.push(Later { at: now + 1700.0, asked: true, ..later });
+            }
+            Answer::Silent => self.say(act, "Нет ответа", 1800.0, true, now),
+            Answer::Ok | Answer::NoKey => {
+                self.pending.remove(act);
+                if !self.sim.run(act) {
+                    self.say(act, if d.direct { "Принято" } else { "Нажато" }, 800.0, false, now);
+                }
+                if !d.direct {
+                    let text = format!("HoboKit перешёл в игру и один раз нажал клавишу «{}»", d.said());
+                    self.say_below(text, false, now);
+                }
+                self.slow = 1.0;
+            }
+        }
+    }
+
+    pub(super) fn stop_sim(&mut self) {
+        self.sim.on = false;
+        self.game_shown = false;
+        self.panel.open = false;
+        self.pending.clear();
+        self.later.clear();
+        self.watch = Watch::default();
+        self.trails.clear();
+        self.slow = 1.0;
+    }
+
+    pub(super) fn start_sim(&mut self) {
+        if !self.sim.on {
+            self.sim.on = true;
+            self.pending.clear();
+            self.watch = Watch::default();
+            self.trails.clear();
+            self.slow = 1.0;
+        }
+        self.panel.open = true;
+    }
+
+    // The elements.
+
+    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>) {
+        let painter = ui.painter_at(env.canvas);
+        let ctx = ui.ctx().clone();
+        let items: Vec<Item> = self.tabs.list().to_vec();
+        // What lies there while an element is being made larger.
+        let sized = self.drag.sized();
+        let mut wanted = Vec::new();
+        let ground = format!(
+            "<defs><radialGradient id=\"g\" cx=\".5\" cy=\".45\" r=\".5\" gradientTransform=\"translate(.5 .45) scale(1.8 1.6) translate(-.5 -.45)\"><stop offset=\"0\" stop-color=\"{}\"/><stop offset=\"1\" stop-color=\"{}\"/></radialGradient></defs><rect width=\"100\" height=\"100\" fill=\"url(#g)\"/>",
+            env.colors.glow, env.colors.bg
+        );
+        wanted.push(Wanted { key: "desk".into(), svg: ground, size: [100.0, 100.0], pixels: [256, 256] });
+        let edit = self.tabs.edit;
+        self.drawn.retain(|id, _| items.iter().any(|it| it.id == *id));
+        for it in &items {
+            let room = sized.as_ref().filter(|(id, _)| *id == it.id).map_or(Room::of(it), |(_, room)| *room);
+            let mut now = it.clone();
+            (now.x, now.y, now.w, now.h) = (room.x, room.y, room.w, room.h);
+            let size = self.inner(env, &now);
+            let kind = it.def().kind.as_str();
+            let smooth = matches!(kind, "holo" | "figure") || it.t == "pulse";
+            let fresh = self.drawn.get(&it.id).is_some_and(|old| {
+                due != Some(true) && !(due == Some(false) && smooth) && old.it == now && old.size == size && old.edit == edit
+            });
+            if !fresh {
+                let (svg, model) = self.with_cx(&ctx, env, false, |cx| (cx.render(&now, size.0, size.1), cx.solid.take()));
+                let (back, front) = match svg.split_once(CUT) {
+                    Some((back, front)) if matches!(kind, "holo" | "figure") => (back.to_string(), front.to_string()),
+                    _ => (svg, String::new()),
+                };
+                let since = self.drawn.get(&it.id).filter(|old| old.solid.is_some()).map_or(env.now, |old| old.since);
+                self.drawn.insert(it.id.clone(), Drawn { it: now, size, edit, back, front, solid: model, since });
+            }
+            let drawn = &self.drawn[&it.id];
+            let pixels = [drawn.size.0, drawn.size.1].map(|v| ((v * f64::from(env.scale)).round() as usize).max(1));
+            let size = [drawn.size.0, drawn.size.1];
+            wanted.push(Wanted { key: it.id.clone(), svg: drawn.back.clone(), size, pixels });
+            if !drawn.front.is_empty() {
+                wanted.push(Wanted { key: format!("{}-f", it.id), svg: drawn.front.clone(), size, pixels });
+            }
+        }
+        self.pictures.want(&ctx, wanted);
+        if let Some(texture) = self.pictures.texture("desk") {
+            paint::show(&painter, texture, env.canvas, Color32::WHITE);
+        }
+        if edit {
+            self.editing(ui, env, &items);
+        } else {
+            for deco in [true, false] {
+                for it in items.iter().filter(|it| it.def().deco() == deco) {
+                    self.element(&painter, env, it, env.place(Room::of(it)), 1.0);
+                }
+            }
+            self.presses(ui, env, &items);
+            self.glow(&painter, env);
+            self.quiet_note(ui, env);
+        }
+    }
+
+    /// The size an element is drawn in before it is turned.
+    fn inner(&self, env: &Env, it: &Item) -> (f64, f64) {
+        let gap = if it.def().deco() { 1.0 } else { 4.0 };
+        let (w, h) = ((it.w * env.cell.0 - 2.0 * gap).max(4.0), (it.h * env.cell.1 - 2.0 * gap).max(4.0));
+        inner_of(it, w, h, env.cell)
+    }
+
+    /// Draws an element as it was made last into `rect`.
+    pub(super) fn element(&self, painter: &Painter, env: &Env, it: &Item, rect: Rect, alpha: f32) {
+        let Some(drawn) = self.drawn.get(&it.id) else { return };
+        let size = vec2(drawn.size.0 as f32, drawn.size.1 as f32);
+        let turned = it.rot();
+        let at = Rect::from_center_size(rect.center(), size);
+        let pixels = [drawn.size.0, drawn.size.1].map(|v| (v as f32 * env.scale).round().max(1.0));
+        let exact = |rect: Rect| {
+            Rect::from_min_size(paint::snapped(painter, rect.min), vec2(pixels[0], pixels[1]) / env.scale)
+        };
+        let show = |texture, alpha: f32| {
+            let tint = Color32::WHITE.gamma_multiply(alpha);
+            if turned % 90 == 0 && turned != 0 {
+                // Turned by a quarter the corner that lies on whole pixels is that of the turned picture.
+                let bounds = if turned % 180 == 0 { exact(at) } else {
+                    let lying = Rect::from_center_size(at.center(), vec2(size.y, size.x));
+                    Rect::from_min_size(paint::snapped(painter, lying.min), vec2(pixels[1], pixels[0]) / env.scale)
+                };
+                let upright = Rect::from_center_size(bounds.center(), vec2(pixels[0], pixels[1]) / env.scale);
+                paint::show_turned(painter, texture, upright, turned, tint);
+            } else if turned != 0 {
+                paint::show_turned(painter, texture, at, turned, tint);
+            } else {
+                paint::show(painter, texture, exact(at), tint);
+            }
+        };
+        if let Some(texture) = self.pictures.texture(&it.id) {
+            show(texture, alpha);
+        }
+        if let Some(model) = &drawn.solid {
+            let class = &self.readings().class;
+            let size = [drawn.size.0, drawn.size.1];
+            let texture = solid::draw(&it.id, class, model, &env.colors, size, pixels.map(|v| v as u32));
+            if let Some(texture) = texture {
+                let come = if env.calm { 1.0 } else { ((env.now - drawn.since) / 350.0).clamp(0.0, 1.0) as f32 };
+                show(texture, alpha * come);
+            }
+        }
+        if !drawn.front.is_empty()
+            && let Some(texture) = self.pictures.texture(&format!("{}-f", it.id))
+        {
+            show(texture, alpha);
+        }
+    }
+
+    /// Everything on the elements that can be pressed or turned.
+    fn presses(&mut self, ui: &mut Ui, env: &Env, items: &[Item]) {
+        let base = ui.scope_id();
+        let mut seen = HashSet::new();
+        for it in items {
+            let Some(drawn) = self.drawn.get(&it.id) else { continue };
+            let (w, h) = drawn.size;
+            let rect = Rect::from_center_size(env.place(Room::of(it)).center(), vec2(w as f32, h as f32));
+            if matches!(it.def().kind.as_str(), "holo" | "figure") {
+                self.spin(ui, env, it, rect);
+                continue;
+            }
+            for (at, hit) in hits_of(it, w, h).into_iter().enumerate() {
+                let id = base.with(("hit", &it.id, at));
+                seen.insert(id);
+                let spot = Spot {
+                    id,
+                    around: rect.center(),
+                    corner: rect.min + vec2(hit.x as f32, hit.y as f32),
+                    shape: shape_points(if it.def().kind == "switches" { "rect" } else { it.shape() }, hit.w, hit.h),
+                    degrees: it.rot(),
+                };
+                let label = if it.t == hit.act { it.label() } else { "" };
+                self.spot(ui, env, &spot, &hit.act, label, it.flag("hold"));
+            }
+        }
+        // The layout changed under a held button: nothing is pressed.
+        if self.hold.as_ref().is_some_and(|hold| !seen.contains(&hold.id)) {
+            self.hold = None;
+        }
+    }
+
+    fn spot(&mut self, ui: &mut Ui, env: &Env, spot: &Spot, act: &str, label: &str, held: bool) {
+        let d = def(act);
+        let hold = d.hold || held;
+        let corners: Vec<Pos2> = spot.shape.iter().map(|p| spot.on_screen(*p)).collect();
+        // A long press ends as a click, but not as a drag.
+        let sense = if hold { Sense::click_and_drag() } else { Sense::click() };
+        let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
+        let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
+        let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, spoken.as_str()));
+        paint::focus_frame(ui, &response, &env.tints);
+        let pointer = ui.ctx().pointer_latest_pos().is_some_and(|at| spot.inside(at));
+        let over = response.hovered() && pointer;
+        let (pressed, down, fresh_key, key_down) = ui.input(|i| {
+            let act_key = |key: &Key| matches!(key, Key::Space | Key::Enter);
+            // A key that is held repeats itself; only its first press counts.
+            let fresh = i.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key, pressed: true, repeat: false, .. } if act_key(key))
+            });
+            let key_down = i.key_down(Key::Space) || i.key_down(Key::Enter);
+            (i.pointer.primary_pressed(), i.pointer.primary_down(), fresh, key_down)
+        });
+        let by_pointer = response.is_pointer_button_down_on() && down && pointer;
+        let focused = response.has_focus();
+        if hold {
+            let ours = self.hold.as_ref().filter(|hold| hold.id == spot.id).map(|hold| (hold.since, hold.keyboard));
+            match ours {
+                None if self.hold.is_none() && ((pressed && by_pointer) || (focused && fresh_key)) => {
+                    if self.ready(act, env.now) {
+                        let keyboard = !by_pointer;
+                        self.hold = Some(Hold { id: spot.id, act: act.into(), since: env.now, keyboard });
+                    }
+                }
+                Some((since, keyboard)) => {
+                    let still = if keyboard { focused && key_down } else { by_pointer };
+                    if !still {
+                        self.hold = None;
+                        self.say(act, "Удерживайте", 1100.0, false, env.now);
+                    } else if env.now - since >= HOLD {
+                        let act = self.hold.take().map(|hold| hold.act).unwrap_or_default();
+                        self.press(ui.ctx(), env, &act);
+                    } else {
+                        let share = (env.now - since) / HOLD;
+                        let points: Vec<Pos2> = cut_at(&spot.shape, share).iter().map(|p| spot.on_screen(*p)).collect();
+                        fill(ui.painter(), &points, faint(env.tints.warn, 0.35));
+                    }
+                }
+                None => {}
+            }
+        } else if (response.clicked_by(PointerButton::Primary) && pointer && !focused_click(ui))
+            || (focused && fresh_key && response.clicked())
+        {
+            self.press(ui.ctx(), env, act);
+        }
+        if over {
+            fill(ui.painter(), &corners, Color32::from_white_alpha(if by_pointer { 0x1c } else { 0x0d }));
+            let off = self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off);
+            ui.ctx().set_cursor_icon(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand });
+        }
+        if let Some(help) = &d.help {
+            response.on_hover_text(help);
+        }
+    }
+
+    /// The model of a ship or of the pilot, turned with the mouse or the keyboard. Only the look of it changes.
+    fn spin(&mut self, ui: &mut Ui, env: &Env, it: &Item, rect: Rect) {
+        let id = ui.scope_id().with(("spin", &it.id));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        response.widget_info(|| {
+            let name = "Модель. Стрелки — поворот и наклон, Q и E — крен, Home — исходный вид";
+            WidgetInfo::labeled(Role::Canvas, true, name)
+        });
+        let kind = if it.def().kind == "figure" || !self.readings().in_ship() { draw::FIGURE } else { draw::HOLO };
+        let by = |desk: &mut Desk, dx: f64, dy: f64, dz: f64| {
+            let views = &mut desk.tabs.tab_mut().vw;
+            let now = views.get(kind).copied().unwrap_or_else(|| home(kind));
+            views.insert(kind.into(), turn(&now, dx, dy, dz));
+            desk.drawn.remove(&it.id);
+        };
+        let back = |desk: &mut Desk| {
+            desk.tabs.tab_mut().vw.remove(kind);
+            desk.drawn.remove(&it.id);
+        };
+        // Slower than the picture is drawn, the model would jump: only its picture is due, not its fading in.
+        let since = self.drawn.get(&it.id).map(|old| old.since);
+        if response.drag_started() || response.clicked() {
+            response.request_focus();
+        }
+        if response.dragged_by(PointerButton::Primary) {
+            let moved = response.drag_delta() / 170.0;
+            if moved != Vec2::ZERO {
+                let (dx, dy) = (f64::from(moved.x), f64::from(moved.y));
+                if ui.input(|i| i.modifiers.shift) { by(self, 0.0, 0.0, dx) } else { by(self, dx, dy, 0.0) }
+            }
+        }
+        if response.double_clicked() {
+            back(self);
+        }
+        if response.has_focus() {
+            let filter = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+            let step = 0.13;
+            for (key, [dx, dy, dz]) in [
+                (Key::ArrowLeft, [-step, 0.0, 0.0]),
+                (Key::ArrowRight, [step, 0.0, 0.0]),
+                (Key::ArrowUp, [0.0, -step, 0.0]),
+                (Key::ArrowDown, [0.0, step, 0.0]),
+                (Key::Q, [0.0, 0.0, -step]),
+                (Key::E, [0.0, 0.0, step]),
+            ] {
+                if ui.input(|i| i.key_pressed(key)) {
+                    by(self, dx, dy, dz);
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::Home)) {
+                back(self);
+            }
+        }
+        let over = ui.ctx().pointer_latest_pos().is_some_and(|at| rect.contains(at)) && response.contains_pointer();
+        if over && matches!(self.pop, Pop::None) {
+            let icon = if response.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab };
+            ui.ctx().set_cursor_icon(icon);
+        }
+        let shown = ui.ctx().animate_bool_with_time(id.with("bar"), over || response.has_focus(), 0.15);
+        if shown > 0.0 {
+            let turned = self.tabs.tab().vw.contains_key(kind);
+            let roll = std::f64::consts::PI / 12.0;
+            let mut list = vec![("Крен влево", paint::UNDO, -roll), ("Крен вправо", paint::REDO, roll)];
+            if turned {
+                list.push(("Исходный вид", paint::RESET, 0.0));
+            }
+            let mut at = pos2(rect.right() - 10.0 - list.len() as f32 * 34.0 + 4.0, rect.top() + 10.0);
+            for (name, icon, roll) in list {
+                let place = Rect::from_min_size(at, vec2(30.0, 28.0));
+                let button = paint::area(ui, id.with(name), place, name, &env.tints);
+                let ground = if button.hovered() { env.tints.sel2 } else { env.tints.sel };
+                paint::frame(ui.painter(), place, 6.0, ground.gamma_multiply(shown), Stroke::NONE);
+                symbol(ui.painter(), place.center(), icon, 16.0, env.tints.text.gamma_multiply(shown));
+                if button.on_hover_text(name).clicked() {
+                    if roll == 0.0 { back(self) } else { by(self, 0.0, 0.0, roll) }
+                }
+                at.x += 34.0;
+            }
+        }
+        if !self.drawn.contains_key(&it.id) {
+            self.redraw(ui.ctx(), env, it, since);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Makes the picture of `it` anew within the frame.
+    fn redraw(&mut self, ctx: &Context, env: &Env, it: &Item, since: Option<f64>) {
+        let size = self.inner(env, it);
+        let (svg, solid) = self.with_cx(ctx, env, false, |cx| (cx.render(it, size.0, size.1), cx.solid.take()));
+        let (back, front) = svg.split_once(CUT).map_or((svg.clone(), String::new()), |(a, b)| (a.into(), b.into()));
+        let since = since.unwrap_or(env.now);
+        self.drawn.insert(it.id.clone(), Drawn { it: it.clone(), size, edit: false, back, front, solid, since });
+    }
+
+    pub(super) fn card_picture(&self, key: &str) -> Option<egui::TextureId> {
+        self.pictures.texture(key)
+    }
+
+    pub(super) fn card_pictures(&mut self, ctx: &Context, wanted: Vec<Wanted>) {
+        self.pictures.want(ctx, wanted);
+    }
+
+    /// The red edge of the desk while someone aims at the ship or a missile comes.
+    fn glow(&mut self, painter: &Painter, env: &Env) {
+        let threat = if self.tabs.saved.fx == "full" {
+            self.with_cx(painter.ctx(), env, false, |cx| cx.threat())
+        } else {
+            ""
+        };
+        let wave = |from: f64, to: f64, half: f64| {
+            let t = (env.now / half).rem_euclid(2.0);
+            let t = if t > 1.0 { 2.0 - t } else { t };
+            from + (to - from) * (0.5 - 0.5 * (t * std::f64::consts::PI).cos())
+        };
+        let alpha = match threat {
+            "lock" if env.calm => 0.55,
+            "miss" if env.calm => 0.9,
+            "lock" => wave(0.25, 0.65, 840.0),
+            "miss" => wave(0.35, 1.0, 250.0),
+            _ => 0.0,
+        };
+        // It fades within half a second once the danger is over.
+        let id = Id::unique("desk-glow");
+        let shown = painter.ctx().animate_value_with_time(id, alpha as f32, if threat.is_empty() { 0.5 } else { 0.0 });
+        if shown <= 0.004 {
+            return;
+        }
+        let r = env.canvas;
+        let bad = env.tints.bad;
+        // The falling-off of the shadow of the approved page: 90 points wide, 8 more than its edge.
+        let steps = 14;
+        let deep = 53.0;
+        let strength = |depth: f32| {
+            let x = (depth - 8.0) / 32.0;
+            0.73 * 0.5 * (1.0 - (x * 1.128).tanh()) * shown
+        };
+        let mut mesh = Mesh::default();
+        let ring = |mesh: &mut Mesh, depth: f32| {
+            let at = mesh.vertices.len() as u32;
+            let r = r.shrink(depth);
+            for corner in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+                mesh.colored_vertex(corner, faint(bad, if depth >= deep { 0.0 } else { strength(depth) }));
+            }
+            at
+        };
+        let mut before = ring(&mut mesh, 0.0);
+        for step in 1..=steps {
+            let now = ring(&mut mesh, deep * step as f32 / steps as f32);
+            for side in 0..4 {
+                let next = (side + 1) % 4;
+                mesh.add_triangle(before + side, before + next, now + next);
+                mesh.add_triangle(before + side, now + next, now + side);
+            }
+            before = now;
+        }
+        painter.add(Shape::mesh(mesh));
+        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(2.0, faint(bad, shown)), StrokeKind::Inside);
+    }
+
+    /// What stands on the desk while there is nothing to show.
+    fn quiet_note(&mut self, ui: &mut Ui, env: &Env) {
+        if self.on() {
+            return;
+        }
+        let words = if self.off_by_player { "Включите телеметрию" } else { "Игра не запущена" };
+        let painter = ui.painter().clone();
+        let main = paint::Push { main: true, ..Default::default() };
+        let plain = paint::Push::default();
+        let (a, b) = ("Запустить симулятор", "Подключение");
+        let widths =
+            [wide(&painter, words, medium(14.0)), paint::push_width(&painter, a, main), paint::push_width(&painter, b, plain)];
+        let size = vec2(widths.iter().sum::<f32>() + 24.0 + 32.0, 54.0);
+        let rect = Rect::from_min_size(
+            pos2(env.canvas.center().x - size.x / 2.0, env.canvas.bottom() - 36.0 - size.y),
+            size,
+        );
+        painter.add(shadow(rect, 26, 10, 30, 0xaa));
+        paint::frame(&painter, rect, 26.0, env.tints.pop, Stroke::new(1.0, env.tints.line2));
+        let mut x = rect.left() + 19.0;
+        write(&painter, pos2(x, rect.center().y), Align2::LEFT_CENTER, words, medium(14.0), env.tints.text);
+        x += widths[0] + 12.0;
+        if paint::push(ui, ui.scope_id().with("simstart"), pos2(x, rect.top() + 11.0), a, main, &env.tints).clicked() {
+            self.start_sim();
+        }
+        x += widths[1] + 12.0;
+        if paint::push(ui, ui.scope_id().with("connect"), pos2(x, rect.top() + 11.0), b, plain, &env.tints).clicked() {
+            self.asked = Some(Asked::Connect);
+        }
+    }
+
+    // The row of tabs.
+
+    fn top(&mut self, ui: &mut Ui, env: &Env) {
+        let t = env.tints.clone();
+        let bar = Rect::from_min_size(env.page.min, vec2(env.page.width(), TOP));
+        let painter = ui.painter_at(bar);
+        painter.rect_filled(bar, CornerRadius::ZERO, t.bg);
+        let under = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.max);
+        painter.rect_filled(under, CornerRadius::ZERO, t.line);
+        let left = self.tools(ui, env, bar);
+        let room = left - 10.0 - (bar.left() + 10.0);
+        let edit = self.tabs.edit;
+        let count = self.tabs.saved.tabs.len();
+        let free = room - if edit { 130.0 } else { 0.0 };
+        let most = (((free - 90.0) / 150.0).floor() as usize).max(1);
+        let over = count as f32 * 150.0 > free;
+        let at = self.tabs.saved.at;
+        let mut shown: Vec<usize> = (0..count).collect();
+        if over {
+            shown.truncate(most);
+            if !shown.contains(&at)
+                && let Some(last) = shown.last_mut()
+            {
+                *last = at;
+            }
+        }
+        if let Some(drag) = &self.tab_drag {
+            shown = drag.order.clone();
+        }
+        let mut x = bar.left() + 10.0;
+        let mut places = Vec::new();
+        for i in shown.clone() {
+            let rect = self.tab(ui, env, bar, i, x);
+            places.push((i, rect));
+            x = rect.right() + 2.0;
+        }
+        self.drag_tab(ui, env, &places);
+        if over {
+            let words = wide(ui.painter(), "Ещё", semi(15.0));
+            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 24.0, TOP - 1.0));
+            let response = paint::area(ui, ui.scope_id().with("more"), rect, "Ещё", &t);
+            let ink = if response.hovered() { t.text } else { t.mute };
+            write(ui.painter(), pos2(x + 16.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Ещё", semi(15.0), ink);
+            symbol(ui.painter(), pos2(x + 16.0 + words + 14.0, rect.center().y - 1.5), paint::DOWN, 20.0, ink);
+            if response.clicked() {
+                let rows = (0..count)
+                    .map(|i| Row::new(&self.tabs.saved.tabs[i].name, Do::Go(i)).ticked(i == at))
+                    .collect();
+                self.menu(rect, rows, "");
+            }
+            x = rect.right() + 2.0;
+        }
+        if edit {
+            let words = wide(ui.painter(), "Вкладка", semi(15.0));
+            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 28.0, TOP - 1.0));
+            let response = paint::area(ui, ui.scope_id().with("newtab"), rect, "Новая вкладка", &t);
+            let ink = if response.hovered() { t.text } else { t.mute };
+            symbol(ui.painter(), pos2(x + 26.0, rect.center().y - 1.5), paint::PLUS, 20.0, ink);
+            let words = pos2(x + 44.0, rect.center().y - 1.5);
+            write(ui.painter(), words, Align2::LEFT_CENTER, "Вкладка", semi(15.0), ink);
+            if response.clicked() {
+                self.pop = Pop::None;
+                self.tabs.add_tab();
+                let at = self.tabs.saved.at;
+                self.naming = Some((at, self.tabs.saved.tabs[at].name.clone(), true));
+            }
+        }
+    }
+
+    /// One tab with its name, and the situation or its menu on the open one.
+    fn tab(&mut self, ui: &mut Ui, env: &Env, bar: Rect, i: usize, x: f32) -> Rect {
+        let t = &env.tints;
+        let (open, edit) = (i == self.tabs.saved.at, self.tabs.edit);
+        let name = self.tabs.saved.tabs[i].name.clone();
+        let naming = self.naming.as_ref().is_some_and(|(at, ..)| *at == i);
+        let words = if naming { 130.0 } else { wide(ui.painter(), &name, semi(15.0)).min(180.0) };
+        let sit = self.tabs.shown().to_string();
+        let own = !self.tabs.tab().sit.is_empty();
+        let chip = (open && !edit && own).then(|| {
+            let fixed = if self.tabs.tab().pin == AUTO { "" } else { "Закреплено: " };
+            format!("{fixed}{}", sit_name(&sit))
+        });
+        let more = match &chip {
+            Some(text) => 8.0 + wide(ui.painter(), text, medium(13.0)) + 20.0,
+            None if open && edit => 28.0,
+            None => 0.0,
+        };
+        let mut rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + more, TOP - 1.0));
+        let place = rect;
+        let dragged = self.tab_drag.as_ref().filter(|drag| drag.moved && drag.from == i);
+        if let Some(drag) = dragged
+            && let Some(at) = ui.ctx().pointer_latest_pos()
+        {
+            rect = rect.translate(vec2(at.x - drag.grab - rect.left(), 0.0));
+        }
+        let id = ui.scope_id().with(("tab", i));
+        let sense = if edit { Sense::click_and_drag() } else { Sense::click() };
+        let response = ui.interact(rect, id, sense).on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, name.as_str()));
+        paint::focus_frame(ui, &response, t);
+        let painter = ui.painter().with_clip_rect(bar);
+        if dragged.is_some() {
+            painter.add(shadow(rect, 0, 6, 18, 0xaa));
+            painter.rect_filled(rect, CornerRadius::ZERO, t.sel);
+        } else if open {
+            painter.rect_filled(rect, CornerRadius::ZERO, t.hov);
+        }
+        if open {
+            let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max);
+            painter.rect_filled(line, CornerRadius::ZERO, t.acc);
+        }
+        let middle = rect.center().y - 1.5;
+        let ink = if open || response.hovered() { t.text } else { t.mute };
+        if naming {
+            self.name_field(ui, env, Rect::from_center_size(pos2(rect.left() + 16.0 + 65.0, middle), vec2(130.0, 30.0)));
+        } else {
+            let written = paint::line(&painter, &name, semi(15.0), ink, 180.0);
+            painter.galley(pos2(rect.left() + 16.0, middle - written.size().y / 2.0), written, ink);
+        }
+        let mut other = false;
+        if let Some(text) = chip {
+            let place = Rect::from_min_size(
+                pos2(rect.left() + 16.0 + words + 8.0, middle - 13.0),
+                vec2(more - 8.0, 26.0),
+            );
+            if chip_button(ui, ui.scope_id().with("sitchip"), place, &text, &sit, t, None).on_hover_text("Ситуация").clicked() {
+                self.sit_menu(place);
+            }
+            other = ui.ctx().pointer_latest_pos().is_some_and(|at| place.contains(at));
+        } else if open && edit && !naming {
+            let place = Rect::from_center_size(pos2(rect.left() + 16.0 + words + 18.0, middle), vec2(20.0, 26.0));
+            let more = paint::area(ui, ui.scope_id().with("tabmenu"), place, "Действия с вкладкой", t);
+            symbol(&painter, place.center(), paint::MORE, 20.0, t.text);
+            if more.clicked() {
+                self.tab_menu(place, i);
+            }
+            other = ui.ctx().pointer_latest_pos().is_some_and(|at| place.contains(at));
+        }
+        if response.clicked() && !other && !naming {
+            self.go(i, env.now);
+        }
+        if edit && !naming {
+            if response.drag_started()
+                && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            {
+                let order = (0..self.tabs.saved.tabs.len()).collect();
+                self.tab_drag = Some(TabDrag { from: i, grab: at.x - place.left(), start: at, moved: false, order });
+            }
+            if response.has_focus() {
+                let count = self.tabs.saved.tabs.len();
+                let step = ui.input_mut(|input| {
+                    i32::from(input.consume_key(egui::Modifiers::ALT, Key::ArrowRight))
+                        - i32::from(input.consume_key(egui::Modifiers::ALT, Key::ArrowLeft))
+                });
+                let to = i as i32 + step;
+                if step != 0 && (0..count as i32).contains(&to) {
+                    let mut order: Vec<usize> = (0..count).collect();
+                    order.swap(i, to as usize);
+                    self.tabs.reorder(&order);
+                    ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(("tab", to as usize))));
+                }
+            }
+            response.on_hover_text("Потяните, чтобы переставить");
+        }
+        place
+    }
+
+    fn drag_tab(&mut self, ui: &mut Ui, env: &Env, places: &[(usize, Rect)]) {
+        let Some(drag) = &mut self.tab_drag else { return };
+        let (at, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        if let Some(at) = at.filter(|_| down) {
+            drag.moved |= (at.x - drag.start.x).abs() >= 6.0;
+            if drag.moved
+                && let Some(here) = places.iter().position(|(i, _)| *i == drag.from)
+            {
+                self.pop = Pop::None;
+                let middle = at.x - drag.grab + places[here].1.width() / 2.0;
+                if here > 0 && middle < places[here - 1].1.center().x {
+                    drag.order.swap(here, here - 1);
+                } else if here + 1 < places.len() && middle > places[here + 1].1.center().x {
+                    drag.order.swap(here, here + 1);
+                }
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        let drag = self.tab_drag.take();
+        if let Some(drag) = drag.filter(|drag| drag.moved && !drag.order.is_sorted()) {
+            self.tabs.reorder(&drag.order);
+            self.quiet = env.now + 250.0;
+        }
+    }
+
+    /// The right end of the row; tells where it begins.
+    fn tools(&mut self, ui: &mut Ui, env: &Env, bar: Rect) -> f32 {
+        let t = &env.tints;
+        let middle = bar.top() + (TOP - 1.0) / 2.0;
+        let mut right = bar.right() - 10.0;
+        let id = ui.scope_id();
+        let mut put = |ui: &mut Ui, tool: Tool, key: &str| -> Response {
+            let at = pos2(right - tool.width(ui.painter()), middle);
+            let response = tool.show(ui, id.with(key), at, t);
+            right = at.x - 8.0;
+            response
+        };
+        if self.tabs.edit {
+            let done = Tool { text: "Готово", main: true, ..Tool::icon(paint::CHECK, "Готово") };
+            if put(ui, done, "done").clicked() {
+                self.set_edit(false);
+                return right;
+            }
+            let lit = self.sim.on;
+            if put(ui, Tool { lit, ..Tool::icon(paint::FLASK, "Симулятор") }, "flask").clicked() {
+                if self.panel.open { self.panel.open = false } else { self.start_sim() }
+            }
+            let shipped = self.tabs.is_shipped(self.tabs.saved.at);
+            let name =
+                if shipped { "Вернуть вкладку по умолчанию" } else { "У своей вкладки нет вида по умолчанию" };
+            if put(ui, Tool { off: !shipped, ..Tool::icon(paint::RESET, name) }, "todef").clicked() && shipped {
+                self.run(Do::Default(self.tabs.saved.at), env);
+            }
+            let off = !self.tabs.can_redo();
+            if put(ui, Tool { off, ..Tool::icon(paint::REDO, "Повторить") }, "redo").clicked() {
+                self.pop = Pop::None;
+                self.tabs.redo();
+            }
+            let off = !self.tabs.can_undo();
+            if put(ui, Tool { off, ..Tool::icon(paint::UNDO, "Отменить") }, "undo").clicked() {
+                self.pop = Pop::None;
+                self.tabs.undo();
+            }
+            let add = put(ui, Tool::icon(paint::PLUS, "Добавить элемент"), "addany");
+            if add.clicked() {
+                self.pick(None, add.rect);
+            }
+            let sit = self.tabs.sit.clone();
+            let own = sit == BASE || self.tabs.tab().sit.contains_key(&sit);
+            let text = format!("{}{}", sit_name(&sit), if own { "" } else { " (как обычно)" });
+            let width = wide(ui.painter(), &text, medium(13.0)) + 20.0 + 26.0;
+            let place = Rect::from_min_size(pos2(right - width, middle - 13.0), vec2(width, 26.0));
+            let chip = chip_button(ui, id.with("sitedit"), place, &text, &sit, t, Some(paint::DOWN));
+            if chip.on_hover_text("Для какой ситуации раскладка").clicked() {
+                self.sit_menu(place);
+            }
+            right = place.left() - 8.0;
+        } else if put(ui, Tool::icon(paint::PENCIL, "Править раскладку"), "pencil").clicked() {
+            self.set_edit(true);
+        }
+        if self.sim.on {
+            right = self.sim_mark(ui, env, right, middle);
+        }
+        right
+    }
+
+    /// Says that nothing shown comes from the game.
+    fn sim_mark(&mut self, ui: &mut Ui, env: &Env, right: f32, middle: f32) -> f32 {
+        let dark = Color32::from_rgb(0x2a, 0x1a, 0x00);
+        let game = self.linked || self.game_shown;
+        let mut parts: Vec<(&str, bool)> = Vec::new();
+        if game {
+            parts.extend([("Игра запущена", false), ("Перейти к игре", true)]);
+        } else {
+            parts.push(("Симулятор", false));
+        }
+        parts.push(("Выключить", true));
+        let painter = ui.painter().clone();
+        let widths: Vec<f32> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, (text, _))| {
+                wide(&painter, text, semi(14.0)) + if i > 0 { 16.0 } else if game { 0.0 } else { 8.0 }
+            })
+            .collect();
+        let width = widths.iter().sum::<f32>() + 8.0 * (parts.len() - 1) as f32 + 16.0;
+        let rect = Rect::from_min_size(pos2(right - width, middle - 16.0), vec2(width, 32.0));
+        paint::frame(&painter, rect, 7.0, env.tints.warn, Stroke::NONE);
+        let mut x = rect.left() + 12.0;
+        for ((text, button), width) in parts.iter().zip(widths) {
+            let place = Rect::from_min_size(pos2(x, middle - 13.0), vec2(width, 26.0));
+            let first = !*button;
+            if !(first && game) {
+                let response = paint::area(ui, ui.scope_id().with(("sim", *text)), place, text, &env.tints);
+                if *button || response.hovered() {
+                    paint::frame(&painter, place, 5.0, Color32::from_black_alpha(0x22), Stroke::NONE);
+                }
+                let response = if first { response.on_hover_text("Открыть симулятор") } else { response };
+                if response.clicked() {
+                    match *text {
+                        "Симулятор" => self.panel.open = !self.panel.open,
+                        "Перейти к игре" => {
+                            self.stop_sim();
+                            if !self.linked {
+                                self.say_below("В программе здесь включатся данные игры", false, env.now);
+                            }
+                        }
+                        _ => self.stop_sim(),
+                    }
+                }
+            }
+            write(&painter, place.center(), Align2::CENTER_CENTER, text, semi(14.0), dark);
+            x = place.right() + 8.0;
+        }
+        rect.left() - 8.0
+    }
+}
+
+/// A place that can be pressed, turned with its element.
+struct Spot {
+    id: Id,
+    around: Pos2,
+    corner: Pos2,
+    shape: Vec<Pos2>,
+    degrees: i32,
+}
+
+impl Spot {
+    fn on_screen(&self, at: Pos2) -> Pos2 {
+        paint::turned(self.corner + at.to_vec2(), self.around, self.degrees)
+    }
+
+    fn inside(&self, at: Pos2) -> bool {
+        let at = (paint::turned(at, self.around, -self.degrees) - self.corner).to_pos2();
+        let n = self.shape.len();
+        (0..n).all(|i| {
+            let (a, b) = (self.shape[i], self.shape[(i + 1) % n]);
+            (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x) >= -0.01
+        })
+    }
+}
+
+/// The outline [`draw::shape_path`] draws, as points clockwise.
+fn shape_points(shape: &str, w: f64, h: f64) -> Vec<Pos2> {
+    let (p, m) = (1.0, w.min(h));
+    let at = |x: f64, y: f64| pos2(x as f32, y as f32);
+    let arc = |out: &mut Vec<Pos2>, cx: f64, cy: f64, r: f64, from: f64, share: f64| {
+        for step in 0..=10 {
+            let a = (from + share * f64::from(step) / 10.0) * std::f64::consts::TAU;
+            out.push(at(cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    let mut out = Vec::new();
+    match shape {
+        "circle" => {
+            for quarter in 0..4 {
+                arc(&mut out, w / 2.0, h / 2.0, m / 2.0 - p, f64::from(quarter) / 4.0, 0.25);
+            }
+        }
+        "round" | "pill" => {
+            let q = if shape == "round" { (m / 3.0).min(10.0) } else { m / 2.0 - p };
+            arc(&mut out, w - p - q, p + q, q, 0.75, 0.25);
+            arc(&mut out, w - p - q, h - p - q, q, 0.0, 0.25);
+            arc(&mut out, p + q, h - p - q, q, 0.25, 0.25);
+            arc(&mut out, p + q, p + q, q, 0.5, 0.25);
+        }
+        "chamfer" => {
+            let c = (m / 3.0).min(14.0);
+            out.extend([
+                at(p + c, p),
+                at(w - p, p),
+                at(w - p, h - p - c),
+                at(w - p - c, h - p),
+                at(p, h - p),
+                at(p, p + c),
+            ]);
+        }
+        _ => out.extend([at(p, p), at(w - p, p), at(w - p, h - p), at(p, h - p)]),
+    }
+    out
+}
+
+/// The part of `shape` left of `share` of its width.
+fn cut_at(shape: &[Pos2], share: f64) -> Vec<Pos2> {
+    let to = shape.iter().map(|p| p.x).fold(0.0, f32::max) * share as f32;
+    let mut out = Vec::new();
+    for (i, a) in shape.iter().enumerate() {
+        let b = shape[(i + 1) % shape.len()];
+        if a.x <= to {
+            out.push(*a);
+        }
+        if (a.x <= to) != (b.x <= to) {
+            let t = (to - a.x) / (b.x - a.x);
+            out.push(pos2(to, a.y + (b.y - a.y) * t));
+        }
+    }
+    out
+}
+
+fn fill(painter: &Painter, points: &[Pos2], color: Color32) {
+    if points.len() > 2 {
+        painter.add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+    }
+}
+
+/// Whether the click of this frame came from the keyboard.
+fn focused_click(ui: &Ui) -> bool {
+    ui.input(|i| !i.pointer.any_released() && !i.pointer.any_click())
+}
+
+pub(super) fn shadow(rect: Rect, radius: u8, down: i8, blur: u8, alpha: u8) -> Shape {
+    let look = egui::Shadow { offset: [0, down], blur, spread: 0, color: Color32::from_black_alpha(alpha) };
+    look.as_shape(rect, CornerRadius::same(radius)).into()
+}
+
+/// The situation in a capsule.
+fn chip_button(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    text: &str,
+    sit: &str,
+    t: &Tints,
+    icon: Option<&'static str>,
+) -> Response {
+    let response = paint::area(ui, id, rect, text, t);
+    let ink = match sit {
+        "combat" => t.bad,
+        "nav" => t.acc,
+        "landing" => t.warn,
+        _ => t.text,
+    };
+    let edge = if sit == BASE { t.line2 } else { ink };
+    paint::frame(ui.painter(), rect, 13.0, Color32::TRANSPARENT, Stroke::new(1.0, edge));
+    write(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, medium(13.0), ink);
+    if let Some(icon) = icon {
+        symbol(ui.painter(), pos2(rect.right() - 20.0, rect.center().y), icon, 20.0, ink);
+    }
+    response
+}

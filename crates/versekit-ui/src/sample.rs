@@ -492,6 +492,8 @@ pub struct SamplePage {
     server_status: crate::serverstatus_page::ServerStatusState,
     /// The values of the game telemetry on the overview.
     telemetry: crate::telemetry_board::TelemetryBoard,
+    /// The first page shows the tiles of the overview instead of the desk of the telemetry.
+    overview_tiles: bool,
     patch_changes: crate::patch_changes_page::PatchChangesState,
     /// The handle search with the list of the handles and organizations marked.
     handles: crate::handle_page::HandlePageState,
@@ -1698,6 +1700,7 @@ impl SamplePage {
             contested: contested_page::ContestedState::sample(versekit_core::contested::now(), 2_500),
             server_status: crate::serverstatus_page::ServerStatusState::sample(versekit_core::contested::now()),
             telemetry: crate::telemetry_board::TelemetryBoard::sample(),
+            overview_tiles: true,
             patch_changes: crate::patch_changes_page::PatchChangesState::sample(),
             handles: crate::handle_page::HandlePageState::sample(versekit_core::contested::now()),
             contract_finder: crate::contract_finder_page::ContractFinderState::sample(),
@@ -4011,6 +4014,7 @@ impl SamplePage {
         page.contested = contested_page::ContestedState::with_files(&paths).with_local_only(hobosec);
         page.server_status = crate::serverstatus_page::ServerStatusState::with_files(&paths);
         page.telemetry = crate::telemetry_board::TelemetryBoard::with_files(&paths).with_local_only(hobosec);
+        page.overview_tiles = false;
         page.patch_changes = crate::patch_changes_page::PatchChangesState::with_files(&paths);
         page.handles = crate::handle_page::HandlePageState::with_files(&paths);
         page.contract_finder = crate::contract_finder_page::ContractFinderState::with_files(&paths);
@@ -5705,17 +5709,33 @@ impl SamplePage {
             ui.set_min_width(ui.available_width());
             self.head_bar(ui, scheme);
             self.channel_strip(ui, scheme);
-            let side = 220.0_f32.min(ui.available_width() * 0.45);
+            let folded = self.telemetry.desk.menu_folded();
+            let side = if folded { 56.0 } else { 220.0_f32.min(ui.available_width() * 0.45) };
             let tall_foot = 3.0 * button_height + mark_height + 28.0;
             let low_foot = 2.0 * button_height + mark_height + 24.0;
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
             let overview = t("hf_uebersicht");
-            // The overview stays pinned on top, the filter only acts below it.
-            if widgets::nav_entry(&mut nav, scheme, "layout-dashboard", &overview, self.page.is_empty(), None).clicked()
+            if folded {
+                self.nav_rail(&mut nav, scheme, menu_route);
+            } else {
+            // The desk and the overview stay pinned on top, the filter only acts below them.
+            if widgets::nav_entry(&mut nav, scheme, "menu", "HoboKit", false, None).clicked() {
+                self.telemetry.desk.fold_menu(true);
+            }
+            let telemetry = t("hf_telemetrie");
+            let open = self.page.is_empty() && !self.overview_tiles;
+            if widgets::nav_entry(&mut nav, scheme, "gauge", &telemetry, open, None).clicked() {
+                self.page.clear();
+                self.overview_tiles = false;
+                self.usage_route = Some("seitenleiste");
+            }
+            let open = self.page.is_empty() && self.overview_tiles;
+            if widgets::nav_entry(&mut nav, scheme, "layout-dashboard", &overview, open, None).clicked()
             {
                 self.page.clear();
+                self.overview_tiles = true;
                 self.usage_route = Some("seitenleiste");
             }
             let (top_page, top_icon) = TOP_PAGE;
@@ -5975,6 +5995,7 @@ impl SamplePage {
             if discord_clicked {
                 self.follow_link(now, controls::DISCORD_URL, "hf_discord_auf");
             }
+            }
             let line_x = top.x + side + 6.0;
             ui.painter().vline(line_x, top.y..=top.y + height, egui::Stroke::new(1.0, color(scheme.line)));
             let page_rect = egui::Rect::from_min_max(
@@ -5982,7 +6003,8 @@ impl SamplePage {
                 egui::pos2(top.x + ui.available_width(), top.y + height),
             );
             let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
-            let name = if self.page.is_empty() { overview.clone() } else { t(&self.page) };
+            let first = if self.overview_tiles { overview.clone() } else { t("hf_telemetrie") };
+            let name = if self.page.is_empty() { first } else { t(&self.page) };
             // Pages opened by the navigation or a tile go into the history;
             // the arrows (and Alt+←/→, the mouse side buttons) walk it.
             self.history.visit(&self.page);
@@ -6107,6 +6129,15 @@ impl SamplePage {
                     self.came_from = None;
                 }
                 page.add_space(4.0);
+            }
+            if self.page.is_empty() && !self.overview_tiles {
+                self.desk_page(&mut page, scheme, line_x);
+                ui.allocate_rect(
+                    egui::Rect::from_min_size(top, egui::vec2(ui.available_width(), height)),
+                    egui::Sense::hover(),
+                );
+                self.foot(ui, scheme);
+                return;
             }
             self.archive_notes(&mut page, scheme);
             let texts = widgets::HistoryTexts {
@@ -7468,6 +7499,59 @@ impl SamplePage {
             );
             self.foot(ui, scheme);
         });
+    }
+
+    /// The desk of the telemetry over the whole room beside the menu.
+    fn desk_page(&mut self, page: &mut egui::Ui, scheme: &Scheme, line_x: f32) {
+        self.count_page_view();
+        let left = page.available_rect_before_wrap();
+        // Close to the line of the menu, as nothing else stands on the page.
+        let room = egui::Rect::from_min_max(egui::pos2(line_x + 1.0, left.top()), left.max);
+        let mut inner = page.new_child(egui::UiBuilder::new().max_rect(room));
+        if let Some(target) = self.telemetry.show_desk(&mut inner, scheme) {
+            self.page = target.to_string();
+            self.usage_route = Some("sprung");
+        }
+    }
+
+    /// The menu folded to its symbols: the pages on top and one symbol for each group.
+    fn nav_rail(&mut self, nav: &mut egui::Ui, scheme: &Scheme, route: &'static str) {
+        let first = self.page.is_empty();
+        let mut rows: Vec<(&str, String, bool)> = vec![
+            ("menu", t("hf_menue_auf"), false),
+            ("gauge", t("hf_telemetrie"), first && !self.overview_tiles),
+            ("layout-dashboard", t("hf_uebersicht"), first && self.overview_tiles),
+            (TOP_PAGE.1, t(TOP_PAGE.0), self.page == TOP_PAGE.0),
+        ];
+        let mut groups = Vec::new();
+        for &g in &self.group_order {
+            let (group, pages) = NAV[g];
+            let Some((_, icon)) = pages.iter().find(|(page, _)| !self.page_hidden(page)) else { continue };
+            let holds = pages.iter().any(|(page, _)| *page == self.page);
+            rows.push((icon, t(group), holds));
+            groups.push(g);
+        }
+        for (at, (icon, name, open)) in rows.iter().enumerate() {
+            if !widgets::nav_symbol(nav, scheme, icon, name, *open).clicked() {
+                continue;
+            }
+            match at {
+                0 => self.telemetry.desk.fold_menu(false),
+                1 | 2 => {
+                    self.page.clear();
+                    self.overview_tiles = at == 2;
+                    self.usage_route = Some("seitenleiste");
+                }
+                3 => {
+                    self.page = TOP_PAGE.0.to_string();
+                    self.usage_route = Some("seitenleiste");
+                }
+                _ => {
+                    let ctx = nav.ctx().clone();
+                    self.open_group_page(&ctx, groups[at - 4], route);
+                }
+            }
+        }
     }
 
     /// Search field with suggestions, an empty list and a dialog.
