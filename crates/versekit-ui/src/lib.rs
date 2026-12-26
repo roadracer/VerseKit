@@ -36,6 +36,7 @@ pub mod blickwinkel_page;
 pub mod blueprint_list;
 pub mod blueprint_progress;
 pub mod book_view;
+mod canvas;
 pub mod catalog_progress;
 pub mod channel_question;
 pub mod channel_switch;

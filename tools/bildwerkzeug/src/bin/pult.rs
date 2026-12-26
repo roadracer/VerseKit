@@ -78,7 +78,7 @@ fn listed(dir: &str, lines: &str) {
 /// The whole window of the program on its sample, after each of the clicks `x:y;…`.
 fn whole(dir: &str, clicks: &str) {
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
-    versekit_ui::desk::remember(&state);
+    versekit_ui::desk::remember(Some(&state));
     let mut harness = Harness::builder()
         .with_size(SIZE)
         .with_accessibility_check(false)
@@ -112,7 +112,7 @@ fn whole(dir: &str, clicks: &str) {
 
 fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk> {
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
-    versekit_ui::desk::remember(&state);
+    versekit_ui::desk::remember(Some(&state));
     Harness::builder()
         .with_size(size)
         .with_pixels_per_point(1.0)

@@ -16,28 +16,35 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The models of the desk, drawn by the graphics card into a picture of their own that lies between the platform and
-//! the marks before it. The files are those of [`versekit_core::holo`]; they are read in a thread of their own.
+//! the marks before it; without a graphics card by the processor (`still`). The files are those of
+//! [`versekit_core::holo`]; they are read in a thread of their own.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use eframe::egui_wgpu::{RenderState, wgpu};
+use eframe::egui_wgpu::{RenderState, plain, wgpu};
 use eframe::wgpu::util::DeviceExt as _;
-use egui::{Context, TextureId};
+use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use versekit_core::hobokit_models;
 use versekit_core::holo::{self, POINT};
 use versekit_core::outfit::{Kit, Outfit};
 
 use super::draw::{Colors, Model, Solid, rgb};
+use super::still;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 /// A place (3 × f32) and a normal (4 × i8).
-const STRIDE: usize = 16;
+pub(super) const STRIDE: usize = 16;
 const FORGOTTEN: Duration = Duration::from_secs(10);
+/// A model that did not change for so long is drawn in full.
+const SETTLED: Duration = Duration::from_millis(150);
+/// While it turns it is drawn no more often than this.
+const TURNING: Duration = Duration::from_millis(33);
 /// How many ships are kept at once.
 const SHIPS: usize = 8;
 
@@ -52,10 +59,10 @@ const PILOT: [&str; 5] = [
 
 /// Points, faces and edges, ready for the graphics card.
 #[derive(Clone, Debug, Default)]
-struct Mesh {
-    points: Vec<u8>,
-    faces: Vec<u32>,
-    lines: Vec<u32>,
+pub(super) struct Mesh {
+    pub(super) points: Vec<u8>,
+    pub(super) faces: Vec<u32>,
+    pub(super) lines: Vec<u32>,
     low: [f32; 3],
     high: [f32; 3],
 }
@@ -142,6 +149,100 @@ impl Mesh {
         lines.into_iter().flat_map(|(x, y)| [x, y]).collect()
     }
 
+    /// The middle of the hull: a long aerial or a mast does not move it.
+    fn middle(&self) -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            let mut parts: Vec<(f32, f32)> = self
+                .faces
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|face| {
+                    let [p, q, r] = face.map(|index| self.at(index));
+                    let (a, b): ([f32; 3], [f32; 3]) =
+                        (std::array::from_fn(|i| q[i] - p[i]), std::array::from_fn(|i| r[i] - p[i]));
+                    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                    ((p[axis] + q[axis] + r[axis]) / 3.0, n.iter().map(|v| v * v).sum::<f32>().sqrt())
+                })
+                .collect();
+            parts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let whole: f32 = parts.iter().map(|part| part.1).sum();
+            let past = |share: f32| {
+                let mut sum = 0.0;
+                let end = parts.iter().find(|part| {
+                    sum += part.1;
+                    sum >= whole * share
+                });
+                end.map_or((self.low[axis] + self.high[axis]) / 2.0, |part| part.0)
+            };
+            (past(0.01) + past(0.99)) / 2.0
+        })
+    }
+
+    /// The same with far fewer points, for the moments it is turned without a graphics card: all points of a small
+    /// cube become one.
+    fn rough(&self) -> Mesh {
+        let mut low = [f32::MAX; 3];
+        let mut high = [f32::MIN; 3];
+        for point in self.points.as_chunks::<STRIDE>().0 {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(place(point, axis));
+                high[axis] = high[axis].max(place(point, axis));
+            }
+        }
+        let step = (0..3).map(|axis| high[axis] - low[axis]).fold(1e-6, f32::max) / 130.0;
+        let mut mesh = Mesh { low, high, ..Mesh::default() };
+        let mut cubes: HashMap<[i32; 3], u32> = HashMap::new();
+        let new: Vec<u32> = self
+            .points
+            .as_chunks::<STRIDE>()
+            .0
+            .iter()
+            .map(|point| {
+                let cube = std::array::from_fn(|axis| ((place(point, axis) - low[axis]) / step) as i32);
+                *cubes.entry(cube).or_insert_with(|| {
+                    mesh.points.extend(point);
+                    (mesh.points.len() / STRIDE - 1) as u32
+                })
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        for face in self.faces.as_chunks::<3>().0 {
+            let face = face.map(|index| new[index as usize]);
+            let mut key = face;
+            key.sort_unstable();
+            if key[0] != key[1] && key[1] != key[2] && seen.insert(key) {
+                mesh.faces.extend(face);
+            }
+        }
+        let at: Vec<[f32; 3]> = (0..mesh.points.len() / STRIDE).map(|index| mesh.at(index as u32)).collect();
+        let outside = still::seen(&at, &mesh.faces);
+        let mut open = outside.iter();
+        let faces: Vec<[u32; 3]> =
+            mesh.faces.as_chunks::<3>().0.iter().copied().filter(|_| open.next() == Some(&true)).collect();
+        mesh.faces = faces.into_flattened();
+        // Lines inside go with their faces, and so do the points of both.
+        let shown: HashSet<u32> = mesh.faces.iter().copied().collect();
+        let mut seen = HashSet::new();
+        for ends in self.lines.as_chunks::<2>().0 {
+            let [a, b] = ends.map(|index| new[index as usize]);
+            if a != b && shown.contains(&a) && shown.contains(&b) && seen.insert((a.min(b), a.max(b))) {
+                mesh.lines.extend([a, b]);
+            }
+        }
+        let mut places: HashMap<u32, u32> = HashMap::new();
+        let mut points = Vec::new();
+        for index in mesh.faces.iter_mut().chain(&mut mesh.lines) {
+            *index = *places.entry(*index).or_insert_with(|| {
+                let first = *index as usize * STRIDE;
+                points.extend_from_slice(&mesh.points[first..first + STRIDE]);
+                (points.len() / STRIDE - 1) as u32
+            });
+        }
+        mesh.points = points;
+        mesh
+    }
+
     /// Moves every point to `(p - middle) * scale`.
     fn settle(&mut self, middle: [f32; 3], scale: f32) {
         for point in self.points.as_chunks_mut::<STRIDE>().0 {
@@ -198,6 +299,8 @@ struct Read {
     half: [f64; 3],
     /// How far the gear rises into the hull.
     rise: f32,
+    /// The body as it is drawn while it turns, once that was asked for.
+    rough: OnceLock<Mesh>,
 }
 
 impl Read {
@@ -211,15 +314,15 @@ impl Read {
         let middle = [(body.low[0] + body.high[0]) / 2.0, body.low[1], (body.low[2] + body.high[2]) / 2.0];
         body.settle(middle, scale);
         let half = size.map(|v| f64::from(v * scale / 2.0));
-        Some(Read { body, gear: None, half, rise: 0.0 })
+        Some(Read { body, gear: None, half, rise: 0.0, rough: OnceLock::new() })
     }
 
     fn ship(name: &str) -> Option<Read> {
         let mut body = Mesh::of(&[holo::load(name)?]);
         let size: [f32; 3] = std::array::from_fn(|i| body.high[i] - body.low[i]);
         let scale = (21.6 / size[2]).min(18.0 / size[0]);
-        let mut middle: [f32; 3] = std::array::from_fn(|i| (body.low[i] + body.high[i]) / 2.0);
-        middle[1] -= 0.3 / scale;
+        // What a ship is turned around.
+        let middle = body.middle();
         let (gear, rise);
         if let Some(legs) = legs_of(name) {
             (gear, rise) = (Some(Mesh::legs(legs, 1.0)), 2.0);
@@ -241,8 +344,8 @@ impl Read {
             (gear, rise) = (Some(mesh), 2.0);
         }
         body.settle(middle, scale);
-        let half = size.map(|v| f64::from(v * scale / 2.0));
-        Some(Read { body, gear, half, rise })
+        let half = std::array::from_fn(|i| f64::from((middle[i] - body.low[i]).max(body.high[i] - middle[i]) * scale));
+        Some(Read { body, gear, half, rise, rough: OnceLock::new() })
     }
 }
 
@@ -261,9 +364,15 @@ struct Loaded {
     lines: (wgpu::Buffer, u32),
 }
 
+/// Where the points of a model are.
+enum Form {
+    Card(Box<(Loaded, Option<Loaded>)>),
+    Plain(Arc<Read>),
+}
+
 struct Thing {
-    body: Loaded,
-    gear: Option<Loaded>,
+    form: Form,
+    geared: bool,
     half: [f64; 3],
     rise: f32,
 }
@@ -289,17 +398,37 @@ struct Target {
     scene: Vec<f32>,
 }
 
-struct Stage {
+/// A picture the processor makes; the one before is shown until it is done.
+struct Still {
+    texture: Option<TextureHandle>,
+    coming: Option<Receiver<ColorImage>>,
+    pixels: [u32; 2],
+    scene: Vec<f32>,
+    /// Drawn with one sample a pixel, as the model moves.
+    quick: bool,
+    /// When the scene changed last.
+    moved: Instant,
+    shown: Instant,
+}
+
+/// What the graphics card draws with.
+struct Card {
     state: RenderState,
     faces: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+}
+
+struct Stage {
+    /// `None` where the processor draws.
+    card: Option<Card>,
     ships: BTreeMap<String, Kept>,
     pilot: Option<Place>,
     outfit: Outfit,
     /// The next outfit, while it is read; the one before stays until then.
     next: Option<Receiver<Option<Read>>>,
     targets: HashMap<String, Target>,
+    stills: HashMap<String, Still>,
     /// The packs of models that had arrived when the last one was looked for.
     arrived: u64,
 }
@@ -313,11 +442,11 @@ pub fn forget() {
     STAGE.with_borrow_mut(|stage| *stage = None);
 }
 
-/// Takes the renderer of the window.
-pub fn remember(state: &RenderState) {
+/// Takes the renderer of the window; without one the processor draws.
+pub fn remember(state: Option<&RenderState>) {
     STAGE.with_borrow_mut(|stage| {
         if stage.is_none() {
-            *stage = Some(Stage::new(state.clone()));
+            *stage = Some(Stage::new(state.cloned()));
         }
     });
 }
@@ -367,10 +496,10 @@ pub fn ship(ctx: &Context, class: &str) -> Model {
             let place = coming.map_or(Place::Missing, Place::Reading);
             stage.ships.insert(class.into(), Kept { place, used: now });
         }
-        let device = stage.state.device.clone();
+        let device = stage.device();
         let Some(kept) = stage.ships.get_mut(class) else { return Model::Missing };
         kept.used = now;
-        coming(kept.place.look(&device))
+        coming(kept.place.look(device.as_ref()))
     })
 }
 
@@ -379,7 +508,7 @@ pub fn pilot(ctx: &Context, outfit: &Outfit) -> Model {
     STAGE.with_borrow_mut(|stage| {
         let Some(stage) = stage else { return Model::Missing };
         stage.look_for_models(ctx);
-        let device = stage.state.device.clone();
+        let device = stage.device();
         if stage.pilot.is_none() || (stage.outfit != *outfit && !outfit.is_empty() && stage.next.is_none()) {
             stage.outfit = outfit.clone();
             let outfit = outfit.clone();
@@ -393,16 +522,18 @@ pub fn pilot(ctx: &Context, outfit: &Outfit) -> Model {
         if let Some(read) = stage.next.as_ref().and_then(|next| next.try_recv().ok()) {
             stage.next = None;
             if let Some(read) = read {
-                stage.pilot = Some(Place::Ready(Box::new(Thing::new(&device, read))));
+                stage.pilot = Some(Place::Ready(Box::new(Thing::new(device.as_ref(), read))));
                 stage.targets.values_mut().for_each(|target| target.scene.clear());
+                stage.stills.values_mut().for_each(|still| still.scene.clear());
             }
         }
-        coming(stage.pilot.as_mut().map_or(Model::Missing, |place| place.look(&device)))
+        coming(stage.pilot.as_mut().map_or(Model::Missing, |place| place.look(device.as_ref())))
     })
 }
 
 /// Draws `solid` into a picture of `size` with `pixels`; `key` tells the pictures apart.
 pub fn draw(
+    ctx: &Context,
     key: &str,
     class: &str,
     solid: &Solid,
@@ -410,11 +541,11 @@ pub fn draw(
     size: [f64; 2],
     pixels: [u32; 2],
 ) -> Option<TextureId> {
-    STAGE.with_borrow_mut(|stage| stage.as_mut()?.draw(key, class, solid, colors, size, pixels))
+    STAGE.with_borrow_mut(|stage| stage.as_mut()?.draw(ctx, [key, class], solid, colors, size, pixels))
 }
 
 impl Place {
-    fn look(&mut self, device: &wgpu::Device) -> Model {
+    fn look(&mut self, device: Option<&wgpu::Device>) -> Model {
         if let Place::Reading(coming) = self {
             match coming.try_recv() {
                 Ok(Some(read)) => *self = Place::Ready(Box::new(Thing::new(device, read))),
@@ -431,7 +562,17 @@ impl Place {
 }
 
 impl Thing {
-    fn new(device: &wgpu::Device, read: Read) -> Thing {
+    fn new(device: Option<&wgpu::Device>, read: Read) -> Thing {
+        let (half, rise, geared) = (read.half, read.rise, read.gear.is_some());
+        let Some(device) = device else {
+            let read = Arc::new(read);
+            // Ready before it is turned for the first time.
+            let early = Arc::clone(&read);
+            let _made = std::thread::Builder::new().name("hobokit-still".into()).spawn(move || {
+                early.rough.get_or_init(|| early.body.rough());
+            });
+            return Thing { form: Form::Plain(read), geared, half, rise };
+        };
         let load = |mesh: &Mesh| {
             let buffer = |contents: &[u8], usage| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("desk"), contents, usage })
@@ -446,24 +587,12 @@ impl Thing {
                 lines: list(&mesh.lines),
             }
         };
-        Thing { body: load(&read.body), gear: read.gear.as_ref().map(load), half: read.half, rise: read.rise }
+        Thing { form: Form::Card(Box::new((load(&read.body), read.gear.as_ref().map(load)))), geared, half, rise }
     }
 }
 
-impl Stage {
-    /// Has the models fetched when they are not here, and forgets what was looked for in vain once they came.
-    fn look_for_models(&mut self, ctx: &Context) {
-        let told = ctx.clone();
-        hobokit_models::want(move || told.request_repaint());
-        let arrived = hobokit_models::arrived();
-        if self.arrived != arrived {
-            self.arrived = arrived;
-            self.ships.clear();
-            self.pilot = None;
-        }
-    }
-
-    fn new(state: RenderState) -> Stage {
+impl Card {
+    fn new(state: RenderState) -> Card {
         let device = &state.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("desk"),
@@ -527,23 +656,43 @@ impl Stage {
         };
         let faces = pipeline(wgpu::PrimitiveTopology::TriangleList, true);
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, false);
+        Card { state, faces, lines, layout }
+    }
+}
+
+impl Stage {
+    /// Has the models fetched when they are not here, and forgets what was looked for in vain once they came.
+    fn look_for_models(&mut self, ctx: &Context) {
+        let told = ctx.clone();
+        hobokit_models::want(move || told.request_repaint());
+        let arrived = hobokit_models::arrived();
+        if self.arrived != arrived {
+            self.arrived = arrived;
+            self.ships.clear();
+            self.pilot = None;
+        }
+    }
+
+    fn device(&self) -> Option<wgpu::Device> {
+        self.card.as_ref().map(|card| card.state.device.clone())
+    }
+
+    fn new(state: Option<RenderState>) -> Stage {
         Stage {
-            state,
-            faces,
-            lines,
-            layout,
+            card: state.map(Card::new),
             ships: BTreeMap::new(),
             pilot: None,
             outfit: Outfit::default(),
             next: None,
             targets: HashMap::new(),
+            stills: HashMap::new(),
             arrived: hobokit_models::arrived(),
         }
     }
 
-    fn target(&mut self, key: &str, pixels: [u32; 2]) -> &mut Target {
+    fn target(&mut self, state: &RenderState, key: &str, pixels: [u32; 2]) -> &mut Target {
         let now = Instant::now();
-        let renderer = self.state.renderer.clone();
+        let renderer = &state.renderer;
         self.targets.retain(|name, target| {
             let kept = now.duration_since(target.shown) < FORGOTTEN && (name != key || target.pixels == pixels);
             if !kept {
@@ -551,7 +700,7 @@ impl Stage {
             }
             kept
         });
-        let device = &self.state.device;
+        let device = &state.device;
         let target = self.targets.entry(key.into()).or_insert_with(|| {
             let view = |format, sample_count, usage| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -585,14 +734,15 @@ impl Stage {
 
     fn draw(
         &mut self,
-        key: &str,
-        class: &str,
+        ctx: &Context,
+        [key, class]: [&str; 2],
         solid: &Solid,
         colors: &Colors,
         size: [f64; 2],
         pixels: [u32; 2],
     ) -> Option<TextureId> {
-        let limit = self.state.device.limits().max_texture_dimension_2d.min(4096);
+        let limit =
+            self.card.as_ref().map_or(4096, |card| card.state.device.limits().max_texture_dimension_2d.min(4096));
         if pixels.iter().any(|side| *side == 0 || *side > limit) {
             return None;
         }
@@ -621,17 +771,35 @@ impl Stage {
             }
             out.into_iter().map(|v| v as f32).collect()
         };
-        let mut parts = vec![(&thing.body, 0.0, false)];
+        let mut parts = vec![(false, 0.0, false)];
         // The legs come out of the hull and go back into it, yellow on their way; gone they are not drawn.
-        if let Some(gear) = thing.gear.as_ref().filter(|_| solid.gear > 0.01) {
-            parts.push((gear, (1.0 - solid.gear) * f64::from(thing.rise), solid.gear < 0.99));
+        if thing.geared && solid.gear > 0.01 {
+            parts.push((true, (1.0 - solid.gear) * f64::from(thing.rise), solid.gear < 0.99));
         }
-        let scenes: Vec<(&Loaded, Vec<f32>, Vec<f32>)> = parts
+        let scenes: Vec<(bool, Vec<f32>, Vec<f32>)> = parts
             .into_iter()
             .map(|(part, lift, warn)| (part, scene(lift, false, warn), scene(lift, true, warn)))
             .collect();
         let whole: Vec<f32> = scenes.iter().flat_map(|(_, faces, _)| faces.iter().copied()).collect();
-        let device = self.state.device.clone();
+        let (body, gear) = match &thing.form {
+            Form::Card(parts) => (&parts.0, &parts.1),
+            Form::Plain(read) => {
+                let read = Arc::clone(read);
+                return self.still(ctx, key, pixels, whole, move |fine| {
+                    let parts: Vec<_> = scenes
+                        .into_iter()
+                        .filter_map(|(gear, faces, lines)| {
+                            let body =
+                                if fine == 1 { read.rough.get_or_init(|| read.body.rough()) } else { &read.body };
+                            Some((if gear { read.gear.as_ref()? } else { body }, faces, lines))
+                        })
+                        .collect();
+                    still::picture(&parts, pixels, fine)
+                });
+            }
+        };
+        let card = self.card.as_ref()?;
+        let (state, device) = (card.state.clone(), card.state.device.clone());
         let bind = |values: &[f32]| {
             let contents: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -641,19 +809,19 @@ impl Stage {
             });
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("desk"),
-                layout: &self.layout,
+                layout: &card.layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
             })
         };
         let work: Vec<_> = scenes
             .iter()
-            .map(|(part, faces, lines)| {
-                (part.points.clone(), part.faces.clone(), bind(faces), part.lines.clone(), bind(lines))
+            .filter_map(|(geared, faces, lines)| {
+                let part = if *geared { gear.as_ref()? } else { body };
+                Some((part.points.clone(), part.faces.clone(), bind(faces), part.lines.clone(), bind(lines)))
             })
             .collect();
-        let (faces, lines) = (self.faces.clone(), self.lines.clone());
-        let queue = self.state.queue.clone();
-        let target = self.target(key, pixels);
+        let (faces, lines) = (card.faces.clone(), card.lines.clone());
+        let target = self.target(&state, key, pixels);
         if target.scene == whole {
             return Some(target.texture);
         }
@@ -693,7 +861,66 @@ impl Stage {
                 }
             }
         }
-        queue.submit([encoder.finish()]);
+        state.queue.submit([encoder.finish()]);
+        plain::touch();
         Some(target.texture)
+    }
+
+    /// The picture `key` made by `work` beside the window, one after the other; `scene` tells whether it is due.
+    fn still(
+        &mut self,
+        ctx: &Context,
+        key: &str,
+        pixels: [u32; 2],
+        scene: Vec<f32>,
+        work: impl FnOnce(usize) -> ColorImage + Send + 'static,
+    ) -> Option<TextureId> {
+        let now = Instant::now();
+        self.stills.retain(|name, still| name == key || now.duration_since(still.shown) < FORGOTTEN);
+        let still = self.stills.entry(key.into()).or_insert_with(|| Still {
+            texture: None,
+            coming: None,
+            pixels,
+            scene: Vec::new(),
+            quick: false,
+            moved: now,
+            shown: now,
+        });
+        still.shown = now;
+        if let Some(done) = still.coming.as_ref().map(Receiver::try_recv) {
+            if let Ok(image) = done {
+                match &mut still.texture {
+                    Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                    none => *none = Some(ctx.load_texture(key, image, TextureOptions::LINEAR)),
+                }
+                still.coming = None;
+            } else if done == Err(std::sync::mpsc::TryRecvError::Disconnected) {
+                still.coming = None;
+            }
+        }
+        let fresh = still.scene != scene || still.pixels != pixels;
+        // A model that is being turned follows the mouse; once it rests it is drawn again in full.
+        let settled = still.quick && now.duration_since(still.moved) >= SETTLED;
+        if still.quick && !fresh {
+            ctx.request_repaint_after(SETTLED);
+        }
+        if fresh && still.coming.is_none() && now.duration_since(still.moved) < TURNING && still.texture.is_some() {
+            ctx.request_repaint_after(TURNING);
+        } else if still.coming.is_none() && (fresh || settled) {
+            still.quick = fresh && still.texture.is_some() && now.duration_since(still.moved) < SETTLED;
+            if fresh {
+                still.moved = now;
+            }
+            let fine = if still.quick { 1 } else { still::FINE };
+            (still.scene, still.pixels) = (scene, pixels);
+            let (ready, coming) = channel();
+            let ctx = ctx.clone();
+            let begun = std::thread::Builder::new().name("hobokit-still".into()).spawn(move || {
+                let _gone = ready.send(work(fine));
+                ctx.request_repaint();
+            });
+            still.coming = begun.is_ok().then_some(coming);
+        }
+        still.texture.as_ref().map(TextureHandle::id)
     }
 }

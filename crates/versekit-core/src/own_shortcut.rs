@@ -22,9 +22,9 @@
 //! Windows keeps the pictures of program files by their path, so a program file exchanged at its place goes on
 //! showing the old one: [`refresh_icons`] tells the shell to read them again.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
-use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, WIN32_FIND_DATAW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     IPersistFile, STGM_READWRITE,
@@ -168,11 +168,7 @@ impl Link {
                 && self.0.GetArguments(&mut arguments).is_ok()
         };
         let (path, arguments) = (text(&path), text(&arguments));
-        let same = |a: &Path| match (a.canonicalize(), program.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
-        read && arguments.trim().is_empty() && !path.is_empty() && same(Path::new(&path))
+        read && arguments.trim().is_empty() && same_file(&path, program)
     }
 
     /// Whether it shows the program file by a place in it, the way Windows and the versions before set it.
@@ -184,7 +180,7 @@ impl Link {
             return false;
         }
         let file = text(&file);
-        file.is_empty() || (index != SYMBOL && Path::new(&file).canonicalize().ok() == program.canonicalize().ok())
+        file.is_empty() || (index != SYMBOL && same_file(&file, program))
     }
 
     /// The symbol of the program, unless the player gave the shortcut one of another file, and the text on hover.
@@ -195,7 +191,7 @@ impl Link {
         unsafe {
             self.0.GetIconLocation(&mut file, &mut index)?;
             let file = text(&file);
-            if file.is_empty() || Path::new(&file).canonicalize().ok() == program.canonicalize().ok() {
+            if file.is_empty() || same_file(&file, program) {
                 self.0.SetIconLocation(&HSTRING::from(program.as_os_str()), SYMBOL)?;
             }
             self.0.SetDescription(&HSTRING::from(ABOUT))
@@ -208,6 +204,32 @@ impl Link {
         unsafe { self.0.cast::<IPersistFile>()?.Save(PCWSTR(name.as_ptr()), true) }
     }
 }
+
+/// Whether `path`, as a shortcut names it, is `program`. ⚠ A shortcut can name anything: a path on a server is only
+/// compared as text and never opened, or Windows would sign in there; and no file of another name is looked at.
+fn same_file(path: &str, program: &Path) -> bool {
+    let path = Path::new(path);
+    let plain = |path: &Path| path.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
+    if plain(path) == plain(program) {
+        return true;
+    }
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+    name(path) == name(program)
+        && on_a_drive_here(path)
+        && matches!((path.canonicalize(), program.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether `path` is whole and on a drive of this computer.
+fn on_a_drive_here(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return false };
+    let root = HSTRING::from(format!(r"{}:\", char::from(letter)));
+    // SAFETY: the text lives through the call, which asks this computer only.
+    path.has_root() && unsafe { GetDriveTypeW(&root) } != DRIVE_REMOTE
+}
+
+/// What `GetDriveTypeW` says of a drive that is a folder on a server.
+const DRIVE_REMOTE: u32 = 4;
 
 fn text(wide: &[u16]) -> String {
     String::from_utf16_lossy(&wide[..wide.iter().position(|c| *c == 0).unwrap_or(wide.len())])
@@ -225,6 +247,56 @@ mod tests {
             link.0.SetArguments(&HSTRING::from(arguments)).expect("arguments");
             link.0.SetIconLocation(&HSTRING::from(program.as_os_str()), 0).expect("icon");
             link.0.SetDescription(&HSTRING::from("HoboKit 5.13.3 r4")).expect("text");
+        }
+        link.save(at).expect("saved");
+    }
+
+    /// A shortcut can name a server; asking for a file there would tell it who is at this computer, or wait for it.
+    /// The address is one kept for examples: nobody answers.
+    #[test]
+    fn a_shortcut_to_a_server_is_told_apart_without_asking_the_server() {
+        let _com = Com::start();
+        let folder = crate::testdir::Dir::new("own-shortcut-server");
+        let own = folder.path().join("HoboKit.exe");
+        std::fs::write(&own, b"MZ").expect("program");
+        let far = Path::new(r"\\192.0.2.1\share\HoboKit.exe");
+        let icon_of = |at: &Path| {
+            let (mut file, mut index) = ([0u16; 1024], 0);
+            // SAFETY: the text lives through the call.
+            unsafe { Link::open(at).expect("read").0.GetIconLocation(&mut file, &mut index) }.expect("icon");
+            text(&file)
+        };
+        // An address Windows was not asked for before: once it knows that nobody answers there it says so at once.
+        let begun = std::time::Instant::now();
+        assert!(!same_file(r"\\192.0.2.77\share\HoboKit.exe", &own));
+        let mut asked = begun.elapsed();
+        assert!(asked < std::time::Duration::from_secs(2), "asked the server: {asked:?}");
+        // The target, the symbol, or both are there.
+        for (target, icon, renamed) in [(far, own.as_path(), false), (own.as_path(), far, true), (far, far, false)] {
+            let (former, now) = (folder.path().join(FORMER), folder.path().join(NOW));
+            for at in [&former, &folder.path().join("bar.lnk")] {
+                shortcut_with(at, target, icon);
+            }
+            // Writing such a shortcut asks the server too, so only what the program does is timed.
+            let begun = std::time::Instant::now();
+            let done = (dress_pinned(folder.path(), &own), rename_former(folder.path(), &own));
+            asked += begun.elapsed();
+            assert_eq!(done, (0, renamed), "{target:?} {icon:?}");
+            if renamed {
+                assert_eq!(icon_of(&now), icon.to_string_lossy(), "a symbol of the player stays");
+                std::fs::remove_file(&now).expect("gone");
+            }
+        }
+        assert!(asked < std::time::Duration::from_secs(2), "asked the server: {asked:?}");
+    }
+
+    /// A shortcut to `program` with the symbol of `icon`.
+    fn shortcut_with(at: &Path, program: &Path, icon: &Path) {
+        let link = Link::new().expect("the class of the shortcuts");
+        // SAFETY: the texts live through the calls.
+        unsafe {
+            link.0.SetPath(&HSTRING::from(program.as_os_str())).expect("path");
+            link.0.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0).expect("icon");
         }
         link.save(at).expect("saved");
     }
@@ -248,6 +320,9 @@ mod tests {
             assert!(former.is_file() && !now.exists());
         }
         shortcut(&former, &own, "");
+        // Written otherwise it is still the same file.
+        let around = desktop.join("other").join("..").join("hobokit.EXE");
+        assert!(same_file(&around.to_string_lossy(), &own) && !same_file("HoboKit.exe", &own));
         assert!(rename_former(&desktop, &own));
         assert!(!former.exists() && now.is_file());
         let link = Link::open(&now).expect("the new one");

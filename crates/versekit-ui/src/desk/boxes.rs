@@ -40,6 +40,7 @@ pub(super) enum Pop {
     Menu(Menu),
     Picker(Picker),
     Props(Props),
+    Share(super::share::Share),
 }
 
 pub(super) struct Menu {
@@ -60,6 +61,8 @@ pub(super) enum Do {
     Copy(usize),
     Default(usize),
     Remove(usize),
+    Export,
+    Import,
 }
 
 pub(super) struct Row {
@@ -78,7 +81,7 @@ impl Row {
         Row { icon: on.then_some(paint::CHECK), ..self }
     }
 
-    fn icon(self, icon: &'static str) -> Row {
+    pub(super) fn icon(self, icon: &'static str) -> Row {
         Row { icon: Some(icon), ..self }
     }
 
@@ -125,13 +128,13 @@ fn millimetres(size: [f64; 2]) -> String {
     format!("{} × {} мм", size[0] * 10.0, size[1] * 10.0)
 }
 
-fn ground(ui: &Ui, rect: Rect, radius: u8, t: &Tints) {
+pub(super) fn ground(ui: &Ui, rect: Rect, radius: u8, t: &Tints) {
     ui.painter().add(shadow(rect, radius, 18, 50, 0xcc));
     paint::frame(ui.painter(), rect, f32::from(radius), t.pop, Stroke::new(1.0, t.line2));
 }
 
 /// Opens an area over the desk of exactly `rect`, which keeps clicks from what lies under it.
-fn over<R>(ctx: &Context, id: &str, order: Order, rect: Rect, show: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn over<R>(ctx: &Context, id: &str, order: Order, rect: Rect, show: impl FnOnce(&mut Ui) -> R) -> R {
     let area = Area::new(Id::unique(id)).order(order).fixed_pos(rect.min).constrain(false).fade_in(false);
     area.show(ctx, |ui| {
         ui.set_clip_rect(ui.ctx().content_rect());
@@ -193,6 +196,8 @@ impl Desk {
     pub(super) fn run(&mut self, act: Do, env: &Env) {
         self.pop = Pop::None;
         match act {
+            // They need the window, see the menu.
+            Do::Export | Do::Import => {}
             Do::Go(at) => self.go(at, env.now),
             Do::Pin(sit) => self.tabs.tab_mut().pin = sit,
             Do::Sit(sit) => {
@@ -273,6 +278,7 @@ impl Desk {
     }
 
     pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
+        self.answered(env);
         if self.panel.open && self.sim.on {
             self.sim_box(ctx, env);
         }
@@ -281,6 +287,7 @@ impl Desk {
             Pop::Menu(menu) => self.menu_box(ctx, env, menu),
             Pop::Picker(picker) => self.picker_box(ctx, env, picker),
             Pop::Props(props) => self.props_box(ctx, env, props),
+            Pop::Share(share) => self.share_box(ctx, env, share),
         }
     }
 
@@ -331,6 +338,8 @@ impl Desk {
                 && i.pointer.latest_pos().is_some_and(|at| !rect.contains(at) && !menu.by.contains(at))
         });
         match chosen {
+            Some(Do::Export) => self.share(menu.by),
+            Some(Do::Import) => self.fetch(ctx, menu.by),
             Some(act) => self.run(act, env),
             None if outside => {}
             None => self.pop = Pop::Menu(menu),

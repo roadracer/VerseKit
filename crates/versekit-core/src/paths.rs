@@ -1874,6 +1874,13 @@ impl Paths {
         if let Some(held) = &self.state().settings_held {
             return held.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         }
+        // Only the value is copied where the file is known.
+        if let Some(stamp) = Self::settings_stamp(&self.settings_file())
+            && let Some((memo_stamp, data)) = &self.state().settings_memo
+            && *memo_stamp == stamp
+        {
+            return data.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        }
         self.settings().into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }
 

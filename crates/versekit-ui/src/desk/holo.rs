@@ -71,6 +71,47 @@ pub fn turn(m: &Turned, dx: f64, dy: f64, dz: f64) -> Turned {
     [a[0], a[1], a[2], b[0], b[1], b[2], z[0], z[1], z[2]]
 }
 
+/// How a model stands that nobody turned, at `now` milliseconds.
+pub fn resting(kind: &str, now: f64, calm: bool) -> Turned {
+    match () {
+        () if calm => home(kind),
+        () if kind == HOLO => yaw(2.2 + (now / 5000.0).sin() * 0.16),
+        () => yaw((now / 4200.0).sin() * 0.55),
+    }
+}
+
+/// The turn `part` of the way from `a` to `b`, the short way round.
+pub fn toward(a: &Turned, b: &Turned, part: f64) -> Turned {
+    let back = [a[0], a[3], a[6], a[1], a[4], a[7], a[2], a[5], a[8]];
+    let d = mul(b, &back);
+    let angle = ((d[0] + d[4] + d[8] - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+    if angle < 1e-4 {
+        return *b;
+    }
+    let mut axis = [d[7] - d[5], d[2] - d[6], d[3] - d[1]];
+    if PI - angle < 1e-3 {
+        // Half a turn: the axis is in the column with the largest part on the diagonal.
+        let at = (0..3).max_by(|i, j| d[i * 4].total_cmp(&d[j * 4])).unwrap_or(1);
+        axis = std::array::from_fn(|i| d[i * 3 + at] + f64::from(u8::from(i == at)));
+    }
+    let long = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let [x, y, z] = axis.map(|v| v / long);
+    let (s, c) = (angle * part).sin_cos();
+    let q = 1.0 - c;
+    let step = [
+        c + x * x * q,
+        x * y * q - z * s,
+        x * z * q + y * s,
+        y * x * q + z * s,
+        c + y * y * q,
+        y * z * q - x * s,
+        z * x * q - y * s,
+        z * y * q + x * s,
+        c + z * z * q,
+    ];
+    mul(&step, a)
+}
+
 const SHIP_TILT: [f64; 2] = [0.94, 0.36];
 
 impl Cx<'_> {
@@ -128,8 +169,7 @@ impl Cx<'_> {
         let (c, s, below) = (self.c, self.s, h - y0);
         let k = (below / 21.5).min(w / 9.0);
         let (cx, foot) = (w / 2.0, y0 + below / 2.0 + 9.6 * k);
-        let sway = if self.calm { 0.4 } else { (self.now / 4200.0).sin() * 0.55 };
-        let turned = self.own_view(FIGURE).unwrap_or_else(|| yaw(sway));
+        let turned = self.own_view(FIGURE).unwrap_or_else(|| resting(FIGURE, self.now, self.calm));
         let place = |p: [f64; 3]| {
             let [x, y, z] = apply(&turned, [p[0], p[1] - 9.15, p[2]]);
             (cx + x * k, foot - (y + 9.15) * k + z * k * 0.16)
@@ -232,8 +272,8 @@ impl Cx<'_> {
         let now = if self.calm { 0.0 } else { real };
         let below = h - y0;
         let cx = w / 2.0;
-        let rx = (w * 0.37).min(below * 0.66);
-        let (ry, base) = (rx * 0.36, y0 + below * 0.66);
+        let rx = (w * 0.425).min(below * 0.72);
+        let (ry, base) = (rx * 0.36, y0 + below * 0.56);
         let fx = self.alarms != Alarms::Lamps && !self.mini;
         let (jump, aim) = (s.said("qt") == "в пути", s.said("qt") == "наведение");
         let high = s.n("radarAlt");
@@ -241,7 +281,7 @@ impl Cx<'_> {
         let threat = if fx { self.threat() } else { "" };
         let lift = if near { (high / 260.0).min(1.0) } else { 0.55 };
         let cy =
-            base - rx * (0.14 + lift * 0.34) + if near || self.calm { 0.0 } else { (now * 1.1).sin() * rx * 0.008 };
+            base - rx * (0.02 + lift * 0.09) + if near || self.calm { 0.0 } else { (now * 1.1).sin() * rx * 0.008 };
         let ell = |m: f64, more: &str| {
             let (a, b) = (n1(rx * m), n1(ry * m));
             format!("<ellipse cx=\"{}\" cy=\"{}\" rx=\"{a}\" ry=\"{b}\" {more}/>", n1(cx), n1(base))
@@ -249,14 +289,13 @@ impl Cx<'_> {
         let model = (self.model)(false);
         let half = if let Model::Ready(half) = model { half } else { [9.0, 3.0, 10.8] };
         let own = self.own_view(HOLO);
-        let sway = if self.calm { 0.0 } else { (now / 5.0).sin() * 0.16 };
-        let turned = own.unwrap_or_else(|| yaw(2.2 + sway));
-        let reach = |i: usize| (0..3).map(|j| turned[i + j].abs() * half[j]).sum::<f64>();
-        // Turned by the player, the ship shrinks just as much as it needs to stay inside.
-        let mut k = rx / 11.6;
-        if own.is_some() {
-            k = k.min(below * 0.43 / (reach(3) * 0.94 + reach(6) * 0.36)).min(w * 0.47 / reach(0));
-        }
+        let turned = own.unwrap_or_else(|| resting(HOLO, self.now, self.calm));
+        // As large as fits whichever way it is turned: it turns around its own middle, which stays where it is, and
+        // keeps its size. No ship fills the corners of its box.
+        let far = half.iter().map(|v| v * v).sum::<f64>().sqrt() * 0.82;
+        let far = half.iter().fold(far, |far, half| far.max(half * 1.02));
+        let steady = base - rx * (0.02 + 0.55 * 0.09);
+        let k = (w * 0.48).min(steady - y0 - 4.0).min(h - 4.0 - steady).max(1.0) / far;
         let place = |p: [f64; 3]| {
             let [x, y, z] = apply(&turned, p);
             (cx + x * k, cy - y * k * SHIP_TILT[0] + z * k * SHIP_TILT[1])
@@ -379,7 +418,7 @@ impl Cx<'_> {
             }
         }
         if near && high > 0.5 {
-            let x = cx + rx * 1.12;
+            let x = (cx + rx * 1.12).min(w - 26.0);
             g += &format!(
                 "<path d=\"M{} {}V{}m-7 0h14\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"4 4\"/>",
                 n1(x),

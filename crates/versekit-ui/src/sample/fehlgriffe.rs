@@ -92,7 +92,10 @@ fn the_choice_of_the_start_page_offers_telemetry_overview_and_every_page_with_it
     let (page, dir) = real_page("start-auswahl", "", &[]);
     let choices = page.start_choices();
     assert_eq!(choices[0], (String::new(), t("hf_telemetrie")), "the telemetry first");
-    assert_eq!(choices[1].1, t("hf_uebersicht"), "then the overview");
+    assert!(
+        choices.iter().all(|(_, words)| *words != t("hf_uebersicht")),
+        "the telemetry took the place of the overview"
+    );
     assert!(choices.iter().any(|(key, _)| key == "hf_spieldaten"), "the page with the detection is offered");
     assert!(choices.iter().all(|(key, _)| key != "hf_erkennung"), "its part is no page to start with");
     let general = choices.iter().find(|(key, _)| key == "hf_allgemein").expect("the general settings are offered");

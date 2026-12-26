@@ -49,6 +49,9 @@ pub const LOOP: &str = "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 1
 pub const MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 pub const COPY: &str = "M9 9h12v12H9zM5 15H3V3h12v2";
 pub const DOWN: &str = "M6 9l6 6 6-6";
+pub const UP: &str = "M6 15l6-6 6 6";
+/// One arrow up and one down: out to a file and in from one.
+pub const SHARE: &str = "M8 20V5M3.5 9.5L8 5l4.5 4.5M16 4v15M11.5 14.5L16 19l4.5-4.5";
 pub const RESET: &str = "M4 4v6h6M4.5 10a8 8 0 1 1-.5 4";
 pub const TURN: &str = "M20 4v6h-6M19.5 10a8 8 0 1 0 .5 4";
 pub const GEAR: &str = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1";

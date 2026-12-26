@@ -34,7 +34,7 @@ versekit-gamedata.workspace = true
 # (`renderer`): the version eframe already brings in.
 [target.'cfg(windows)'.dependencies]
 log = "0.4"
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # The reports of one test (`errors::captured`).

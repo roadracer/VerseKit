@@ -554,7 +554,7 @@ pub(crate) mod tests {
         let (mut page, _) = window(true);
         let (width, height) = font_size::BASE_MIN_SIZE;
         let (_, texts) = draw(&mut page, width.max(1280.0), height.max(820.0));
-        let overview = place(&texts, &language::t("hf_uebersicht")).expect("the overview is drawn");
+        let overview = place(&texts, &language::t("hf_telemetrie")).expect("the telemetry is drawn");
         let entry = place(&texts, "Beispiel-Erweiterung").expect("the entry is drawn");
         let filter = place(&texts, &language::t("hf_menue_filtern")).expect("the filter hint is drawn");
         assert!(overview.y < entry.y && entry.y < filter.y, "{overview:?} {entry:?} {filter:?}");

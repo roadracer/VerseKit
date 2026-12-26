@@ -29,8 +29,10 @@ mod paint;
 mod parity;
 mod raster;
 mod reach;
+mod share;
 mod solid;
 mod state;
+mod still;
 mod tabs;
 #[cfg(test)]
 mod tests;

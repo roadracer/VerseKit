@@ -2415,8 +2415,9 @@ pub(in crate::sample) mod tests {
         // A group of the side bar folded on the way, then back to the overview by the side bar.
         let head = bench.place(&t("hf_gruppe_handelgeld").to_uppercase(), 0);
         bench.click_at(head + egui::vec2(193.0, 0.0));
-        bench.click_nth(&t("hf_uebersicht"), 0);
+        bench.click_nth(&t("hf_telemetrie"), 0);
         assert_eq!(bench.page.page, "");
+        bench.page.overview_tiles = true;
         // A click on the pinned hangar card.
         let texts = bench.settle();
         let title =

@@ -44,7 +44,7 @@ use super::reach::Reach;
 use super::state::{Answer, Item, S, Sim, TRAILS, Trails, Watch, def, note_trail, sit_name, situation};
 use super::tabs::{AUTO, BASE, Room, Tabs, inner_of};
 use super::words::tr;
-use super::{draw, solid};
+use super::{draw, holo, solid};
 use crate::widgets;
 
 /// The height of the row of tabs.
@@ -52,7 +52,12 @@ const TOP: f32 = 46.0;
 /// How long a button is held before it acts, in milliseconds.
 const HOLD: f64 = 700.0;
 /// The desk moves at most so often, in milliseconds.
+/// How long a model takes to turn back.
+const HOMING: f64 = 400.0;
 const TICK: f64 = 32.0;
+/// The same where nothing moves by itself, and where the processor draws.
+const CALM: f64 = 100.0;
+const LIGHT: f64 = 250.0;
 
 /// What the desk is told in each frame.
 pub struct Feed<'a> {
@@ -108,6 +113,8 @@ struct Drawn {
     front: String,
     solid: Option<Solid>,
     since: f64,
+    /// When its platform was drawn.
+    made: f64,
 }
 
 /// A button that is held down.
@@ -160,6 +167,10 @@ pub struct Desk {
     auto_since: Option<f64>,
     seat: &'static str,
     drawn: HashMap<String, Drawn>,
+    /// A model let go of on its way back: which, from where and since when.
+    homing: Option<(&'static str, holo::Turned, f64)>,
+    /// A model was turned in this frame.
+    turned: bool,
     hold: Option<Hold>,
     pub(super) pop: Pop,
     pub(super) toast: Option<Toast>,
@@ -172,6 +183,8 @@ pub struct Desk {
     pub(super) naming: Option<(usize, String, bool)>,
     tab_drag: Option<TabDrag>,
     pub(super) asked: Option<Asked>,
+    /// The dialog for a file of presets.
+    pub(super) asking: Option<super::share::Asking>,
     /// The saved text of the tabs, with what it was written from.
     kept: RefCell<Option<(super::tabs::Saved, String)>>,
     pub(super) zones: Option<(Vec<Room>, f64, Vec<Room>)>,
@@ -210,6 +223,8 @@ impl Desk {
             auto_since: None,
             seat: "",
             drawn: HashMap::new(),
+            homing: None,
+            turned: false,
             hold: None,
             pop: Pop::None,
             toast: None,
@@ -220,6 +235,7 @@ impl Desk {
             naming: None,
             tab_drag: None,
             asked: None,
+            asking: None,
             kept: RefCell::default(),
             zones: None,
         }
@@ -419,11 +435,17 @@ impl Desk {
             self.simulated(later, now);
         }
         let on = self.on();
-        ctx.request_repaint_after(Duration::from_millis(if on { TICK as u64 } else { 250 }));
-        if now - self.last < TICK && self.last > 0.0 {
+        let tick = match () {
+            () if versekit_core::motion::light() => LIGHT,
+            () if env.calm => CALM,
+            () => TICK,
+        };
+        ctx.request_repaint_after(Duration::from_millis(if on { tick as u64 } else { 250 }));
+        // A frame a little early still counts: the wait may end a moment before the time.
+        if now - self.last < tick - 2.0 && self.last > 0.0 {
             return None;
         }
-        let dt = ((now - self.last) / 1000.0).min(0.1);
+        let dt = ((now - self.last) / 1000.0).min(0.3);
         self.last = now;
         self.slow += dt;
         let all = self.slow >= 0.1;
@@ -504,10 +526,17 @@ impl Desk {
     }
 
     pub(super) fn go(&mut self, at: usize, now: f64) {
+        if let Some((kind, _, _)) = self.homing.take() {
+            self.tabs.tab_mut().vw.remove(kind);
+        }
         if self.tabs.choose(at) {
             self.pop = Pop::None;
             self.quiet = now + 250.0;
         }
+    }
+
+    pub(super) fn quiet_for(&mut self, now: f64, long: f64) {
+        self.quiet = now + long;
     }
 
     pub(super) fn set_edit(&mut self, on: bool) {
@@ -641,7 +670,10 @@ impl Desk {
                     _ => (svg, String::new()),
                 };
                 let since = self.drawn.get(&it.id).filter(|old| old.solid.is_some()).map_or(env.now, |old| old.since);
-                self.drawn.insert(it.id.clone(), Drawn { it: now, size, edit, back, front, solid: model, since });
+                self.drawn.insert(
+                    it.id.clone(),
+                    Drawn { it: now, size, edit, back, front, solid: model, since, made: env.now },
+                );
             }
             let drawn = &self.drawn[&it.id];
             let pixels = [drawn.size.0, drawn.size.1].map(|v| ((v * f64::from(env.scale)).round() as usize).max(1));
@@ -709,7 +741,7 @@ impl Desk {
         if let Some(model) = &drawn.solid {
             let class = &self.readings().class;
             let size = [drawn.size.0, drawn.size.1];
-            let texture = solid::draw(&it.id, class, model, &env.colors, size, pixels.map(|v| v as u32));
+            let texture = solid::draw(painter.ctx(), &it.id, class, model, &env.colors, size, pixels.map(|v| v as u32));
             if let Some(texture) = texture {
                 let come = if env.calm { 1.0 } else { ((env.now - drawn.since) / 350.0).clamp(0.0, 1.0) as f32 };
                 show(texture, alpha * come);
@@ -831,16 +863,18 @@ impl Desk {
             let views = &mut desk.tabs.tab_mut().vw;
             let now = views.get(kind).copied().unwrap_or_else(|| home(kind));
             views.insert(kind.into(), turn(&now, dx, dy, dz));
-            desk.drawn.remove(&it.id);
+            desk.turned = true;
         };
+        // On the way back to how it stands by itself.
         let back = |desk: &mut Desk| {
-            desk.tabs.tab_mut().vw.remove(kind);
-            desk.drawn.remove(&it.id);
+            let view = desk.tabs.tab().vw.get(kind).copied();
+            desk.homing = view.map(|view| (kind, view, env.now));
         };
         // Slower than the picture is drawn, the model would jump: only its picture is due, not its fading in.
         let since = self.drawn.get(&it.id).map(|old| old.since);
         if response.drag_started() || response.clicked() {
             response.request_focus();
+            self.homing = None;
         }
         if response.dragged_by(PointerButton::Primary) {
             let moved = response.drag_delta() / 170.0;
@@ -849,8 +883,23 @@ impl Desk {
                 if ui.input(|i| i.modifiers.shift) { by(self, 0.0, 0.0, dx) } else { by(self, dx, dy, 0.0) }
             }
         }
-        if response.double_clicked() {
+        // Let go of, the model turns back to how it stands by itself.
+        if response.drag_stopped() || response.double_clicked() {
             back(self);
+        }
+        if let Some((_, from, begun)) = self.homing.filter(|(of, ..)| *of == kind) {
+            let part = if versekit_core::motion::wished() { 1.0 } else { (env.now - begun) / HOMING };
+            if part >= 1.0 {
+                self.homing = None;
+                self.tabs.tab_mut().vw.remove(kind);
+            } else {
+                // Sets off and arrives gently.
+                let part = part * part * (3.0 - 2.0 * part);
+                let view = holo::toward(&from, &holo::resting(kind, env.now, env.calm), part);
+                self.tabs.tab_mut().vw.insert(kind.into(), view);
+            }
+            self.turned = true;
+            ui.ctx().request_repaint();
         }
         if response.has_focus() {
             let filter = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
@@ -865,6 +914,7 @@ impl Desk {
                 (Key::E, [0.0, 0.0, step]),
             ] {
                 if ui.input(|i| i.key_pressed(key)) {
+                    self.homing = None;
                     by(self, dx, dy, dz);
                 }
             }
@@ -893,12 +943,17 @@ impl Desk {
                 paint::frame(ui.painter(), place, 6.0, ground.gamma_multiply(shown), Stroke::NONE);
                 symbol(ui.painter(), place.center(), icon, 16.0, env.tints.text.gamma_multiply(shown));
                 if button.on_hover_text(tr(name)).clicked() {
-                    if roll == 0.0 { back(self) } else { by(self, 0.0, 0.0, roll) }
+                    if roll == 0.0 {
+                        back(self);
+                    } else {
+                        self.homing = None;
+                        by(self, 0.0, 0.0, roll);
+                    }
                 }
                 at.x += 34.0;
             }
         }
-        if !self.drawn.contains_key(&it.id) {
+        if std::mem::take(&mut self.turned) || !self.drawn.contains_key(&it.id) {
             self.redraw(ui.ctx(), env, it, since);
             ui.ctx().request_repaint();
         }
@@ -908,9 +963,19 @@ impl Desk {
     fn redraw(&mut self, ctx: &Context, env: &Env, it: &Item, since: Option<f64>) {
         let size = self.inner(env, it);
         let (svg, solid) = self.with_cx(ctx, env, false, |cx| (cx.render(it, size.0, size.1), cx.solid.take()));
-        let (back, front) = svg.split_once(CUT).map_or((svg.clone(), String::new()), |(a, b)| (a.into(), b.into()));
         let since = since.unwrap_or(env.now);
-        self.drawn.insert(it.id.clone(), Drawn { it: it.clone(), size, edit: false, back, front, solid, since });
+        // Only the model follows every movement; the platform under it comes after, it takes as long to draw.
+        let every = if versekit_core::motion::light() { 160.0 } else { 48.0 };
+        if let Some(old) = self.drawn.get_mut(&it.id)
+            && old.size == size
+            && env.now - old.made < every
+        {
+            (old.solid, old.since) = (solid, since);
+            return;
+        }
+        let (back, front) = svg.split_once(CUT).map_or((svg.clone(), String::new()), |(a, b)| (a.into(), b.into()));
+        let made = env.now;
+        self.drawn.insert(it.id.clone(), Drawn { it: it.clone(), size, edit: false, back, front, solid, since, made });
     }
 
     pub(super) fn card_picture(&self, key: &str) -> Option<egui::TextureId> {
@@ -1270,6 +1335,17 @@ impl Desk {
             right = place.left() - 8.0;
         } else if put(ui, Tool::icon(paint::PENCIL, "Править раскладку"), "pencil").clicked() {
             self.set_edit(true);
+        }
+        let tool = Tool::icon(paint::SHARE, "Экспорт и импорт пресетов");
+        let at = pos2(right - tool.width(ui.painter()), middle);
+        let share = tool.show(ui, id.with("share"), at, t);
+        right = at.x - 8.0;
+        if share.clicked() {
+            let rows = vec![
+                Row::new("Экспорт пресетов", Do::Export).icon(paint::UP),
+                Row::new("Импорт пресетов", Do::Import).icon(paint::DOWN),
+            ];
+            self.menu(share.rect, rows, "");
         }
         if self.sim.on {
             right = self.sim_mark(ui, env, right, middle);

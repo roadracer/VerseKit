@@ -174,8 +174,13 @@ thread_local! {
 
 /// Notes the renderer of the window; called at the start of each frame.
 pub fn remember_renderer(frame: &eframe::Frame) {
-    if let Some(state) = frame.wgpu_render_state() {
-        crate::desk::remember(state);
+    let light = versekit_core::motion::light();
+    if light || frame.wgpu_render_state().is_some() {
+        crate::desk::remember(frame.wgpu_render_state().filter(|_| !light));
+    }
+    // Without a graphics card the callers keep their own drawing.
+    if light {
+        return;
     }
     PLACE.with_borrow_mut(|place| {
         if let (Place::Unknown, Some(state)) = (&*place, frame.wgpu_render_state()) {
@@ -458,6 +463,7 @@ impl Stage {
             }
         }
         self.state.queue.submit([encoder.finish()]);
+        eframe::egui_wgpu::plain::touch();
         picture
     }
 }

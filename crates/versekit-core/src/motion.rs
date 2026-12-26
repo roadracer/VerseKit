@@ -21,7 +21,7 @@
 //! (Windows: "Animationen anzeigen" under Barrierefreiheit › Visuelle Effekte). Switching takes effect at once
 //! ([`set_reduced`]); the interface asks [`reduced`] every frame.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::jsonio::{Map, Value};
 
@@ -30,6 +30,9 @@ pub const SETTING: &str = "bewegung_reduzieren";
 
 /// 0 = not decided yet, 1 = motion, 2 = reduced.
 static REDUCED: AtomicU8 = AtomicU8::new(0);
+
+/// The windows are drawn without a graphics card.
+static LIGHT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// A choice only this thread uses (0 = none, 1 = motion, 2 = reduced), for checks that draw both ways while other
@@ -66,8 +69,28 @@ pub fn choice_of(settings: &Map, system: bool) -> bool {
     }
 }
 
+/// Without a graphics card nothing moves by itself, whatever the setting says: the processor draws every change.
+pub fn set_light(on: bool) {
+    LIGHT.store(on, Ordering::Relaxed);
+}
+
+/// Are the windows drawn without a graphics card?
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
 /// Whether motion is reduced now. Decided once from the settings and the system.
 pub fn reduced() -> bool {
+    match THREAD_REDUCED.with(std::cell::Cell::get) {
+        1 => false,
+        2 => true,
+        _ => light() || wished(),
+    }
+}
+
+/// Whether the user or the system wants less motion; without a graphics card a short answer to a movement of the
+/// player's own still goes smoothly unless this says no.
+pub fn wished() -> bool {
     match THREAD_REDUCED.with(std::cell::Cell::get) {
         1 => return false,
         2 => return true,

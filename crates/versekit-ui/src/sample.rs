@@ -4083,11 +4083,10 @@ impl SamplePage {
         std::sync::Arc::new(versekit_gamedata::values_store::Runtime::for_host(&paths.host))
     }
 
-    /// What the choice of the start page offers: (page key, words), the overview first, then every page of the menu
+    /// What the choice of the start page offers: (page key, words), the telemetry first, then every page of the menu
     /// that is shown, each with its group in front.
     fn start_choices(&self) -> Vec<(String, String)> {
-        let overview = "hf_uebersicht";
-        let mut choices = vec![(String::new(), t("hf_telemetrie")), (overview.to_string(), t(overview))];
+        let mut choices = vec![(String::new(), t("hf_telemetrie"))];
         for (group, pages) in NAV {
             for (page, _) in pages.iter().filter(|(page, _)| !self.page_hidden(page)) {
                 choices.push((page.to_string(), format!("{} › {}", t(group), t(page))));
@@ -4097,14 +4096,13 @@ impl SamplePage {
     }
 
     /// The window starts on the page chosen in the settings while that page is in the menu and shown, else on the
-    /// telemetry; the overview is a choice of its own.
+    /// telemetry.
     fn apply_start_page(&mut self) {
         // A start page taken out of the menu is its successor.
         if let Some(successor) = Self::successor_of(&self.start_page) {
             let old = std::mem::replace(&mut self.start_page, successor.to_string());
             self.show_view_of(&old);
         }
-        self.overview_tiles |= self.start_page == "hf_uebersicht";
         let known = NAV.iter().any(|(_, pages)| pages.iter().any(|(page, _)| *page == self.start_page));
         if known && !self.page_hidden(&self.start_page) {
             self.page.clone_from(&self.start_page);
@@ -5721,11 +5719,10 @@ impl SamplePage {
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
-            let overview = t("hf_uebersicht");
             if folded {
                 self.nav_rail(&mut nav, scheme, menu_route);
             } else {
-                // The desk and the overview stay pinned on top, the filter only acts below them.
+                // The desk stays pinned on top, the filter only acts below them.
                 if widgets::nav_entry(&mut nav, scheme, "menu", "HoboKit", false, None).clicked() {
                     self.telemetry.desk.fold_menu(true);
                 }
@@ -5734,12 +5731,6 @@ impl SamplePage {
                 if widgets::nav_entry(&mut nav, scheme, "gauge", &telemetry, open, None).clicked() {
                     self.page.clear();
                     self.overview_tiles = false;
-                    self.usage_route = Some("seitenleiste");
-                }
-                let open = self.page.is_empty() && self.overview_tiles;
-                if widgets::nav_entry(&mut nav, scheme, "layout-dashboard", &overview, open, None).clicked() {
-                    self.page.clear();
-                    self.overview_tiles = true;
                     self.usage_route = Some("seitenleiste");
                 }
                 let (top_page, top_icon) = TOP_PAGE;
@@ -6022,7 +6013,7 @@ impl SamplePage {
                 egui::pos2(top.x + ui.available_width(), top.y + height),
             );
             let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
-            let first = if self.overview_tiles { overview.clone() } else { t("hf_telemetrie") };
+            let first = t(if self.overview_tiles { "s_ov_werte" } else { "hf_telemetrie" });
             let name = if self.page.is_empty() { first } else { t(&self.page) };
             // Pages opened by the navigation or a tile go into the history;
             // the arrows (and Alt+←/→, the mouse side buttons) walk it.
@@ -6135,7 +6126,7 @@ impl SamplePage {
                 self.came_from = None;
             }
             if let Some((from, _)) = self.came_from.clone() {
-                let from_name = if from.is_empty() { overview.clone() } else { t(&from) };
+                let from_name = if from.is_empty() { t("hf_telemetrie") } else { t(&from) };
                 let text = tf("hf_zurueck_seite", &[("0", Arg::from(from_name.as_str()))]);
                 let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("arrow-left").wrapping();
                 if page.add(button).clicked() {
@@ -6594,6 +6585,17 @@ impl SamplePage {
                                 let room = column.available_width();
                                 column.set_max_width(room.min(settings::settings_page_most(room, table.len())));
                                 self.settings_cards(column, scheme, part, table);
+                                // What the overlay shows of the telemetry is put together on a page of its own.
+                                if part == SHOWING_PART {
+                                    column.add_space(GAP);
+                                    let word = t("s_ov_werte");
+                                    let button = widgets::Button::new(&word, ButtonKind::Normal, scheme)
+                                        .icon("layout-dashboard");
+                                    if column.add(button).on_hover_text(t("s_ov_werte_h")).clicked() {
+                                        self.overview_tiles = true;
+                                        self.page.clear();
+                                    }
+                                }
                             });
                         }
                         "hf_erkennung" => {
@@ -7539,7 +7541,6 @@ impl SamplePage {
         let mut rows: Vec<(&str, String, bool)> = vec![
             ("menu", t("hf_menue_auf"), false),
             ("gauge", t("hf_telemetrie"), first && !self.overview_tiles),
-            ("layout-dashboard", t("hf_uebersicht"), first && self.overview_tiles),
             (TOP_PAGE.1, t(TOP_PAGE.0), self.page == TOP_PAGE.0),
         ];
         let mut groups = Vec::new();
@@ -7556,18 +7557,18 @@ impl SamplePage {
             }
             match at {
                 0 => self.telemetry.desk.fold_menu(false),
-                1 | 2 => {
+                1 => {
                     self.page.clear();
-                    self.overview_tiles = at == 2;
+                    self.overview_tiles = false;
                     self.usage_route = Some("seitenleiste");
                 }
-                3 => {
+                2 => {
                     self.page = TOP_PAGE.0.to_string();
                     self.usage_route = Some("seitenleiste");
                 }
                 _ => {
                     let ctx = nav.ctx().clone();
-                    self.open_group_page(&ctx, groups[at - 4], route);
+                    self.open_group_page(&ctx, groups[at - 3], route);
                 }
             }
         }
@@ -7944,6 +7945,8 @@ fn retired_row(row: &str) -> bool {
             | "s_hk_staffellager"
             | "s_ton_lager_einheit"
             | "s_sp_zur_uebersetzung"
+            | "s_ei_aufbau"
+            | "s_ei_oben"
     )
 }
 

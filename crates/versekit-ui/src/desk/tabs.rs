@@ -54,8 +54,8 @@ pub struct Tab {
     /// The situation it is pinned to, or [`AUTO`].
     #[serde(default = "auto")]
     pub pin: String,
-    /// How the player turned the models.
-    #[serde(default)]
+    /// How the player turned the models; not kept, or every movement of the mouse would write the settings.
+    #[serde(skip)]
     pub vw: BTreeMap<String, [f64; 9]>,
 }
 
@@ -172,11 +172,19 @@ impl Tabs {
         let Some(mut saved) = text.and_then(|text| serde_json::from_str::<Saved>(text).ok()) else {
             return Tabs::shipped(follow);
         };
-        saved.tabs.retain(|tab| (1.0..=200.0).contains(&tab.cols) && (1.0..=200.0).contains(&tab.rows));
+        saved.tabs = Tabs::checked(saved.tabs);
         if saved.tabs.is_empty() {
             return Tabs::shipped(follow);
         }
-        for tab in &mut saved.tabs {
+        saved.at = saved.at.min(saved.tabs.len() - 1);
+        saved.snap = if saved.snap == 0.5 { 0.5 } else { 1.0 };
+        Tabs::with(saved)
+    }
+
+    /// `tabs` without what cannot be shown.
+    pub fn checked(mut tabs: Vec<Tab>) -> Vec<Tab> {
+        tabs.retain(|tab| (1.0..=200.0).contains(&tab.cols) && (1.0..=200.0).contains(&tab.rows));
+        for tab in &mut tabs {
             let (cols, rows) = (tab.cols, tab.rows);
             let fits = |it: &Item| {
                 known(&it.t).is_some()
@@ -192,9 +200,26 @@ impl Tabs {
             tab.sit.retain(|key, _| data().sits.iter().any(|(id, _)| id == key));
             tab.sit.values_mut().for_each(|items| items.retain(fits));
         }
-        saved.at = saved.at.min(saved.tabs.len() - 1);
-        saved.snap = if saved.snap == 0.5 { 0.5 } else { 1.0 };
-        Tabs::with(saved)
+        tabs
+    }
+
+    /// Adds `tabs` that came from a file and opens the first; a name already there gets a number.
+    pub fn take_in(&mut self, tabs: Vec<Tab>) {
+        self.note();
+        let first = self.saved.tabs.len();
+        for mut tab in tabs {
+            tab.id = self.id();
+            for items in std::iter::once(&mut tab.items).chain(tab.sit.values_mut()) {
+                items.iter_mut().for_each(|it| it.id = self.id());
+            }
+            let taken = |name: &str| self.saved.tabs.iter().any(|own| own.name == name);
+            if taken(&tab.name) {
+                let free = (2..).map(|n| format!("{} {n}", tab.name)).find(|name| !taken(name));
+                tab.name = free.unwrap_or_default();
+            }
+            self.saved.tabs.push(tab);
+        }
+        self.choose(first);
     }
 
     pub fn text(&self) -> String {
