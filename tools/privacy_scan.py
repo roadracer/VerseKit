@@ -93,6 +93,11 @@ AUSGENOMMEN = (
     '.git/',
     'assets/',
     'crates/versekit-ui/fonts/',
+    # Oeffentliche Urheberangaben einer fremden Bibliothek (MIT/Apache). Die
+    # Lizenz verlangt, dass sie stehen bleiben. Nur diese zwei Dateien, nicht
+    # der ganze Ordner.
+    'vendor/egui-wgpu/Cargo.toml',
+    'vendor/egui-wgpu/LICENSE-MIT',
 )
 
 # Was trotz Treffer in Ordnung ist. ⚠ Sparsam halten: Jede Ausnahme ist ein
