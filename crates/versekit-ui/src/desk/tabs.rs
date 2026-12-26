@@ -194,9 +194,8 @@ impl Tabs {
 
     fn fresh(&mut self, kind: &str) -> Tab {
         let preset = &data().presets[kind];
-        let mut named = |items: &[Item]| -> Vec<Item> {
-            items.iter().map(|it| Item { id: self.id(), ..it.clone() }).collect()
-        };
+        let mut named =
+            |items: &[Item]| -> Vec<Item> { items.iter().map(|it| Item { id: self.id(), ..it.clone() }).collect() };
         let items = named(&preset.items);
         let sit = preset.sit.iter().map(|(key, items)| (key.clone(), named(items))).collect();
         let mut tab = self.empty(kind, &preset.name);

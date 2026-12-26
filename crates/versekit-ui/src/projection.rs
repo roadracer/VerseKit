@@ -220,7 +220,7 @@ pub fn board(ctx: &egui::Context, class: &str) -> Option<[f32; 3]> {
             let (ready, coming) = channel();
             let (wanted, ctx) = (class.to_string(), ctx.clone());
             let begun = std::thread::Builder::new().name("versekit-ship".into()).spawn(move || {
-                let model = Kit::load().and_then(|kit| holo::load(kit.ship(&wanted)?)).map(|mut model| {
+                let model = Kit::load().and_then(|kit| holo::load_whole(kit.ship(&wanted)?)).map(|mut model| {
                     let half = model.settle();
                     (model, half)
                 });

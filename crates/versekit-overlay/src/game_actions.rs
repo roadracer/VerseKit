@@ -22,18 +22,17 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use versekit_core::controls::{Profile, Timing};
-use versekit_core::game_binding::{self, How};
+use versekit_core::game_binding::How;
 use versekit_core::game_keys::Key;
-use versekit_core::key_send::{self, KeyEvent, SendError};
+use versekit_core::joysticks;
+use versekit_core::key_send::{self, KeyEvent};
 use versekit_core::language::t;
 use versekit_core::overlay::Rect;
 use versekit_core::paths::Paths;
-use versekit_core::streamdeck_keys::{KeySink, MARGIN, SHORTEST, WATCH_EVERY};
+use versekit_core::streamdeck_keys::{KeySink, MARGIN, WATCH_EVERY};
 use versekit_core::telemetry::State;
 use versekit_core::telemetry::action::{Fired, Press, Probe};
 use versekit_core::telemetry::controls::{Control as Button, GROUPS, Guard};
-use versekit_core::{joysticks, joysticks_mode, screen_grab};
 use versekit_gamedata::control_profile::{self, Freshness};
 use versekit_ui::control_tile::Reach;
 use versekit_ui::game_press::{Binding, ForegroundKeys, ProfileMark};
@@ -603,6 +602,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use versekit_core::controls::{Profile, Timing};
+    use versekit_core::key_send::SendError;
 
     struct Sink {
         front: AtomicBool,

@@ -7,8 +7,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{
-    Align2, Area, Color32, Context, CornerRadius, CursorIcon, Id, Key, Order, Pos2, Rect, Response, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, Role, pos2, vec2,
+    Align2, Area, Color32, Context, CornerRadius, CursorIcon, Id, Key, Order, Pos2, Rect, Response, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use serde_json::Value;
 
@@ -138,7 +138,13 @@ impl Desk {
         if self.tabs.edit {
             let sit = &self.tabs.sit;
             let row = |(key, name): &(String, String)| {
-                let note = if key == BASE { "" } else if own(key) { "своя" } else { "как обычно" };
+                let note = if key == BASE {
+                    ""
+                } else if own(key) {
+                    "своя"
+                } else {
+                    "как обычно"
+                };
                 Row::new(name, Do::Sit(key.clone())).ticked(key == sit).note(note)
             };
             let mut rows: Vec<Row> = sits.iter().map(row).collect();
@@ -224,16 +230,15 @@ impl Desk {
         let button = if undo { wide(&painter, "Отменить", semi(14.0)) + 12.0 } else { 0.0 };
         let written = paint::line(&painter, &text, semi(14.0), t.bg, env.page.width() * 0.8 - 32.0 - button);
         let size = vec2(written.size().x + 32.0 + button, 37.0);
-        let rect = Rect::from_min_size(
-            pos2(env.page.center().x - size.x / 2.0, env.page.bottom() - 18.0 - size.y),
-            size,
-        );
+        let rect =
+            Rect::from_min_size(pos2(env.page.center().x - size.x / 2.0, env.page.bottom() - 18.0 - size.y), size);
         painter.add(shadow(rect, 8, 10, 30, 0xaa));
         paint::frame(&painter, rect, 8.0, t.text, Stroke::NONE);
         painter.galley(pos2(rect.left() + 16.0, rect.center().y - written.size().y / 2.0), written, t.bg);
         ctx.accesskit_node_builder(Id::unique("desk-toast"), |node| node.set_label(text.as_str()));
         if undo {
-            let place = Rect::from_min_max(pos2(rect.right() - 16.0 - button + 12.0, rect.top()), rect.max - vec2(16.0, 0.0));
+            let place =
+                Rect::from_min_max(pos2(rect.right() - 16.0 - button + 12.0, rect.top()), rect.max - vec2(16.0, 0.0));
             let clicked = over(ctx, "desk-toast-undo", Order::Tooltip, place, |ui| {
                 let clicked = paint::area(ui, ui.scope_id().with("undo"), place, "Отменить", t).clicked();
                 write(ui.painter(), place.center(), Align2::CENTER_CENTER, "Отменить", semi(14.0), t.bg);
@@ -305,7 +310,8 @@ impl Desk {
             chosen
         });
         let outside = ctx.input(|i| {
-            i.pointer.any_pressed() && i.pointer.latest_pos().is_some_and(|at| !rect.contains(at) && !menu.by.contains(at))
+            i.pointer.any_pressed()
+                && i.pointer.latest_pos().is_some_and(|at| !rect.contains(at) && !menu.by.contains(at))
         });
         match chosen {
             Some(act) => self.run(act, env),
@@ -375,7 +381,8 @@ impl Desk {
             ground(ui, rect, 10, t);
             // The search above.
             let bar = Rect::from_min_size(rect.min, vec2(size.x, 54.0));
-            let field = Rect::from_min_max(bar.min + vec2(13.0, 9.0), pos2(bar.right() - 13.0 - 36.0 - 10.0, bar.top() + 45.0));
+            let field =
+                Rect::from_min_max(bar.min + vec2(13.0, 9.0), pos2(bar.right() - 13.0 - 36.0 - 10.0, bar.top() + 45.0));
             paint::frame(ui.painter(), field, 7.0, t.field, Stroke::new(1.0, t.line2));
             let edit = TextEdit::singleline(&mut picker.words)
                 .font(medium(14.0))
@@ -392,7 +399,10 @@ impl Desk {
             close |= Tool::icon(paint::CROSS, "Закрыть").show(ui, ui.scope_id().with("close"), at, t).clicked();
             ui.painter().hline(bar.x_range().shrink(1.0), bar.bottom() - 0.5, Stroke::new(1.0, t.line));
             // The kinds on the left.
-            let left = Rect::from_min_max(pos2(rect.left() + 1.0, bar.bottom()), pos2(rect.left() + 178.0, rect.bottom() - 1.0));
+            let left = Rect::from_min_max(
+                pos2(rect.left() + 1.0, bar.bottom()),
+                pos2(rect.left() + 178.0, rect.bottom() - 1.0),
+            );
             ui.painter().vline(left.right(), left.y_range(), Stroke::new(1.0, t.line));
             let words = picker.words.trim().to_lowercase();
             let mut y = left.top() + 8.0;
@@ -433,7 +443,11 @@ impl Desk {
                 let origin = ui.cursor().min + vec2(12.0, 12.0);
                 let width = (right.width() - 24.0 - 20.0) / 3.0;
                 if list.is_empty() {
-                    let text = if words.is_empty() { "Всё подходящее уже на вкладке" } else { "Ничего не найдено" };
+                    let text = if words.is_empty() {
+                        "Всё подходящее уже на вкладке"
+                    } else {
+                        "Ничего не найдено"
+                    };
                     let at = pos2(right.center().x, origin.y + 40.0);
                     write(ui.painter(), at, Align2::CENTER_CENTER, text, medium(14.0), t.mute);
                 }
@@ -449,10 +463,8 @@ impl Desk {
                         write(ui.painter(), at, Align2::LEFT_CENTER, own, semi(13.0), t.mute);
                         y += 31.5;
                     }
-                    let place = Rect::from_min_size(
-                        pos2(origin.x + column as f32 * (width + 10.0), y),
-                        vec2(width, 142.0),
-                    );
+                    let place =
+                        Rect::from_min_size(pos2(origin.x + column as f32 * (width + 10.0), y), vec2(width, 142.0));
                     column += 1;
                     if column == 3 {
                         (column, y) = (0, y + 152.0);
@@ -462,11 +474,18 @@ impl Desk {
                     }
                     let room = self.fits(d, picker.room);
                     let id = ui.scope_id().with(("card", &d.id));
-                    let response = ui.interact(place, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+                    let response =
+                        ui.interact(place, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
                     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, d.name.as_str()));
                     let edge = if response.hovered() { t.acc } else { t.line };
                     let dim = if room.is_some() { 1.0 } else { 0.45 };
-                    paint::frame(ui.painter(), place, 8.0, t.field.gamma_multiply(dim), Stroke::new(1.0, edge.gamma_multiply(dim)));
+                    paint::frame(
+                        ui.painter(),
+                        place,
+                        8.0,
+                        t.field.gamma_multiply(dim),
+                        Stroke::new(1.0, edge.gamma_multiply(dim)),
+                    );
                     // The picture of the element as it would stand on the desk.
                     let (w, h) = (d.size[0] * env.cell.0 - 8.0, d.size[1] * env.cell.1 - 8.0);
                     let svg = picker.cards.entry(d.id.as_str()).or_insert_with(|| {
@@ -505,8 +524,11 @@ impl Desk {
                         match room {
                             Some(room) => taken = Some((d.id.as_str(), room)),
                             None => {
-                                let what =
-                                    if picker.room.is_none() { "На вкладке нет места" } else { "Здесь мало места" };
+                                let what = if picker.room.is_none() {
+                                    "На вкладке нет места"
+                                } else {
+                                    "Здесь мало места"
+                                };
                                 said = Some(format!("{what}: нужно {}", millimetres(d.min)));
                             }
                         }
@@ -518,7 +540,10 @@ impl Desk {
                     }
                 }
                 let end = if column > 0 { y + 152.0 } else { y };
-                ui.allocate_rect(Rect::from_min_max(ui.cursor().min, pos2(right.right() - 1.0, end + 2.0)), Sense::hover());
+                ui.allocate_rect(
+                    Rect::from_min_max(ui.cursor().min, pos2(right.right() - 1.0, end + 2.0)),
+                    Sense::hover(),
+                );
             });
         });
         self.card_pictures(ctx, wanted);
@@ -655,7 +680,11 @@ impl Desk {
                 let typed = text.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0);
                 let v = self.tabs.snap(typed / 10.0).max(least[side]);
                 let mut room = Room::of(&it);
-                if side == 0 { room.w = v } else { room.h = v }
+                if side == 0 {
+                    room.w = v
+                } else {
+                    room.h = v
+                }
                 if !self.tabs.inside(room) || !self.tabs.free(room, &it.t, &BTreeSet::from([id.clone()])) {
                     self.say_below("Не помещается: рядом занято", false, env.now);
                 } else if room != Room::of(&it) {
@@ -675,7 +704,13 @@ impl Desk {
 
     fn sim_box(&mut self, ctx: &Context, env: &Env) {
         let t = &env.tints;
-        let height = if self.panel.fold { 44.0 } else if self.panel.height == 0.0 { 560.0 } else { self.panel.height };
+        let height = if self.panel.fold {
+            44.0
+        } else if self.panel.height == 0.0 {
+            560.0
+        } else {
+            self.panel.height
+        };
         let most = env.page.height() - 24.0;
         let size = vec2(378.0, height.min(most));
         let first = self.panel.height == 0.0 && !self.panel.fold;
@@ -709,10 +744,14 @@ impl Desk {
             let middle = head.center().y;
             ui.painter().galley(pos2(rect.left() + 43.0, middle - words.size().y / 2.0), words, t.text);
             let close = pos2(rect.right() - 7.0 - 36.0, middle);
-            if Tool::icon(paint::CROSS, "Закрыть панель").show(ui, ui.scope_id().with("x"), close, t).clicked() {
+            if Tool::icon(paint::CROSS, "Закрыть панель").show(ui, ui.scope_id().with("x"), close, t).clicked()
+            {
                 self.panel.open = false;
             }
-            if Tool::icon(paint::DOWN, "Свернуть").show(ui, ui.scope_id().with("fold"), close - vec2(44.0, 0.0), t).clicked() {
+            if Tool::icon(paint::DOWN, "Свернуть")
+                .show(ui, ui.scope_id().with("fold"), close - vec2(44.0, 0.0), t)
+                .clicked()
+            {
                 self.panel.fold = !self.panel.fold;
             }
             if self.panel.fold {
@@ -1052,7 +1091,8 @@ impl Sheet<'_> {
         }
         let tall = (all.len() as f32 * 28.0 + 8.0).min(260.0);
         let screen = ui.ctx().content_rect();
-        let top = if place.bottom() + tall + 4.0 > screen.bottom() { place.top() - tall - 2.0 } else { place.bottom() + 2.0 };
+        let top =
+            if place.bottom() + tall + 4.0 > screen.bottom() { place.top() - tall - 2.0 } else { place.bottom() + 2.0 };
         let rect = Rect::from_min_size(pos2(place.left(), top), vec2(FIELD, tall));
         let mut chosen = None;
         over(ui.ctx(), "desk-list", Order::Tooltip, rect, |ui| {
@@ -1168,7 +1208,8 @@ impl Sheet<'_> {
             let filter = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
             next += ui.input(|i| {
-                step * (f64::from(i.num_presses(Key::ArrowRight) as u32) - f64::from(i.num_presses(Key::ArrowLeft) as u32))
+                step * (f64::from(i.num_presses(Key::ArrowRight) as u32)
+                    - f64::from(i.num_presses(Key::ArrowLeft) as u32))
             });
         }
         next = (next.clamp(low, high) * 100.0).round() / 100.0;
@@ -1191,7 +1232,8 @@ impl Sheet<'_> {
     fn tick(&mut self, ui: &mut Ui, name: &str, on: bool) -> bool {
         let t = self.t;
         let place = Rect::from_min_size(pos2(self.left, self.y), vec2(314.0, 19.0));
-        let response = ui.interact(place, ui.scope_id().with(name), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let response =
+            ui.interact(place, ui.scope_id().with(name), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
         paint::focus_frame(ui, &response, t);
         let square = Rect::from_min_size(pos2(place.left() + 3.0, place.center().y - 6.5), vec2(13.0, 13.0));
@@ -1224,7 +1266,8 @@ impl Sheet<'_> {
             self.set("t", Some(kind.into()));
         }
         if has("ico") {
-            let all: Vec<(&str, &str)> = data().dicon.iter().map(|(id, name, _)| (id.as_str(), name.as_str())).collect();
+            let all: Vec<(&str, &str)> =
+                data().dicon.iter().map(|(id, name, _)| (id.as_str(), name.as_str())).collect();
             if let Some(icon) = self.list(ui, "Рисунок", &all, &text("ico"), false) {
                 self.set("ico", Some(icon.into()));
             }
@@ -1339,12 +1382,14 @@ impl Sheet<'_> {
         if d.kind == "button" {
             if d.state {
                 let now = it.text("look").or(d.look.as_deref()).unwrap_or("button");
-                if let Some(look) = self.list(ui, "Вид", &[("button", "Кнопка"), ("toggle", "Тумблер")], now, false) {
+                if let Some(look) = self.list(ui, "Вид", &[("button", "Кнопка"), ("toggle", "Тумблер")], now, false)
+                {
                     self.set("look", Some(look.into()));
                 }
             }
             let now = if d.hold || it.flag("hold") { "1" } else { "" };
-            if let Some(hold) = self.list(ui, "Нажатие", &[("", "Щелчок"), ("1", "Удержание")], now, d.hold) {
+            if let Some(hold) = self.list(ui, "Нажатие", &[("", "Щелчок"), ("1", "Удержание")], now, d.hold)
+            {
                 self.set("hold", Some(hold.into()));
             }
         }
@@ -1394,7 +1439,8 @@ impl Sheet<'_> {
             write(ui.painter(), pos2(x, place.center().y), Align2::LEFT_CENTER, word, medium(14.0), t.text);
             x += cross + 8.0;
         }
-        if it.t == "frame" && self.tick(ui, "Двигать вместе с содержимым", it.flag("together")) {
+        if it.t == "frame" && self.tick(ui, "Двигать вместе с содержимым", it.flag("together"))
+        {
             self.set("together", (!it.flag("together")).then(|| true.into()));
         }
         if d.deco() {

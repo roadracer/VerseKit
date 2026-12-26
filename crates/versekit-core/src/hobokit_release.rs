@@ -29,7 +29,7 @@ const KEY: &[u8; 65] = include_bytes!("../hobokit-release-p256.pub");
 const MANIFEST: &str = "hobokit-update.json";
 const SIGNATURE: &str = "hobokit-update.json.sig";
 const LATEST: &str = "https://github.com/roadracer/VerseKit/releases/latest/download";
-const DOWNLOAD: &str = "https://github.com/roadracer/VerseKit/releases/download";
+pub(crate) const DOWNLOAD: &str = "https://github.com/roadracer/VerseKit/releases/download";
 const CDN: &str = "https://release-assets.githubusercontent.com";
 pub const MANIFEST_LIMIT: usize = 2_048;
 pub const ARCHIVE_LIMIT: usize = 128 * 1024 * 1024;
@@ -136,7 +136,8 @@ fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseEr
     Ok(Release { manifest, encoded, signature: sig.try_into().expect("checked signature length") })
 }
 
-fn redirect(location: &str, file: &str) -> Option<String> {
+/// The place a release of the fork sends to for `file`: the release `known` accepts, or the store behind it.
+pub(crate) fn redirect(location: &str, file: &str, known: impl Fn(&str) -> bool) -> Option<String> {
     let location = if location.starts_with("/roadracer/VerseKit/releases/download/") {
         format!("https://github.com{location}")
     } else {
@@ -150,7 +151,7 @@ fn redirect(location: &str, file: &str) -> Option<String> {
     let uri = location.parse::<ureq::http::Uri>().ok()?;
     if let Some(path) = location.strip_prefix(DOWNLOAD).and_then(|path| path.strip_prefix('/')) {
         let (tag, name) = path.split_once('/')?;
-        return (name == file && tag_parts(tag).is_some()).then_some(location);
+        return (name == file && known(tag)).then_some(location);
     }
     let asset_path = location.strip_prefix(CDN)?.strip_prefix("/github-production-release-asset")?;
     let path = asset_path.split('?').next()?;
@@ -193,7 +194,7 @@ fn get(
                     .headers()
                     .get("Location")
                     .and_then(|location| location.to_str().ok())
-                    .and_then(|location| redirect(location, file))
+                    .and_then(|location| redirect(location, file, |tag| tag_parts(tag).is_some()))
                     .ok_or(ReleaseError::Invalid)?;
             }
             404 if missing_is_empty => return Ok(None),
@@ -390,9 +391,20 @@ mod tests {
     #[test]
     fn redirects_stay_on_the_fork_and_its_release_asset_host() {
         let tag = "hobokit-5.13.2-r1";
-        assert!(redirect(&format!("{DOWNLOAD}/{tag}/{MANIFEST}"), MANIFEST).is_some());
-        assert!(redirect(&format!("/roadracer/VerseKit/releases/download/{tag}/{MANIFEST}"), MANIFEST).is_some());
-        assert!(redirect(&format!("{CDN}/github-production-release-asset/42/abcd-ef?token=a%2Bb"), MANIFEST).is_some());
+        assert!(redirect(&format!("{DOWNLOAD}/{tag}/{MANIFEST}"), MANIFEST, |tag| tag_parts(tag).is_some()).is_some());
+        assert!(
+            redirect(&format!("/roadracer/VerseKit/releases/download/{tag}/{MANIFEST}"), MANIFEST, |tag| tag_parts(
+                tag
+            )
+            .is_some())
+            .is_some()
+        );
+        assert!(
+            redirect(&format!("{CDN}/github-production-release-asset/42/abcd-ef?token=a%2Bb"), MANIFEST, |tag| {
+                tag_parts(tag).is_some()
+            })
+            .is_some()
+        );
         for url in [
             "https://release-assets.githubusercontent.com.evil/github-production-release-asset/42/a",
             "https://release-assets.githubusercontent.com@outside.invalid/github-production-release-asset/42/a", // privacy-ok: invalid URL in an allowlist test
@@ -401,7 +413,7 @@ mod tests {
             "https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.2-r1/other.zip",
             "//github.com/roadracer/VerseKit/releases/download/hobokit-5.13.2-r1/hobokit-update.json",
         ] {
-            assert_eq!(redirect(url, MANIFEST), None, "{url}");
+            assert_eq!(redirect(url, MANIFEST, |tag| tag_parts(tag).is_some()), None, "{url}");
         }
     }
 }

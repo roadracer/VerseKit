@@ -265,6 +265,8 @@ impl eframe::App for MainWindow {
     /// back at once.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         versekit_core::deferred::begin_shutdown();
+        // While the graphics are still there: at the end of the thread they may be gone already.
+        versekit_ui::desk::forget();
     }
 
     /// Runs for a window out of sight too (no frame of its page does): the end the watch of a hidden window asked

@@ -10,8 +10,7 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Id, Mesh, Painter, Pos2, Rect, Response,
-    Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, Vec2, WidgetInfo, Role, pos2,
-    vec2,
+    Role, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::draw::{Colors, rgb};
@@ -182,7 +181,12 @@ pub fn dashed(painter: &Painter, rect: Rect, color: Color32) {
     let r = rect.shrink(0.5);
     let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
     for side in 0..4 {
-        painter.extend(Shape::dashed_line(&[corners[side], corners[(side + 1) % 4]], Stroke::new(1.0, color), 3.0, 3.0));
+        painter.extend(Shape::dashed_line(
+            &[corners[side], corners[(side + 1) % 4]],
+            Stroke::new(1.0, color),
+            3.0,
+            3.0,
+        ));
     }
 }
 

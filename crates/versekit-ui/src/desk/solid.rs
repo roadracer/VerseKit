@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui_wgpu::{RenderState, wgpu};
 use eframe::wgpu::util::DeviceExt as _;
 use egui::{Context, TextureId};
+use versekit_core::hobokit_models;
 use versekit_core::holo::{self, POINT};
 use versekit_core::outfit::{Kit, Outfit};
 
@@ -138,8 +139,8 @@ impl Mesh {
         }
     }
 
-    /// Boxes for the legs of a ship whose model has none.
-    fn legs(places: &[[f32; 3]]) -> Mesh {
+    /// Boxes for the legs of a ship whose model has none, `size` times two metres high.
+    fn legs(places: &[[f32; 3]], size: f32) -> Mesh {
         let mut mesh = Mesh::default();
         for [x, z, y] in places.iter().copied() {
             for (middle, half) in [
@@ -148,7 +149,9 @@ impl Mesh {
                 ([x, y + 1.5, z], [0.22, 0.6, 0.22]),
                 ([x, y + 1.05, z + 0.34], [0.08, 0.5, 0.08]),
             ] {
-                mesh.cube(middle, half);
+                let from = [x, y, z];
+                let middle = std::array::from_fn(|axis| from[axis] + (middle[axis] - from[axis]) * size);
+                mesh.cube(middle, half.map(|half| half * size));
             }
         }
         mesh
@@ -203,14 +206,25 @@ impl Read {
         let scale = (21.6 / size[2]).min(18.0 / size[0]);
         let mut middle: [f32; 3] = std::array::from_fn(|i| (body.low[i] + body.high[i]) / 2.0);
         middle[1] -= 0.3 / scale;
-        let (mut gear, mut rise) = (None, 0.0);
+        let (gear, rise);
         if let Some(legs) = legs_of(name) {
-            (gear, rise) = (Some(Mesh::legs(legs)), 2.0);
+            (gear, rise) = (Some(Mesh::legs(legs, 1.0)), 2.0);
         } else if let Some(model) = holo::load(&format!("{name}_gear")) {
             let mut mesh = Mesh::of(&[model]);
             rise = ((body.low[1] - mesh.low[1]) * scale).max(0.6) * 1.1;
             mesh.settle(middle, scale);
             gear = Some(mesh);
+        } else {
+            // Plain legs under the hull, as large as they are on the ships above.
+            let long = 1.0 / scale;
+            let (wide, front, back) = (size[0] * 0.12, middle[2] - size[2] * 0.24, middle[2] + size[2] * 0.14);
+            let low = body.low[1] - 0.9 * long;
+            let mut mesh = Mesh::legs(
+                &[[middle[0], front, low], [middle[0] + wide, back, low], [middle[0] - wide, back, low]],
+                long,
+            );
+            mesh.settle(middle, scale);
+            (gear, rise) = (Some(mesh), 2.0);
         }
         body.settle(middle, scale);
         let half = size.map(|v| f64::from(v * scale / 2.0));
@@ -272,10 +286,17 @@ struct Stage {
     /// The next outfit, while it is read; the one before stays until then.
     next: Option<Receiver<Option<Read>>>,
     targets: HashMap<String, Target>,
+    /// The packs of models that had arrived when the last one was looked for.
+    arrived: u64,
 }
 
 thread_local! {
     static STAGE: RefCell<Option<Stage>> = const { RefCell::new(None) };
+}
+
+/// Lets go of the renderer and all that was drawn with it, before the window ends.
+pub fn forget() {
+    STAGE.with_borrow_mut(|stage| *stage = None);
 }
 
 /// Takes the renderer of the window.
@@ -310,10 +331,16 @@ fn pilot_in(outfit: &Outfit) -> Option<Read> {
     Read::pilot(&models)
 }
 
+/// A model that is not here yet is still on its way while the pack of them is fetched.
+fn coming(model: Model) -> Model {
+    if model == Model::Missing && hobokit_models::progress().is_some() { Model::Reading } else { model }
+}
+
 /// The model of the ship `class`; read when it is asked for the first time.
 pub fn ship(ctx: &Context, class: &str) -> Model {
     STAGE.with_borrow_mut(|stage| {
         let Some(stage) = stage else { return Model::Missing };
+        stage.look_for_models(ctx);
         let now = Instant::now();
         if !stage.ships.contains_key(class) {
             if stage.ships.len() >= SHIPS
@@ -329,7 +356,7 @@ pub fn ship(ctx: &Context, class: &str) -> Model {
         let device = stage.state.device.clone();
         let Some(kept) = stage.ships.get_mut(class) else { return Model::Missing };
         kept.used = now;
-        kept.place.look(&device)
+        coming(kept.place.look(&device))
     })
 }
 
@@ -337,6 +364,7 @@ pub fn ship(ctx: &Context, class: &str) -> Model {
 pub fn pilot(ctx: &Context, outfit: &Outfit) -> Model {
     STAGE.with_borrow_mut(|stage| {
         let Some(stage) = stage else { return Model::Missing };
+        stage.look_for_models(ctx);
         let device = stage.state.device.clone();
         if stage.pilot.is_none() || (stage.outfit != *outfit && !outfit.is_empty() && stage.next.is_none()) {
             stage.outfit = outfit.clone();
@@ -355,7 +383,7 @@ pub fn pilot(ctx: &Context, outfit: &Outfit) -> Model {
                 stage.targets.values_mut().for_each(|target| target.scene.clear());
             }
         }
-        stage.pilot.as_mut().map_or(Model::Missing, |place| place.look(&device))
+        coming(stage.pilot.as_mut().map_or(Model::Missing, |place| place.look(&device)))
     })
 }
 
@@ -409,6 +437,18 @@ impl Thing {
 }
 
 impl Stage {
+    /// Has the models fetched when they are not here, and forgets what was looked for in vain once they came.
+    fn look_for_models(&mut self, ctx: &Context) {
+        let told = ctx.clone();
+        hobokit_models::want(move || told.request_repaint());
+        let arrived = hobokit_models::arrived();
+        if self.arrived != arrived {
+            self.arrived = arrived;
+            self.ships.clear();
+            self.pilot = None;
+        }
+    }
+
     fn new(state: RenderState) -> Stage {
         let device = &state.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -483,6 +523,7 @@ impl Stage {
             outfit: Outfit::default(),
             next: None,
             targets: HashMap::new(),
+            arrived: hobokit_models::arrived(),
         }
     }
 

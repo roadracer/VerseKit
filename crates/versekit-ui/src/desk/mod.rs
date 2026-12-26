@@ -21,7 +21,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use paint::{MEDIUM, SEMI};
 pub use page::{Asked, Desk, Feed};
-pub use solid::remember;
+pub(crate) use paint::{MEDIUM, SEMI};
+pub use solid::{forget, remember};
 pub use tabs::SETTING;

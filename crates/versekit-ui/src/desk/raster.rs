@@ -40,10 +40,39 @@ fn fonts() -> &'static usvg::FontdbResolver {
     })
 }
 
+/// How much wider a browser on Windows draws letters of a colour on a dark ground, in pixels: the lighter, the more.
+fn wider(color: &str) -> f64 {
+    let part = |at: usize| color.get(at..at + 2).and_then(|two| u8::from_str_radix(two, 16).ok()).map(f64::from);
+    let (Some(r), Some(g), Some(b)) = (part(1), part(3), part(5)) else { return 0.0 };
+    (0.34 - (237.0 - (0.299 * r + 0.587 * g + 0.114 * b)) * 0.004).clamp(0.0, 0.36)
+}
+
+/// The letters as the approved page shows them: a little stronger, and an arrow from Windows instead of the shorter
+/// one of our own file.
+fn letters(svg: &str, scale: f64) -> String {
+    let mut out = String::with_capacity(svg.len() + 256);
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text ") {
+        let (before, text) = rest.split_at(start);
+        out.push_str(before);
+        let Some((open, more)) = text.split_once('>') else { break };
+        let words = more.split('<').next().unwrap_or_default();
+        let fill = open.split_once("fill=\"").and_then(|(_, fill)| fill.split('"').next()).unwrap_or("none");
+        let arrow = !words.is_empty() && words.chars().all(|ch| matches!(ch, '\u{2190}'..='\u{2193}'));
+        let open =
+            if arrow { open.replace("font-family='\"Exo 2\"'", "font-family='Arial, \"Exo 2\"'") } else { open.into() };
+        out.push_str(&format!("{open} stroke=\"{fill}\" stroke-width=\"{:.3}\">", wider(fill) / scale.max(0.1)));
+        rest = more;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What `svg` draws in a room of `size`, as `pixels`.
 pub fn picture(svg: &str, size: [f64; 2], pixels: [usize; 2]) -> Option<ColorImage> {
     let resolvers = usvg::Resolvers { font: fonts(), ..usvg::Resolvers::default() };
     let [w, h] = size;
+    let svg = letters(svg, pixels[0] as f64 / w);
     let whole = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\">{svg}</svg>"
     );

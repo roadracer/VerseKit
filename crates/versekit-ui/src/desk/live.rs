@@ -228,7 +228,8 @@ impl Live {
             s.n.insert("qtDist".into(), 0.0);
         }
         if let Some(path) = text("ort") {
-            let places: Vec<&str> = path.split(PLACE_SEPARATOR).map(str::trim).filter(|place| !place.is_empty()).collect();
+            let places: Vec<&str> =
+                path.split(PLACE_SEPARATOR).map(str::trim).filter(|place| !place.is_empty()).collect();
             if let (Some(system), Some(place)) = (places.first(), places.last()) {
                 s.t.insert("system".into(), system.to_string());
                 s.t.insert("place".into(), place.to_string());

@@ -11,8 +11,8 @@ use egui::{
 };
 
 use super::boxes::Pop;
-use super::paint::{self, faint, symbol};
 use super::page::{Desk, Env};
+use super::paint::{self, faint, symbol};
 use super::raster::picture;
 use super::state::{Item, def};
 use super::tabs::{Room, min_of, rot_step};
@@ -20,11 +20,31 @@ use super::tabs::{Room, min_of, rot_step};
 /// What the pointer drags while the layout is edited.
 pub(super) enum Drag {
     None,
-    Move { start: Pos2, moved: bool, ids: BTreeSet<String>, again: Option<String> },
-    Size { id: String, edge: Edge, start: Pos2, from: Room, now: Room, free: bool },
-    Lasso { start: Pos2, moved: bool, base: BTreeSet<String> },
+    Move {
+        start: Pos2,
+        moved: bool,
+        ids: BTreeSet<String>,
+        again: Option<String>,
+    },
+    Size {
+        id: String,
+        edge: Edge,
+        start: Pos2,
+        from: Room,
+        now: Room,
+        free: bool,
+    },
+    Lasso {
+        start: Pos2,
+        moved: bool,
+        base: BTreeSet<String>,
+    },
     /// A card of the window of elements.
-    Card { kind: &'static str, start: Pos2, moved: bool },
+    Card {
+        kind: &'static str,
+        start: Pos2,
+        moved: bool,
+    },
 }
 
 impl Drag {
@@ -293,8 +313,9 @@ impl Desk {
         }
         let first = if bar.inside { bar.rect.min } else { bar.rect.min + vec2(3.0, 3.0) };
         let turn = format!("Повернуть на {}°", rot_step(it));
-        for (at, (name, icon)) in
-            [(turn.as_str(), paint::TURN), ("Настроить", paint::GEAR), ("Удалить", paint::TRASH)].into_iter().enumerate()
+        for (at, (name, icon)) in [(turn.as_str(), paint::TURN), ("Настроить", paint::GEAR), ("Удалить", paint::TRASH)]
+            .into_iter()
+            .enumerate()
         {
             if at == 0 && !near {
                 continue;
@@ -331,7 +352,11 @@ impl Desk {
         }
         self.pop = Pop::None;
         self.tabs.remove(ids);
-        let text = if ids.len() > 1 { format!("Удалено элементов: {}", ids.len()) } else { "Элемент удалён".into() };
+        let text = if ids.len() > 1 {
+            format!("Удалено элементов: {}", ids.len())
+        } else {
+            "Элемент удалён".into()
+        };
         self.say_below(text, true, now);
     }
 
@@ -428,9 +453,8 @@ impl Desk {
                     let all = picked.iter().map(|it| of(it));
                     if most { all.fold(f64::MIN, f64::max) } else { all.fold(f64::MAX, f64::min) }
                 };
-                let step = |by: f32, cell: f64, low: f64, high: f64| {
-                    self.tabs.snap(f64::from(by) / cell).min(high).max(low)
-                };
+                let step =
+                    |by: f32, cell: f64, low: f64, high: f64| self.tabs.snap(f64::from(by) / cell).min(high).max(low);
                 let dx = step(by.x, env.cell.0, -edge(|it| it.x, false), cols - edge(|it| it.x + it.w, true));
                 let dy = step(by.y, env.cell.1, -edge(|it| it.y, false), rows - edge(|it| it.y + it.h, true));
                 let mut free = true;

@@ -235,7 +235,10 @@ fn escape_closes_what_is_open_first_then_the_choice_then_the_editing() {
         key(&mut drill, Key::Escape, true, false);
         key(&mut drill, Key::Escape, false, false);
         let desk = &drill.state().desk;
-        assert_eq!((!matches!(desk.pop, super::boxes::Pop::None), desk.tabs.picked.len(), desk.tabs.edit), (popped, picked, edit));
+        assert_eq!(
+            (!matches!(desk.pop, super::boxes::Pop::None), desk.tabs.picked.len(), desk.tabs.edit),
+            (popped, picked, edit)
+        );
     }
 }
 

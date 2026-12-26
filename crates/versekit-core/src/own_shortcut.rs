@@ -30,10 +30,10 @@ use windows::Win32::System::Com::{
     IPersistFile, STGM_READWRITE,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
-    SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
+    FOLDERID_Desktop, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM,
+    SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, Result};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result};
 
 const FORMER: &str = "VerseKit.lnk";
 const NOW: &str = "HoboKit.lnk";
@@ -44,9 +44,18 @@ const SYMBOL: i32 = -1;
 
 /// The desktop of this user, also where it was moved (OneDrive).
 pub fn desktop() -> Option<PathBuf> {
-    // SAFETY: the id is a constant; the text returned is ours and freed after it was copied.
+    known(&FOLDERID_Desktop)
+}
+
+/// Where Windows keeps the shortcuts pinned to the taskbar.
+pub fn taskbar() -> Option<PathBuf> {
+    Some(known(&FOLDERID_RoamingAppData)?.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
+}
+
+fn known(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: the id lives through the call; the text returned is ours and freed after it was copied.
     unsafe {
-        let text = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let path = text.to_string().ok();
         CoTaskMemFree(Some(text.as_ptr().cast()));
         path.map(PathBuf::from)
@@ -76,6 +85,31 @@ pub fn rename_former(folder: &Path, program: &Path) -> bool {
         return false;
     }
     std::fs::remove_file(&former).is_ok()
+}
+
+/// Gives the shortcuts in `folder` that start `program` its symbol of now; how many had another. A pinned one keeps
+/// the picture from the day it was pinned otherwise, whatever the program file holds. One with a symbol the player
+/// chose stays as it is.
+pub fn dress_pinned(folder: &Path, program: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    let _com = Com::start();
+    let mut dressed = 0;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if !path.extension().is_some_and(|end| end.eq_ignore_ascii_case("lnk")) {
+            continue;
+        }
+        let Ok(link) = Link::open(&path) else { continue };
+        if link.starts(program)
+            && link.wears_former(program)
+            && link.dress(program).and_then(|()| link.save(&path)).is_ok()
+        {
+            dressed += 1;
+            let name = HSTRING::from(path.as_os_str());
+            // SAFETY: the name lives through the call.
+            unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(name.as_ptr().cast()), None) };
+        }
+    }
+    dressed
 }
 
 /// Has the shell read the pictures of the program file again.
@@ -139,6 +173,18 @@ impl Link {
             _ => false,
         };
         read && arguments.trim().is_empty() && !path.is_empty() && same(Path::new(&path))
+    }
+
+    /// Whether it shows the program file by a place in it, the way Windows and the versions before set it.
+    fn wears_former(&self, program: &Path) -> bool {
+        let mut file = [0u16; 1024];
+        let mut index = 0;
+        // SAFETY: the text lives through the call.
+        if unsafe { self.0.GetIconLocation(&mut file, &mut index) }.is_err() {
+            return false;
+        }
+        let file = text(&file);
+        file.is_empty() || (index != SYMBOL && Path::new(&file).canonicalize().ok() == program.canonicalize().ok())
     }
 
     /// The symbol of the program, unless the player gave the shortcut one of another file, and the text on hover.
@@ -209,6 +255,12 @@ mod tests {
         // SAFETY: the field lives through the call.
         unsafe { link.0.GetDescription(&mut about) }.expect("text");
         assert!(link.starts(&own) && text(&about) == ABOUT);
+        // Pinned: a symbol by place is exchanged once, one of another program or of the player stays.
+        let bar = desktop.join("bar");
+        std::fs::create_dir(&bar).expect("folder");
+        shortcut(&bar.join("a.lnk"), &own, "");
+        shortcut(&bar.join("b.lnk"), &other, "");
+        assert_eq!((dress_pinned(&bar, &own), dress_pinned(&bar, &own)), (1, 0));
         // Both there: the old one goes. A foreign HoboKit.lnk keeps its name and the old one stays.
         shortcut(&former, &own, "");
         assert!(rename_former(&desktop, &own) && !former.exists());

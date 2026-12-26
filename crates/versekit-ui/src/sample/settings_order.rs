@@ -405,7 +405,19 @@ fn the_new_pages_of_the_settings_draw_their_rows() {
             ][..],
         ),
         ("hf_streamdeck", &["s_ov_gruppe_kuerzel", "s_hk_bild", "s_sg_bild_wartezeit", "s_reiter_streamdeck"][..]),
-        ("hf_spieldaten", &["tm_titel", "s_sp_telemetrie", "hf_erkennung", "s_takt", "hf_ordner"][..]),
+        (
+            "hf_spieldaten",
+            &[
+                "tm_titel",
+                "s_sp_telemetrie",
+                "tp_schritt",
+                "tp_alarm",
+                "tp_folgen",
+                "hf_erkennung",
+                "s_takt",
+                "hf_ordner",
+            ][..],
+        ),
         ("hf_verbindungen", &["k_basetool_verbindung", "s_os_seite", "s_dienste"][..]),
         ("s_dienste", &["s_uex_token", "s_scmdb"][..]),
     ] {
