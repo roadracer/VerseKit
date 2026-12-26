@@ -94,7 +94,7 @@ impl Operations {
                             ui.small("Нет телеметрии");
                         }
                     });
-                    if col.interact(frame.response.rect, col.id().with(&v.key), egui::Sense::click()).clicked() {
+                    if col.interact(frame.response.rect, col.scope_id().with(&v.key), egui::Sense::click()).clicked() {
                         self.fleet_ship = v.key.clone();
                     }
                 }
