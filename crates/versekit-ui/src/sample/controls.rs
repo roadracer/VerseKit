@@ -3303,7 +3303,15 @@ pub(in crate::sample) mod tests {
         bench.page.go_to("hf_overlay");
         let _ = bench.settle();
         bench.click(&t("h_ov_log"));
-        bench.click(&t("h_ov_notes"));
+        // The sidebar also has a Notes link; the settings row is the one inside the page.
+        let notes = bench
+            .settle()
+            .into_iter()
+            .filter(|(text, _)| text == &t("h_ov_notes"))
+            .map(|(_, pos)| pos)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        bench.click_at(notes);
         #[cfg(windows)]
         bench.click(&t("ov_ga_title"));
         bench.click(&t("h_ov_all"));
