@@ -610,6 +610,8 @@ pub struct OverlayApp {
     group_windows: Vec<pane_window::PaneWindow>,
     /// The player places the windows of the groups.
     placing_groups: bool,
+    /// Where the windows of the groups stood before each move while the player places them.
+    places_before: Vec<(u16, versekit_core::overlay_tabs::Window)>,
     /// The memos over the game: a window of its own for each, never inside the overlay.
     sticky: memo_window::MemoWindows,
     /// The reader of the game telemetry, while the dashboard is on; it asks this switch before each connection.
@@ -3101,7 +3103,20 @@ impl OverlayApp {
         for ((pane, group), step) in pane_steps {
             if let Some(rect) = step.store {
                 let window = versekit_core::overlay_tabs::Window { rect, out: true };
+                if let Some(number) = group
+                    && let Some(before) = self.settings.panes.group(number)
+                    && before != window
+                {
+                    self.places_before.push((number, before));
+                }
                 self.keep_window(pane, group, window);
+            }
+            if step.undo
+                && let Some(number) = group
+                && let Some(at) = self.places_before.iter().rposition(|(moved, _)| *moved == number)
+            {
+                let (_, before) = self.places_before.remove(at);
+                self.keep_window(pane, group, before);
             }
             if step.put_back {
                 match group {
@@ -3116,6 +3131,7 @@ impl OverlayApp {
             }
             if step.edit {
                 self.placing_groups = !self.placing_groups;
+                self.places_before.clear();
             }
             if let Some(index) = step.preset {
                 self.choose_preset(index);
@@ -4352,6 +4368,7 @@ impl OverlayApp {
             pane_windows: Vec::new(),
             group_windows: Vec::new(),
             placing_groups: false,
+            places_before: Vec::new(),
             telemetry: None,
             telemetry_allowed: Arc::new(AtomicBool::new(false)),
             telemetry_pace: Arc::default(),

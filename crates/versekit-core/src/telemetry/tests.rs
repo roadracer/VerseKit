@@ -1570,3 +1570,59 @@ fn the_guard_of_a_button_is_saved_with_the_preset() {
     assert_eq!(Guard::of("spaeter"), Guard::Cover);
     assert!(Guard::ALL.into_iter().all(|guard| Guard::of(guard.saved()) == guard));
 }
+
+/// Several tiles are made alike and put side by side, in their order, whatever stood before them; a pinned one stays.
+#[test]
+fn picked_tiles_are_made_alike_and_stand_side_by_side() {
+    use super::board::{Alike, Kind, Preset};
+    let mut preset = Preset::shipped(Kind::Own);
+    for key in ["schilde", "tempo", "ort", "@v_lights", "quantum"] {
+        assert!(preset.show(key));
+    }
+    preset.tile_mut("ort").expect("a tile").cells = (3, 2);
+    preset.tile_mut("quantum").expect("a tile").pinned = true;
+    let ids = ["ort", "schilde", "@v_lights", "quantum"].map(String::from);
+    preset.make_alike(&ids, Alike::Width);
+    let cells = |preset: &Preset, id: &str| preset.tile(id).expect("a tile").cells;
+    assert_eq!((cells(&preset, "schilde"), cells(&preset, "@v_lights")), ((3, 1), (3, 1)));
+    assert_eq!((cells(&preset, "quantum"), cells(&preset, "tempo")), ((1, 1), (1, 1)));
+    preset.make_alike(&ids, Alike::Height);
+    assert_eq!(cells(&preset, "schilde"), (3, 2));
+    preset.make_alike(&ids, Alike::Together);
+    let order: Vec<String> = preset.tiles.iter().map(super::board::Tile::id).collect();
+    assert_eq!(order, ["tempo", "ort", "schilde", "@v_lights", "quantum"]);
+}
+
+/// A group goes to another preset with all it holds and gets names of its own there; a copy has no window yet.
+#[test]
+fn tiles_go_to_another_preset_moved_or_copied() {
+    use super::board::{Board, Kind, place_kept};
+    let mut board = Board::shipped();
+    let (from, to) = (1, board.add_own("Пульт").expect("room"));
+    let group = board.presets[from].put_in_group("tempo", None).expect("a group");
+    board.presets[from].tile_mut(&group).expect("a group").window = 7;
+    assert!(board.presets[to].show("tempo"));
+    let before = board.clone();
+    let ids = [group.clone()];
+    let copied = board.send(from, &ids, to, true);
+    assert_eq!(board.presets[from], before.presets[from]);
+    let copy = board.presets[to].tile(&copied[0]).expect("the copy").clone();
+    assert_eq!((copy.window, copy.inside[0].id()), (0, "tempo#2".to_string()));
+    let mut board = before.clone();
+    let moved = board.send(from, &ids, to, false);
+    assert!(board.presets[from].tile(&group).is_none());
+    assert_eq!(board.presets[to].tile(&moved[0]).expect("the group").window, 7);
+    assert!(board.send(from, &ids, from, true).is_empty() && board.send(from, &ids, 99, true).is_empty());
+
+    // A step back takes over other presets: a shipped one gone with it does not come back by itself.
+    let ground = before.presets.iter().position(|preset| preset.kind == Kind::Ground).expect("shipped");
+    let mut fewer = before.presets.clone();
+    fewer.remove(ground);
+    assert_eq!(place_kept(&before.presets, &fewer, to), to - 1);
+    let mut board = before.clone();
+    board.replace(fewer);
+    let read = Board::of_value(Some(&board.to_value()));
+    assert!(!read.presets.iter().any(|preset| preset.kind == Kind::Ground));
+    board.replace(before.presets.clone());
+    assert_eq!(Board::of_value(Some(&board.to_value())).presets, before.presets);
+}
