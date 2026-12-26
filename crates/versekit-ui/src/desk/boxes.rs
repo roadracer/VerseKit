@@ -206,7 +206,7 @@ impl Desk {
         let t = &env.tints;
         paint::frame(ui.painter(), rect, 5.0, t.field, Stroke::new(1.0, t.acc));
         let field = TextEdit::singleline(text).char_limit(24).font(semi(15.0)).text_color(t.text);
-        let response = written(ui, rect, field, "Название вкладки");
+        let response = written(ui, rect, field, "Название вкладки", t);
         if std::mem::take(first) {
             response.request_focus();
             select_all(ui.ctx(), response.id, text.chars().count());
@@ -226,25 +226,27 @@ impl Desk {
         };
         let (text, undo) = (toast.text.clone(), toast.undo);
         let t = &env.tints;
+        // Dark letters on a light ground come out heavier than light ones.
+        let ink = faint(t.bg, 0.88);
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("desk-toast")));
         let button = if undo { wide(&painter, "Отменить", semi(14.0)) + 12.0 } else { 0.0 };
-        let written = paint::line(&painter, &text, semi(14.0), t.bg, env.page.width() * 0.8 - 32.0 - button);
+        let written = paint::line(&painter, &text, semi(14.0), ink, env.page.width() * 0.8 - 32.0 - button);
         let size = vec2(written.size().x + 32.0 + button, 37.0);
-        let rect =
-            Rect::from_min_size(pos2(env.page.center().x - size.x / 2.0, env.page.bottom() - 18.0 - size.y), size);
+        // In the middle of the window, with the menu.
+        let middle = ctx.content_rect().center().x.max(env.page.left() + size.x / 2.0 + 8.0);
+        let rect = Rect::from_min_size(pos2(middle - size.x / 2.0, env.page.bottom() - 18.0 - size.y), size);
         painter.add(shadow(rect, 8, 10, 30, 0xaa));
         paint::frame(&painter, rect, 8.0, t.text, Stroke::NONE);
-        painter.galley(pos2(rect.left() + 16.0, rect.center().y - written.size().y / 2.0), written, t.bg);
+        painter.galley(pos2(rect.left() + 16.0, rect.center().y - written.size().y / 2.0), written, ink);
         ctx.accesskit_node_builder(Id::unique("desk-toast"), |node| node.set_label(text.as_str()));
         if undo {
             let place =
                 Rect::from_min_max(pos2(rect.right() - 16.0 - button + 12.0, rect.top()), rect.max - vec2(16.0, 0.0));
+            // Written with the ground: an area of its own may come to lie under it.
+            write(&painter, place.center(), Align2::CENTER_CENTER, "Отменить", semi(14.0), ink);
+            painter.hline(place.x_range(), place.center().y + 8.0, Stroke::new(1.0, ink));
             let clicked = over(ctx, "desk-toast-undo", Order::Tooltip, place, |ui| {
-                let clicked = paint::area(ui, ui.scope_id().with("undo"), place, "Отменить", t).clicked();
-                write(ui.painter(), place.center(), Align2::CENTER_CENTER, "Отменить", semi(14.0), t.bg);
-                let y = place.center().y + 8.0;
-                ui.painter().hline(place.x_range(), y, Stroke::new(1.0, t.bg));
-                clicked
+                paint::area(ui, ui.scope_id().with("undo"), place, "Отменить", t).clicked()
             });
             if clicked {
                 self.toast = None;
@@ -298,9 +300,9 @@ impl Desk {
                 if let Some(icon) = row.icon {
                     symbol(ui.painter(), pos2(place.left() + 20.0, middle), icon, 20.0, t.text);
                 }
-                let words = pos2(place.left() + 40.0, middle);
+                let words = pos2(place.left() + 40.0, middle - 1.0);
                 write(ui.painter(), words, Align2::LEFT_CENTER, &row.text, medium(14.0), t.text);
-                let note = pos2(place.right() - 10.0, middle);
+                let note = pos2(place.right() - 10.0, middle - 1.0);
                 write(ui.painter(), note, Align2::RIGHT_CENTER, &row.note, medium(12.0), t.mute);
                 if response.clicked() {
                     chosen = Some(row.act.clone());
@@ -380,15 +382,15 @@ impl Desk {
         over(ctx, "desk-picker", Order::Foreground, rect, |ui| {
             ground(ui, rect, 10, t);
             // The search above.
-            let bar = Rect::from_min_size(rect.min, vec2(size.x, 54.0));
+            let bar = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(size.x, 54.0));
             let field =
-                Rect::from_min_max(bar.min + vec2(13.0, 9.0), pos2(bar.right() - 13.0 - 36.0 - 10.0, bar.top() + 45.0));
+                Rect::from_min_max(bar.min + vec2(13.0, 8.5), pos2(bar.right() - 13.0 - 36.0 - 10.0, bar.top() + 44.5));
             paint::frame(ui.painter(), field, 7.0, t.field, Stroke::new(1.0, t.line2));
             let edit = TextEdit::singleline(&mut picker.words)
                 .font(medium(14.0))
                 .text_color(t.text)
                 .hint_text(egui::RichText::new("Поиск").font(medium(14.0)).color(t.mute));
-            let search = written(ui, field, edit, "Поиск элемента");
+            let search = written(ui, field, edit, "Поиск элемента", t);
             if std::mem::take(&mut picker.first) {
                 search.request_focus();
             }
@@ -439,9 +441,12 @@ impl Desk {
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(right).id_salt("cards"));
             inner.set_clip_rect(right);
             let salt = (picker.cat.clone(), words.clone());
+            let scrolls = bar_of_scrolling(&mut inner, t);
             ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(&mut inner, |ui| {
                 let origin = ui.cursor().min + vec2(12.0, 12.0);
-                let width = (right.width() - 24.0 - 20.0) / 3.0;
+                // The bar takes its room only where there is something to scroll.
+                let full = list.len().div_ceil(3) as f32 * 152.0 + 14.0 > right.height() || grouped;
+                let width = (right.width() - 24.0 - 20.0 - if full { scrolls } else { 0.0 }) / 3.0;
                 if list.is_empty() {
                     let text = if words.is_empty() {
                         "Всё подходящее уже на вкладке"
@@ -541,7 +546,7 @@ impl Desk {
                 }
                 let end = if column > 0 { y + 152.0 } else { y };
                 ui.allocate_rect(
-                    Rect::from_min_max(ui.cursor().min, pos2(right.right() - 1.0, end + 2.0)),
+                    Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right(), end + 2.0)),
                     Sense::hover(),
                 );
             });
@@ -627,7 +632,7 @@ impl Desk {
                 };
                 act = sheet.fill(ui, &it, d, &mut props.label, &mut props.sizes);
                 end = sheet.y - 7.0 + 14.0 - top.y;
-                ui.allocate_rect(Rect::from_min_size(top, vec2(room.width(), end)), Sense::hover());
+                ui.allocate_rect(Rect::from_min_size(top, vec2(ui.max_rect().width(), end)), Sense::hover());
             });
         });
         if (props.height - end - 2.0).abs() > 0.5 {
@@ -761,11 +766,12 @@ impl Desk {
             let room = Rect::from_min_max(head.left_bottom() + vec2(1.0, 0.0), rect.max - vec2(1.0, 1.0));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room).id_salt("sim"));
             inner.set_clip_rect(room);
+            bar_of_scrolling(&mut inner, t);
             ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
                 let top = ui.cursor().min;
                 let bottom = self.sim_rows(ui, env, top + vec2(14.0, 10.0));
                 end = bottom + 14.0 - top.y;
-                ui.allocate_rect(Rect::from_min_size(top, vec2(room.width(), end)), Sense::hover());
+                ui.allocate_rect(Rect::from_min_size(top, vec2(ui.max_rect().width(), end)), Sense::hover());
             });
         });
         if !self.panel.fold && end > 0.0 && (self.panel.height - end - 44.0).abs() > 0.5 {
@@ -1020,13 +1026,32 @@ fn chip(ui: &Ui, t: &Tints, at: Pos2, text: &str, on: bool) -> (Response, f32) {
 }
 
 /// A field to write in, its text in the middle of `rect`.
-fn written(ui: &mut Ui, rect: Rect, field: TextEdit, name: &str) -> Response {
+fn written(ui: &mut Ui, rect: Rect, field: TextEdit, name: &str, t: &Tints) -> Response {
     let inner = Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, rect.height() - 4.0));
     let field = field.frame(egui::Frame::NONE).margin(egui::Margin::ZERO).align(egui::Align2::LEFT_CENTER);
     let response = ui.put(inner, field.desired_width(inner.width()).min_size(inner.size()));
     let spoken = name.to_string();
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(spoken));
+    if response.has_focus() {
+        let stroke = Stroke::new(2.0, t.acc);
+        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(8), stroke, StrokeKind::Outside);
+    }
     response
+}
+
+/// A bar that stands beside what scrolls, in the colours of the page; how much room it takes.
+fn bar_of_scrolling(ui: &mut Ui, t: &Tints) -> f32 {
+    let mut style = egui::style::ScrollStyle::solid();
+    (style.bar_width, style.bar_inner_margin, style.bar_outer_margin) = (9.0, 3.0, 3.0);
+    ui.spacing_mut().scroll = style;
+    ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (look, tint) in
+        [(&mut widgets.inactive, t.line2), (&mut widgets.hovered, t.line3), (&mut widgets.active, t.line3)]
+    {
+        look.bg_fill = tint;
+    }
+    15.0
 }
 
 fn select_all(ctx: &Context, id: Id, count: usize) {
@@ -1165,14 +1190,20 @@ impl Sheet<'_> {
         }
         if *self.open == Some(name) {
             let screen = ui.ctx().content_rect();
-            let y = if rect.bottom() + 250.0 > screen.bottom() { rect.top() - 246.0 } else { rect.bottom() + 4.0 };
-            let window = Rect::from_min_size(pos2(rect.right() - 220.0, y), vec2(220.0, 242.0));
+            let y = if rect.bottom() + 280.0 > screen.bottom() { rect.top() - 272.0 } else { rect.bottom() + 4.0 };
+            let window = Rect::from_min_size(pos2(rect.right() - 220.0, y), vec2(220.0, 268.0));
             let changed = over(ui.ctx(), "desk-colour", Order::Tooltip, window, |ui| {
                 ui.painter().add(shadow(window, 6, 6, 18, 0xaa));
                 paint::frame(ui.painter(), window, 6.0, t.field, Stroke::new(1.0, t.line2));
-                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(window.shrink(10.0)));
-                inner.set_width(200.0);
-                inner.spacing_mut().slider_width = 200.0;
+                // Its first row, the numbers of the channels, lies above the edge: it asks for more room than there is.
+                let (row, gap) = (18.0, 6.0);
+                let room = Rect::from_min_max(window.min + vec2(10.0, 10.0 - row - gap), window.max - vec2(10.0, 10.0));
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                inner.set_clip_rect(window.shrink2(vec2(1.0, 8.0)));
+                inner.style_mut().override_text_style = Some(egui::TextStyle::Small);
+                let spacing = inner.spacing_mut();
+                (spacing.slider_width, spacing.interact_size.y) = (200.0, row);
+                (spacing.item_spacing.y, spacing.button_padding.y) = (gap, 0.0);
                 egui::color_picker::color_picker_color32(&mut inner, &mut own, egui::color_picker::Alpha::Opaque)
             });
             if changed {
@@ -1359,7 +1390,7 @@ impl Sheet<'_> {
             let hint = egui::RichText::new("Без подписи").font(medium(14.0)).color(t.mute);
             let field =
                 TextEdit::singleline(label).char_limit(40).font(medium(14.0)).text_color(t.text).hint_text(hint);
-            if written(ui, place, field, "Подпись").changed() {
+            if written(ui, place, field, "Подпись", self.t).changed() {
                 self.set("label", Some(label.clone().into()));
             }
         }
@@ -1431,7 +1462,7 @@ impl Sheet<'_> {
             let rect = Rect::from_min_size(pos2(x, place.top()), vec2(each, 32.0));
             paint::frame(ui.painter(), rect, 6.0, t.field, Stroke::new(1.0, t.line2));
             let field = TextEdit::singleline(&mut sizes[side]).char_limit(5).font(medium(14.0)).text_color(t.text);
-            if written(ui, rect, field, name).lost_focus() {
+            if written(ui, rect, field, name, self.t).lost_focus() {
                 act = Some(Act::Size(side, sizes[side].clone()));
             }
             x = rect.right() + 8.0;

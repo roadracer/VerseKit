@@ -75,6 +75,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#PayloadDir}\HoboKit.exe"; DestDir: "{app}"; Flags: replacesameversion
 Source: "{#PayloadDir}\*"; Excludes: "\HoboKit.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[UninstallDelete]
+; The program may have fetched newer models into this folder of its own.
+Type: filesandordirs; Name: "{app}\holo"
+
 [Icons]
 #ifdef SmokeRoot
 Name: "{#SmokeRoot}\menu\HoboKit"; Filename: "{app}\HoboKit.exe"; WorkingDir: "{app}"

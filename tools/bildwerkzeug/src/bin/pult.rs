@@ -4,7 +4,9 @@
 //! The desk of the telemetry in the scenes of its simulator, to lay beside the drafts of it: one picture for each
 //! tab and scene, at one pixel for each point. The models come from the folder `VERSEKIT_HOLO` names.
 //!
-//! From this folder: `cargo run --release --bin pult -- <folder> [scheme [ship …]]`
+//! From this folder: `cargo run --release --bin pult -- <folder> [scheme [ship …]]`, or with
+//! `PULT_LISTE=<file>` the pictures the lines of a file name: `name|width|height|scheme|tab|edited|scene|step|clicks`,
+//! the clicks as `l:x:y;…`, no scene for the desk without the game.
 
 use std::time::Duration;
 
@@ -31,17 +33,51 @@ const SCENES: [(&str, usize, bool, &str, usize); 12] = [
     ("rover", 0, false, "rover", 1),
 ];
 
-fn main() {
-    let mut words = std::env::args().skip(1);
-    let dir = words.next().expect("usage: pult <folder> [scheme]");
-    let scheme = words.next().unwrap_or_else(|| "eis".into());
-    // Nothing moves, so that two pictures can be laid over each other.
-    versekit_core::motion::set_reduced(std::env::var_os("PULT_BEWEGT").is_none());
-    let ships: Vec<String> = words.collect();
+fn listed(dir: &str, lines: &str) {
+    for line in lines.lines() {
+        let part: Vec<&str> = line.split('|').collect();
+        let [name, wide, high, scheme, tab, edit, scene, step, clicks] = part[..] else { continue };
+        let number = |text: &str| text.parse::<usize>().expect("a number");
+        let mut desk = Desk::new(None, false);
+        if scene.is_empty() {
+            desk.pose_idle(number(tab));
+        } else {
+            desk.pose(number(tab), edit == "1", scene, number(step));
+        }
+        let mut harness = window(egui::vec2(number(wide) as f32, number(high) as f32), scheme.into(), desk);
+        let settle = |harness: &mut Harness<'_, Desk>, times: usize| {
+            for _ in 0..times {
+                std::thread::sleep(Duration::from_millis(60));
+                harness.run_steps(1);
+            }
+        };
+        settle(&mut harness, 30);
+        for click in clicks.split(';').filter(|click| !click.is_empty()) {
+            let at: Vec<f32> = click.split(':').skip(1).map(|text| text.parse().expect("a place")).collect();
+            let pos = egui::pos2(at[0], at[1]);
+            harness.event(egui::Event::PointerMoved(pos));
+            settle(&mut harness, 2);
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                harness.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                harness.run_steps(1);
+            }
+            settle(&mut harness, 5);
+        }
+        harness.event(egui::Event::PointerMoved(egui::pos2(800.0, 2.0)));
+        settle(&mut harness, 8);
+        harness.render().expect("render").save(format!("{dir}/{name}.png")).expect("the picture is saved");
+        println!("{name}");
+        drop(harness);
+        versekit_ui::desk::forget();
+    }
+}
+
+fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk> {
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
     versekit_ui::desk::remember(&state);
-    let mut harness = Harness::builder()
-        .with_size(SIZE)
+    Harness::builder()
+        .with_size(size)
         .with_pixels_per_point(1.0)
         .with_accessibility_check(false)
         .allow_missing_glyphs()
@@ -56,8 +92,22 @@ fn main() {
                 whole.set_clip_rect(room);
                 desk.show(&mut whole, &feed);
             },
-            Desk::new(None, false),
-        );
+            desk,
+        )
+}
+
+fn main() {
+    let mut words = std::env::args().skip(1);
+    let dir = words.next().expect("usage: pult <folder> [scheme]");
+    let scheme = words.next().unwrap_or_else(|| "eis".into());
+    // Nothing moves, so that two pictures can be laid over each other.
+    versekit_core::motion::set_reduced(std::env::var_os("PULT_BEWEGT").is_none());
+    let ships: Vec<String> = words.collect();
+    if let Some(list) = std::env::var_os("PULT_LISTE") {
+        listed(&dir, &std::fs::read_to_string(list).expect("the list"));
+        return;
+    }
+    let mut harness = window(SIZE, scheme, Desk::new(None, false));
     // Named ships alone: each with its gear up and down.
     for ship in &ships {
         for gear in [false, true] {

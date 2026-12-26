@@ -261,6 +261,13 @@ impl Desk {
         self.tabs.auto = situation(self.readings(), true).into();
     }
 
+    /// For the pictures: the tab `at` without the game.
+    #[doc(hidden)]
+    pub fn pose_idle(&mut self, at: usize) {
+        self.tabs.saved.auto = false;
+        self.tabs.choose(at);
+    }
+
     /// For the pictures: another ship of the game on the platform, its gear down or up.
     #[doc(hidden)]
     pub fn pose_ship(&mut self, class: &str, gear: bool) {
@@ -326,7 +333,7 @@ impl Desk {
                 _ => Alarms::Full,
             },
             cell: env.cell,
-            edit: self.tabs.edit,
+            edit: self.tabs.edit && !mini,
             mini,
             views: &self.tabs.tab().vw,
             model: &model,
@@ -1128,7 +1135,7 @@ impl Desk {
             }
             other = ui.ctx().pointer_latest_pos().is_some_and(|at| place.contains(at));
         } else if open && edit && !naming {
-            let place = Rect::from_center_size(pos2(rect.left() + 16.0 + words + 18.0, middle), vec2(20.0, 26.0));
+            let place = Rect::from_center_size(pos2(rect.left() + 16.0 + words + 18.0, middle - 1.0), vec2(20.0, 26.0));
             let more = paint::area(ui, ui.scope_id().with("tabmenu"), place, "Действия с вкладкой", t);
             symbol(&painter, place.center(), paint::MORE, 20.0, t.text);
             if more.clicked() {

@@ -21,6 +21,8 @@ def pack(tag, commit, bin_dir, destination):
         "HoboKit.exe": bin_dir / "versekit.exe",
         "LICENSE.txt": repo / "LICENSE",
         "licenses/Lato-OFL.txt": repo / "crates/versekit-ui/fonts/OFL.txt",
+        "licenses/Tektur-OFL.txt": repo / "crates/versekit-ui/fonts/Tektur-OFL.txt",
+        "licenses/Exo2-OFL.txt": repo / "crates/versekit-ui/fonts/Exo2-OFL.txt",
         "licenses/StreamDeck.md": repo / "streamdeck-plugin/zip/LIZENZEN.md",
         "licenses/fleet.txt": repo / "daten/flottenanalyse-LICENSE.txt",
         "licenses/icons.txt": repo / "assets/symbole/LIZENZ.txt",
