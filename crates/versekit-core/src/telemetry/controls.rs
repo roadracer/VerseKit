@@ -143,10 +143,13 @@ pub const GROUPS: [(&str, &[Control]); 6] = [
             button("v_power_toggle_thrusters", "ov_ga_power_thrusters").told(Told::On("strom_triebwerke")),
             button("v_engineering_assignment_weapons_increase", "ov_ga_weapons_more"),
             button("v_engineering_assignment_weapons_decrease", "ov_ga_weapons_less"),
+            button("v_engineering_assignment_weapons_max", "ov_ga_weapons_max"),
             button("v_engineering_assignment_shields_increase", "ov_ga_shields_more"),
             button("v_engineering_assignment_shields_decrease", "ov_ga_shields_less"),
+            button("v_engineering_assignment_shields_max", "ov_ga_shields_max"),
             button("v_engineering_assignment_engine_increase", "ov_ga_engines_more"),
             button("v_engineering_assignment_engine_decrease", "ov_ga_engines_less"),
+            button("v_engineering_assignment_engine_max", "ov_ga_engines_max"),
             button("v_engineering_assignment_reset", "ov_ga_assignment_reset"),
         ],
     ),
@@ -260,7 +263,16 @@ impl Control {
 
     /// The guard a new button of it starts with: what can end a flight or a life by a slip is held.
     pub fn guard(&self) -> Guard {
-        if matches!(self.action, "v_power_toggle" | "v_toggle_all_doors") { Guard::Hold } else { Guard::Click }
+        match self.action {
+            "v_power_toggle" | "v_toggle_all_doors" => Guard::Hold,
+            _ if self.held() => Guard::Down,
+            _ => Guard::Click,
+        }
+    }
+
+    /// The game does it only while its key is held; the same key pressed shortly is another action.
+    pub fn held(&self) -> bool {
+        self.action.ends_with("_max")
     }
 
     /// The short name on a tile.

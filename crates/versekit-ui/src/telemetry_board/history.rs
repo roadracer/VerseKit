@@ -68,6 +68,13 @@ impl History {
         !self.ahead.is_empty()
     }
 
+    /// Takes over what changed without the player changing it here, so it is no step of its own.
+    pub fn follow(&mut self, change: impl Fn(&mut [Preset])) {
+        if let Some((seen, _)) = &mut self.seen {
+            change(seen);
+        }
+    }
+
     /// Looks at the presets after a frame.
     pub fn look(&mut self, presets: &[Preset], chosen: usize, windows: Vec<Placed>, now: Instant) {
         let Some((seen, at)) = &mut self.seen else {

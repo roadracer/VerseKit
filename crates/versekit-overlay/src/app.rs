@@ -3100,7 +3100,9 @@ impl OverlayApp {
         // The buttons of the ship stand in several windows: one click, one action, and one lock for all of them.
         let mut clicked = (out.control, out.unlock, out.lock_on);
         let mut held = out.held;
+        let mut turned = out.page.clone();
         for ((pane, group), step) in pane_steps {
+            turned = turned.or(step.page);
             if let Some(rect) = step.store {
                 let window = versekit_core::overlay_tabs::Window { rect, out: true };
                 if let Some(number) = group
@@ -3141,6 +3143,9 @@ impl OverlayApp {
         }
         if let Some(index) = out.preset {
             self.choose_preset(index);
+        }
+        if let Some((preset, id, page)) = turned {
+            self.turn_screen(preset, &id, page);
         }
         #[cfg(windows)]
         self.control_clicked(&ctx, clicked.0, clicked.1, clicked.2, held);
@@ -3395,6 +3400,21 @@ impl OverlayApp {
         self.settings.telemetry_tab = index;
         self.file_settings.telemetry_tab = index;
         self.store(versekit_core::telemetry::board::SETTING_OVERLAY_TAB, Value::int(index as i64));
+    }
+
+    /// Turns a screen and saves that in its preset, as the file has it now: the main window may have changed the rest.
+    fn turn_screen(&mut self, preset: usize, id: &str, page: versekit_core::telemetry::screen::Page) {
+        use versekit_core::telemetry::board;
+        let saved = match &self.paths {
+            Some(paths) => self.settings.telemetry_board.with_page(paths, preset, id, page),
+            None => None,
+        };
+        for settings in [&mut self.settings, &mut self.file_settings] {
+            board::turn(&mut settings.telemetry_board.presets, preset, id, page);
+        }
+        if let Some(value) = saved {
+            self.store(board::SETTING, value);
+        }
     }
 
     /// The log told whether the helmet is worn: a new time off may remind again.

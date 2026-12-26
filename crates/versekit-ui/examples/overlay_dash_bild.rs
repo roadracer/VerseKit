@@ -209,6 +209,7 @@ fn main() -> eframe::Result {
         rows: false,
         groups: Vec::new(),
         lock: None,
+        columns: None,
     };
     let (send, receive) = channel();
     let mut options = eframe::NativeOptions {

@@ -46,6 +46,8 @@ const HELD_MOST: Duration = Duration::from_secs(10);
 
 pub const ID: &str = "game-actions";
 const TITLE: &str = "VerseKit Game Actions";
+/// The timing, in milliseconds, of an action that is done only while its key is held: longer than any click.
+const HELD_ONLY: u32 = 1000;
 const UNLOCK_TIME: Duration = Duration::from_secs(1);
 const REFRESH: Duration = Duration::from_secs(1);
 const RELEASE_ATTEMPTS: usize = 3;
@@ -112,6 +114,9 @@ impl Binding {
             }
             _ => default,
         };
+        // Never sent as a click: that would be the other action on the same key, one step instead of all.
+        let held = versekit_core::telemetry::controls::all().any(|control| control.action == action && control.held());
+        let timing = if held && timing == Some(Timing::Follow) { Some(Timing::AtLeast(HELD_ONLY)) } else { timing };
         Self { how: binding.how, timing }
     }
 
@@ -1011,6 +1016,31 @@ mod tests {
         let mut locked = Control::default();
         let sink = Sink::new(0);
         assert!(!locked.press_down(&binding, &sink, now) && sink.events.lock().unwrap().is_empty());
+    }
+
+    /// "Max" shares its key with one step more: a click sends nothing, only the key held with the button does.
+    #[test]
+    fn an_action_done_only_while_held_is_never_sent_as_a_click() {
+        for (action, held) in [
+            ("v_engineering_assignment_weapons_max", true),
+            ("v_engineering_assignment_shields_max", true),
+            ("v_engineering_assignment_engine_max", true),
+            ("v_engineering_assignment_weapons_increase", false),
+        ] {
+            let profile = Profile::from_xml(&format!(
+                r#"<ActionMaps><actionmap name="spaceship_power">
+                    <action name="{action}" UILabel="@ui_power" keyboard="f5"/>
+                </actionmap></ActionMaps>"#,
+            ))
+            .unwrap();
+            let binding = Binding::resolve(action, &[], &profile);
+            let sink = Sink::new(0);
+            let mut control = Control { armed: true, ..Default::default() };
+            assert_eq!(control.press(&binding, &sink, Instant::now()), !held, "{action}");
+            assert_eq!(sink.events.lock().unwrap().is_empty(), held, "{action}");
+            assert!(binding.by_key(Guard::Down), "{action}");
+            assert_eq!(binding.by_key(Guard::Click), !held, "{action}");
+        }
     }
 
     /// Two clicks in a row on a tab send one action while the first key is down; a locked, an unassigned or an unknown

@@ -1635,3 +1635,95 @@ fn the_looks_of_values_and_buttons_in_pictures() {
     }
     set_thread_language(Choice::De);
 }
+
+/// The pages of a screen turn with the arrows and the list on the screen itself, are kept in the preset, and a page the
+/// overlay turned comes over without a step to take back.
+#[test]
+fn a_screen_turns_its_pages_and_follows_the_overlay() {
+    use versekit_core::telemetry::screen::Page;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let folder = versekit_core::testdir::Dir::new("schirm");
+    let paths = Paths::new(made_up_host(&folder));
+    let ctx = context();
+    let mut board = TelemetryBoard::with_files(&paths);
+    board.reader = TelemetryBoard::sample().reader;
+    board.card.on = false;
+    let at = board.board.presets.iter().position(|preset| preset.kind == Kind::Cockpit).expect("shipped");
+    board.chosen = at;
+    assert!(paths.set_setting(board::SETTING, board.board.to_value()));
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..3).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        frame(&ctx, board, Vec::new())
+    };
+    let pages = |board: &TelemetryBoard| board.board.presets[at].tiles.iter().map(|tile| tile.page).collect::<Vec<_>>();
+    let nodes = show(&mut board, Vec::new());
+    assert_eq!(pages(&board), Page::ALL);
+    let next = find(&nodes, Role::Button, &t("tm_schirm_weiter")).expect("the arrow");
+    show(&mut board, click(next));
+    assert_eq!(pages(&board).iter().filter(|page| **page == Page::Power).count(), 2);
+    // The list opens in place of the tiles.
+    let nodes = show(&mut board, Vec::new());
+    let list = tf("tm_schirm_liste", &[("0", Arg::from(Page::Settings.name()))]);
+    let nodes = show(&mut board, click(find(&nodes, Role::Button, &list).expect("the list")));
+    show(&mut board, click(find(&nodes, Role::Button, &Page::Weapons.name()).expect("a page")));
+    let turned = pages(&board);
+    assert_eq!(turned.iter().filter(|page| **page == Page::Weapons).count(), 2);
+    assert!(board.editing.is_none(), "turning opens no window");
+    assert!(paths.set_setting(board::SETTING, board.board.to_value()));
+
+    // The overlay turns the first one: only that page changes in the file, and it comes over here.
+    let steps = board.history.can_undo();
+    board.pages_read = Some((Instant::now() - PAGES_EVERY, board.board.pages()));
+    let saved = board.board.with_page(&paths, at, "+schirm", Page::State).expect("the screen");
+    assert!(paths.set_setting(board::SETTING, saved));
+    show(&mut board, Vec::new());
+    assert_eq!(pages(&board)[0], Page::State);
+    assert_eq!(pages(&board)[1..], turned[1..]);
+    assert_eq!(board.history.can_undo(), steps);
+    assert!(board.board.with_page(&paths, at, "tempo", Page::State).is_none());
+    set_thread_language(Choice::De);
+}
+
+/// The cockpit on the board and in the overlay, narrow and wide.
+#[test]
+fn the_cockpit_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.presets.iter().position(|preset| preset.kind == Kind::Cockpit).expect("shipped");
+    board.chosen = at;
+    let fresh = || {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        ctx
+    };
+    let image = frame(&fresh(), scheme, egui::vec2(1180.0, 1000.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+    keep(&image, "kabine.png");
+    board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+    let (state, link) = board.snapshot();
+    let shown = dashboard_of(&board.board, at, &state, link, Instant::now(), &Limits::default(), true);
+    assert_eq!(shown.groups.iter().filter(|group| group.page.is_some()).count(), 4);
+    for (name, size) in [("schmal", (330.0, 1300.0)), ("breit", (700.0, 720.0)), ("eng", (180.0, 1500.0))] {
+        let image = frame(&fresh(), scheme, egui::vec2(size.0, size.1), 1.5, |ui| {
+            crate::overlay::dashboard_alone(ui, scheme, &shown);
+        });
+        keep(&image, &format!("kabine-overlay-{name}.png"));
+    }
+    set_thread_language(Choice::De);
+}

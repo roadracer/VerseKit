@@ -106,6 +106,8 @@ pub struct TelemetryBoard {
     picked: selection::Picked,
     /// What was changed on the presets, to take it back.
     history: history::History,
+    /// The pages of the screens as the settings had them last, and when they were read: the overlay turns them too.
+    pages_read: Option<(Instant, board::Pages)>,
     /// The windows of the groups on the sample, which keeps its changes to itself.
     sample_windows: Panes,
     /// The tab of the overlay in the settings, moved along when the presets changed their places, and the frame it
@@ -119,6 +121,9 @@ pub struct TelemetryBoard {
     /// The debug switch of the game profile as last read and when: read at most every [`DEBUG_SWITCH_EVERY`].
     debug_switch: Option<(Instant, Option<bool>)>,
 }
+
+/// The time between two looks at the pages the overlay turned.
+const PAGES_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The time between two looks at the debug switch of the game profile.
 const DEBUG_SWITCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -161,6 +166,7 @@ impl TelemetryBoard {
             editing: None,
             picked: Default::default(),
             history: Default::default(),
+            pages_read: None,
             sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
@@ -206,6 +212,7 @@ impl TelemetryBoard {
             editing: None,
             picked: Default::default(),
             history: Default::default(),
+            pages_read: None,
             sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
@@ -365,6 +372,25 @@ impl TelemetryBoard {
         }
     }
 
+    /// Turns the screens the overlay turned since the last look. Only what changed in the settings counts: a page
+    /// turned here a moment ago is not saved yet.
+    fn follow_pages(&mut self, now: Instant) {
+        let Some(paths) = self.paths.as_ref().filter(|_| self.saves) else { return };
+        if self.pages_read.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < PAGES_EVERY) {
+            return;
+        }
+        let Some(saved) = Board::pages_saved(paths) else { return };
+        let known = self.pages_read.replace((now, saved.clone())).map(|(_, pages)| pages);
+        // The first look compares with what this window began with.
+        let known = known.unwrap_or_else(|| self.board.pages());
+        for (preset, id, page) in saved.iter().filter(|page| !known.contains(page)) {
+            board::turn(&mut self.board.presets, *preset, id, *page);
+            self.history.follow(|presets| {
+                board::turn(presets, *preset, id, *page);
+            });
+        }
+    }
+
     /// The tiles of the chosen preset, and the biometrics card at their top left while it is shown.
     #[allow(clippy::too_many_arguments)]
     fn body(
@@ -377,6 +403,7 @@ impl TelemetryBoard {
         now: Instant,
         live: bool,
     ) {
+        self.follow_pages(now);
         let chosen = self.chosen.min(self.board.presets.len().saturating_sub(1));
         // The card stands at the top left of the board; the board keeps that corner free.
         let origin = ui.cursor().min;
@@ -1351,7 +1378,11 @@ fn head_name(ui: &Ui, scheme: &Scheme, entry: &Entry, width: f32) -> Option<std:
         [&name, &short]
             .into_iter()
             .filter(|text| text.split_whitespace().all(|word| one_row(word).size().x <= width))
-            .map(|text| crate::text_fit::in_rows(ui.painter(), text, font.clone(), color(scheme.sub), width, 2))
+            // A name a hair wider than the room can still be laid on one row that is too wide: a little less room parts it.
+            .flat_map(|text| [(text, width), (text, width - 2.0)])
+            .map(|(text, width)| {
+                crate::text_fit::in_rows(ui.painter(), text, font.clone(), color(scheme.sub), width.max(1.0), 2)
+            })
             .find(|g| !g.elided && g.size().x <= width)
     })
 }
@@ -1774,9 +1805,11 @@ pub fn dashboard_of(
     let mut placed: Vec<(&board::Tile, Option<usize>)> = Vec::new();
     let shows = |tile: &&board::Tile| !tile.hidden && (waiting.is_some() || tile.when.holds(state, now));
     for tile in board.presets.get(chosen).into_iter().flat_map(|preset| &preset.tiles).filter(shows) {
-        if tile.is_group() {
+        if tile.is_frame() {
             let usual = tile.usual_name();
             groups.push(crate::overlay::DashGroup {
+                page: tile.is_screen().then_some(tile.page),
+                titled: !tile.unlabelled && !tile.label.trim().is_empty(),
                 id: tile.id(),
                 title: tile.own_label().unwrap_or(&usual).to_string(),
                 folded: tile.folded,
@@ -1784,7 +1817,7 @@ pub fn dashboard_of(
                 pinned: tile.pinned,
             });
             let group = Some(groups.len() - 1);
-            placed.extend(tile.inside.iter().filter(shows).map(|tile| (tile, group)));
+            placed.extend(tile.held().iter().filter(shows).map(|tile| (tile, group)));
         } else {
             placed.push((tile, None));
         }
@@ -1817,8 +1850,10 @@ pub fn dashboard_of(
             }
             let entry = tile.entry()?;
             let reading = if waiting.is_some() { None } else { state.read(entry, now) };
-            // A value the game does not send shows no tile while the switch leaves those out.
-            if waiting.is_none() && board.hide_empty && reading.is_none() {
+            // A value the game does not send shows no tile while the switch leaves those out; on the page of a screen
+            // every tile keeps its place.
+            let on_page = group.and_then(|group| groups.get(group)).is_some_and(|group| group.page.is_some());
+            if waiting.is_none() && board.hide_empty && reading.is_none() && !on_page {
                 return None;
             }
             // A path of names shows its place alone, the tile takes the forms of it that fit; the whole path
@@ -1842,7 +1877,7 @@ pub fn dashboard_of(
             })
         })
         .collect();
-    crate::overlay::Dashboard { presets, chosen, tiles, groups, waiting, names, rows: false, lock: None }
+    crate::overlay::Dashboard { presets, chosen, tiles, groups, waiting, names, rows: false, lock: None, columns: None }
 }
 
 /// A value short enough for a small tile, in the language of this thread.

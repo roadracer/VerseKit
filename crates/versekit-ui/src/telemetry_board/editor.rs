@@ -29,6 +29,7 @@ use versekit_core::paths::Paths;
 use versekit_core::telemetry::State;
 use versekit_core::telemetry::board::{self, CELLS, Form, LABEL_MOST, Preset, Tile};
 use versekit_core::telemetry::controls::Guard;
+use versekit_core::telemetry::screen::Page;
 use versekit_core::telemetry::warnings::Limits;
 use versekit_core::telemetry::when::When;
 use versekit_core::theme::Scheme;
@@ -89,6 +90,8 @@ impl Drawing<'_> {
         let find = |id: &str| before.iter().find(|tile| tile.id() == id);
         // What was changed in the groups: the group, whether it was folded or opened, its tiles.
         let mut inner: Vec<(String, bool, Option<Vec<Tile>>)> = Vec::new();
+        // The screens turned.
+        let mut turned: Vec<(String, Page)> = Vec::new();
         let mut asked = None;
         let mut add = |ui: &mut Ui, id: &str| {
             let Some(tile) = find(id) else { return };
@@ -98,7 +101,9 @@ impl Drawing<'_> {
                 let painter = ui.painter().with_clip_rect(ui.clip_rect().expand(8.0));
                 painter.rect_stroke(frame, crate::control_radius(self.scheme), line, egui::StrokeKind::Inside);
             }
-            if tile.is_group() {
+            if tile.is_screen() {
+                turned.extend(self.screen(ui, salt, tile).map(|page| (id.to_string(), page)));
+            } else if tile.is_group() {
                 let (fold, drawn) = self.group(ui, salt, tile);
                 let tiles = drawn.map(|drawn| {
                     if drawn.asked.is_some() {
@@ -117,10 +122,10 @@ impl Drawing<'_> {
         // The tiles left out keep their places; the shown ones fill the places of the shown ones in their new order.
         let mut changed = list.iter().filter_map(|tile| {
             let mut kept = find(&tile.key)?.clone();
-            if tile.hidden && !kept.is_group() {
+            if tile.hidden && !kept.is_frame() {
                 return None;
             }
-            // Taken off by its X, a group with all it holds is only hidden: the settings bring it back.
+            // Taken off by its X, a frame with all it holds is only hidden: the settings bring it back.
             kept.hidden = tile.hidden;
             if !kept.folded {
                 kept.cells = cells_of(tile);
@@ -140,7 +145,49 @@ impl Drawing<'_> {
                 }
             }
         }
+        for (id, page) in turned {
+            if let Some(screen) = tiles.iter_mut().find(|tile| tile.id() == id) {
+                screen.page = page;
+            }
+        }
         Drawn { tiles, asked }
+    }
+
+    /// A screen: its head with the arrows and the list of the pages, and the tiles of its page, which stand still.
+    /// The page the player turned to.
+    fn screen(&self, ui: &mut Ui, salt: &str, screen: &Tile) -> Option<Page> {
+        let id = ui.make_persistent_id((salt, "schirm", screen.id()));
+        let width = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(vec2((width - tiles::HIDE_ROOM).max(HEAD * 3.0), HEAD), Sense::hover());
+        let title = screen.own_label().unwrap_or_default();
+        let (page, listed) = crate::screen_head::head(ui, self.scheme, head, id, screen.page, title);
+        ui.add_space(2.0);
+        let room = ui.available_rect_before_wrap();
+        if listed {
+            return page.or(crate::screen_head::list(ui, self.scheme, room, id, screen.page));
+        }
+        let held = screen.held();
+        let across = screen.page.columns();
+        let down = held.len().div_ceil(across).max(1);
+        let gap = GAP / 2.0;
+        let side = |room: f32, count: usize| ((room - gap * (count - 1) as f32) / count as f32).max(1.0);
+        // As wide as the screen, as tall as it has room for, at most square.
+        let wide = side(room.width(), across);
+        let cell = vec2(wide, side(room.height(), down).min(wide));
+        for (at, tile) in held.iter().enumerate() {
+            let place = vec2((at % across) as f32 * (cell.x + gap), (at / across) as f32 * (cell.y + gap));
+            let rect = egui::Rect::from_min_size(room.min + place, cell);
+            let line = egui::Stroke::new(1.0, color(self.scheme.line));
+            let radius = crate::control_radius(self.scheme);
+            if tile.entry().is_some() {
+                ui.painter().rect_stroke(rect, radius, line, egui::StrokeKind::Inside);
+            }
+            let inner = if tile.entry().is_some() { rect.shrink(4.0) } else { rect };
+            let mut inside = ui.new_child(egui::UiBuilder::new().id_salt((id, at)).max_rect(inner));
+            self.content(&mut inside, tile);
+        }
+        ui.allocate_rect(room, Sense::hover());
+        page
     }
 
     /// A value or a button in its tile.
@@ -295,7 +342,8 @@ fn first_place(group: &Tile, number: u16) -> Rect {
     let (x, y, ..) = versekit_core::screen::primary_area(true).unwrap_or((0, 0, 1920, 1080));
     let step = i32::from(number % 10) * GRID * 4;
     let across = i32::from(group.cells.0.max(2));
-    let size = (((across * 92 + 24) / GRID * GRID).max(MIN_SIZE.0), 160.max(MIN_SIZE.1));
+    let tall = if group.is_screen() { 40 * GRID } else { 160 };
+    let size = (((across * 92 + 24) / GRID * GRID).max(MIN_SIZE.0), tall.max(MIN_SIZE.1));
     Rect::new(x + 80 + step, y + 80 + step, size.0, size.1)
 }
 
@@ -378,7 +426,10 @@ pub(super) fn window(
                 if widgets::switch_row_help(ui, scheme, &t("tm_ed_fest"), &t("tm_ed_fest_h"), &mut pinned).changed() {
                     edited.pinned = pinned;
                 }
-                if tile.is_group() {
+                if tile.is_screen() {
+                    page_row(ui, scheme, &mut edited);
+                }
+                if tile.is_frame() {
                     window_rows(ui, scheme, &mut edited, places);
                 }
                 ui.add_space(GAP / 2.0);
@@ -391,7 +442,7 @@ pub(super) fn window(
                     button("copy", t("tm_ed_kopie"), Act::Copy);
                     if tile.is_group() {
                         button("layers", t("tm_ed_aufloesen"), Act::Apart);
-                    } else {
+                    } else if !tile.is_screen() {
                         button("folder", t("tm_ed_in_neue"), Act::NewGroup);
                         for (group, title) in groups.iter().filter(|(group, _)| home.as_ref() != Some(group)) {
                             button(
@@ -519,6 +570,17 @@ fn when_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
     ui.add_space(4.0);
 }
 
+/// The page a screen is turned to.
+fn page_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
+    ui.horizontal_wrapped(|row| {
+        row.label(RichText::new(t("tm_schirm_seite")).color(color(scheme.sub)));
+        for page in Page::ALL {
+            row.selectable_value(&mut edited.page, page, page.name());
+        }
+    });
+    ui.add_space(4.0);
+}
+
 /// The exact size in cells.
 fn size_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
     let (least, most) = (*CELLS.start(), *CELLS.end());
@@ -564,6 +626,15 @@ pub(super) fn frames_and_hidden(ui: &mut Ui, scheme: &Scheme, preset: &mut board
             let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("folder");
             if row.add(button).on_hover_text(t("tm_gruppe_h")).clicked() {
                 preset.add_group();
+            }
+            let text = t("tm_schirm");
+            let reason = t("tm_schirm_voll");
+            let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("monitor");
+            let fits = preset.takes_screen();
+            let button = if fits { button } else { button.blocked(Some(&reason)) };
+            let about = if fits { t("tm_schirm_h") } else { reason.clone() };
+            if row.add(button).on_hover_text(about).clicked() && fits {
+                preset.add_screen();
             }
         });
     }

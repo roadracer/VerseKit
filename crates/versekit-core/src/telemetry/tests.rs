@@ -500,9 +500,12 @@ fn the_shipped_presets_are_lean_and_name_only_values_of_the_catalogue() {
     let board = Board::shipped();
     assert_eq!(board.presets.len(), Kind::SHIPPED.len());
     for preset in &board.presets {
-        assert!((5..=14).contains(&preset.tiles.len()), "{:?}", preset.kind);
+        // The cockpit holds its four screens, the others values.
+        let screens = preset.kind == Kind::Cockpit;
+        let count = if screens { 4..=4 } else { 5..=14 };
+        assert!(count.contains(&preset.tiles.len()), "{:?}", preset.kind);
         for tile in &preset.tiles {
-            assert!(tile.entry().is_some(), "{} not in the catalogue", tile.key);
+            assert!(tile.entry().is_some() != screens && tile.is_screen() == screens, "{} is unknown", tile.key);
         }
         assert!(preset.overlay);
         assert!(preset.is_shipped());
@@ -633,7 +636,7 @@ fn presets_are_saved_and_read_back_and_bad_entries_are_dropped() {
     )
     .unwrap();
     let read = Board::of_value(Some(&odd));
-    assert_eq!(read.presets.len(), 5, "the own one and the kinds that are newer than this list");
+    assert_eq!(read.presets.len(), 6, "the own one and the kinds that are newer than this list");
     let keys: Vec<(&str, (u8, u8))> = read.presets[0].tiles.iter().map(|t| (t.key.as_str(), t.cells)).collect();
     assert_eq!(
         keys,
@@ -700,7 +703,7 @@ fn an_update_adds_the_new_kinds_at_the_end_and_keeps_places_and_changes() {
     .expect("json");
     let board = Board::of_value(Some(&saved));
     let kinds: Vec<Kind> = board.presets.iter().map(|p| p.kind).collect();
-    let later = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    let later = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining, Kind::Cockpit];
     assert_eq!(kinds[..3], [Kind::General, Kind::Flight, Kind::Own], "in their places; the one on foot is not added");
     assert_eq!(kinds[3..], later);
     let (Value::Array(now), Value::Array(before)) = (board.to_value(), saved) else { panic!("lists") };
@@ -1664,4 +1667,61 @@ fn the_look_of_a_tile_leaves_its_place_size_and_label() {
         assert_eq!(read.presets[at].tile(id).expect("a tile").form, Form::Usual);
     }
     assert_eq!(Form::of("spaeter"), Form::Usual);
+}
+
+/// A preset takes four screens, in no group; each keeps its page, its place in the list and its window.
+#[test]
+fn a_screen_keeps_its_page_and_a_tab_takes_four() {
+    use super::board::{Board, Kind, SCREEN, SCREENS_MOST, turn};
+    use super::screen::Page;
+    let mut board = Board::shipped();
+    let at = board.add_own("Пульт").expect("room");
+    let preset = &mut board.presets[at];
+    let ids: Vec<String> = (0..SCREENS_MOST).filter_map(|_| preset.add_screen()).collect();
+    assert_eq!(ids, ["+schirm", "+schirm#2", "+schirm#3", "+schirm#4"]);
+    assert_eq!(preset.tiles.iter().map(|tile| tile.page).collect::<Vec<_>>(), Page::ALL);
+    assert_eq!(
+        (preset.add_screen(), preset.duplicate(&ids[0]), preset.put_in_group(&ids[0], None)),
+        (None, None, None)
+    );
+    assert!(preset.show("tempo"));
+    let group = preset.put_in_group("tempo", None).expect("a group");
+    assert_eq!(preset.put_in_group(&ids[1], Some(&group)), None);
+    // What a page shows is not on the preset: the same value can still be added, and no button on it is offered twice.
+    assert!(!preset.contains("schilde") && preset.shown_tiles().any(|tile| tile.key == "schilde"));
+    preset.tile_mut(&ids[2]).expect("a screen").window = 3;
+    assert!(turn(&mut board.presets, at, &ids[2], Page::Weapons));
+    assert!(
+        !turn(&mut board.presets, at, &group, Page::Weapons) && !turn(&mut board.presets, 99, &ids[0], Page::Power)
+    );
+    let read = Board::of_value(Some(&board.to_value()));
+    assert_eq!(read, board);
+    assert_eq!(read.pages(), board.pages());
+
+    // A fifth one in a file is left out, one in a group too.
+    let text = format!(
+        r#"[{{"art":"eigen","name":"x","werte":[{{"wert":"+gruppe","inhalt":[{{"wert":"{SCREEN}"}},"ort"]}},{}]}}]"#,
+        (1..=6).map(|n| format!(r#"{{"wert":"{SCREEN}#{}","seite":"spaeter"}}"#, n + 1)).collect::<Vec<_>>().join(",")
+    );
+    let read = Board::of_value(Some(&crate::jsonio::loads(&text).expect("json")));
+    let own = read.presets.iter().find(|preset| preset.kind == Kind::Own).expect("the own one");
+    assert_eq!(own.tiles.iter().filter(|tile| tile.is_screen()).count(), SCREENS_MOST);
+    assert!(own.tiles[0].inside.len() == 1 && own.tiles[1].page == Page::State);
+}
+
+/// The cockpit comes once to a player who has presets already, at their end, and changes none of them.
+#[test]
+fn the_cockpit_is_added_and_the_other_tabs_stay() {
+    use super::board::{Board, Kind};
+    let mut old = Board::shipped();
+    old.presets.retain(|preset| preset.kind != Kind::Cockpit);
+    old.presets[1].name = "Мой полёт".into();
+    old.presets[1].tiles.remove(2);
+    let read = Board::of_value(Some(&old.to_value()));
+    assert_eq!(read.presets[..old.presets.len()], old.presets);
+    let cockpit = read.presets.last().expect("the new one");
+    assert_eq!((read.presets.len(), cockpit.kind, cockpit.tiles.len()), (old.presets.len() + 1, Kind::Cockpit, 4));
+    let mut gone = read.clone();
+    assert!(gone.remove(gone.presets.len() - 1));
+    assert_eq!(Board::of_value(Some(&gone.to_value())).presets, old.presets);
 }

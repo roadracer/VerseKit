@@ -31,6 +31,7 @@
 use super::catalog::{self, CATALOG, Entry};
 use super::controls::{self, Control, Guard};
 use super::look;
+use super::screen::Page;
 use super::when::When;
 use crate::jsonio::Value;
 use crate::language;
@@ -71,15 +72,25 @@ pub enum Kind {
     Travel,
     /// Mining and salvage: the ship around the work (the game sends no values of the laser or the rock).
     Mining,
+    /// Four screens beside each other.
+    Cockpit,
     Own,
 }
 
 impl Kind {
     /// The kinds HoboKit ships, in the order of the tabs of a new player.
-    pub const SHIPPED: [Kind; 7] =
-        [Kind::General, Kind::Flight, Kind::OnFoot, Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    pub const SHIPPED: [Kind; 8] = [
+        Kind::General,
+        Kind::Flight,
+        Kind::OnFoot,
+        Kind::Ground,
+        Kind::Combat,
+        Kind::Travel,
+        Kind::Mining,
+        Kind::Cockpit,
+    ];
     /// The kinds that came after the first three: a list saved before them gets them once.
-    const LATER: [Kind; 4] = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining];
+    const LATER: [Kind; 5] = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining, Kind::Cockpit];
 
     fn saved(self) -> &'static str {
         match self {
@@ -90,6 +101,7 @@ impl Kind {
             Kind::Combat => "kampf",
             Kind::Travel => "reise",
             Kind::Mining => "bergbau",
+            Kind::Cockpit => "kabine",
             Kind::Own => "eigen",
         }
     }
@@ -108,6 +120,7 @@ impl Kind {
             Kind::Combat => "tm_preset_kampf",
             Kind::Travel => "tm_preset_reise",
             Kind::Mining => "tm_preset_bergbau",
+            Kind::Cockpit => "tm_preset_kabine",
             Kind::Own => "tm_preset_eigen",
         }
     }
@@ -213,8 +226,18 @@ impl Kind {
                 "ort",
                 "konto",
             ],
-            Kind::Own => &[],
+            Kind::Cockpit | Kind::Own => &[],
         }
+    }
+
+    /// The tiles of a shipped preset.
+    fn shipped_tiles(self) -> Vec<Tile> {
+        if self == Kind::Cockpit {
+            let screen = |(copy, page)| Tile { copy, page, ..Tile::screen() };
+            return (0..).zip(Page::ALL).map(screen).collect();
+        }
+        let tile = |key: &&str| Tile { cells: self.shipped_cells(key), ..Tile::new(key) };
+        self.shipped_values().iter().map(tile).collect()
     }
 
     /// The cells a value of a shipped preset starts with. Beside the biometrics card as shipped, on a window of usual
@@ -285,13 +308,17 @@ impl Kind {
                     "strahlung",
                 ],
             ],
-            Kind::Ground | Kind::Combat | Kind::Travel | Kind::Mining | Kind::Own => &[],
+            Kind::Ground | Kind::Combat | Kind::Travel | Kind::Mining | Kind::Cockpit | Kind::Own => &[],
         }
     }
 }
 
 /// The key of a group: a frame with a title around other tiles.
 pub const GROUP: &str = "+gruppe";
+/// The key of a screen: a frame that turns pages of values and buttons.
+pub const SCREEN: &str = "+schirm";
+/// The most screens of a preset.
+pub const SCREENS_MOST: usize = 4;
 /// The most letters of a label of the player.
 pub const LABEL_MOST: usize = 40;
 /// The most tiles of a preset, those in its groups with them.
@@ -300,7 +327,7 @@ pub const TILES_MOST: usize = 300;
 /// One tile of a preset: a value, which only shows, a button, which acts, or a frame around other tiles.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tile {
-    /// The key of the catalogue, the one of a button ([`Control::key`]), or [`GROUP`].
+    /// The key of the catalogue, the one of a button ([`Control::key`]), [`GROUP`] or [`SCREEN`].
     pub key: String,
     /// Which one it is of those with this key on the preset; the first is 0.
     pub copy: u16,
@@ -316,9 +343,11 @@ pub struct Tile {
     pub hidden: bool,
     /// Only the title of the group shows.
     pub folded: bool,
-    /// The number of the window of a group that ever stood in one ([`crate::overlay_tabs::group_key`]), else 0. No two
-    /// groups of a board have the same. Whether it stands there now is kept with the place of the window.
+    /// The number of the window of a frame that ever stood in one ([`crate::overlay_tabs::group_key`]), else 0. No two
+    /// frames of a board have the same. Whether it stands there now is kept with the place of the window.
     pub window: u16,
+    /// The page a screen is turned to.
+    pub page: Page,
     /// How the player presses a button.
     pub guard: Guard,
     /// When it shows in the overlay.
@@ -341,8 +370,27 @@ impl Tile {
         group
     }
 
+    /// A screen turned to its first page.
+    fn screen() -> Tile {
+        Tile { cells: (3, 3), ..Tile::new(SCREEN) }
+    }
+
     pub fn is_group(&self) -> bool {
         self.key == GROUP
+    }
+
+    pub fn is_screen(&self) -> bool {
+        self.key == SCREEN
+    }
+
+    /// Whether it holds other tiles and does nothing itself.
+    pub fn is_frame(&self) -> bool {
+        self.is_group() || self.is_screen()
+    }
+
+    /// The tiles in a frame: those the player put into a group, those of the page of a screen.
+    pub fn held(&self) -> &[Tile] {
+        if self.is_screen() { self.page.tiles() } else { &self.inside }
     }
 
     /// The size that shows the tiles of a group on cells about as large as those of the board.
@@ -383,7 +431,7 @@ impl Tile {
         } else if let Some(control) = self.control() {
             control.name()
         } else {
-            language::t("tm_gruppe")
+            language::t(if self.is_screen() { "tm_schirm" } else { "tm_gruppe" })
         }
     }
 
@@ -441,10 +489,13 @@ impl Tile {
         if self.guard != Guard::Click {
             fields.push(("druck".into(), Value::str(self.guard.saved())));
         }
+        if self.is_frame() && self.window > 0 {
+            fields.push(("fenster".into(), Value::int(i64::from(self.window))));
+        }
+        if self.is_screen() {
+            fields.push(("seite".into(), Value::str(self.page.saved())));
+        }
         if self.is_group() {
-            if self.window > 0 {
-                fields.push(("fenster".into(), Value::int(i64::from(self.window))));
-            }
             fields.push(("inhalt".into(), Value::Array(self.inside.iter().map(Tile::saved).collect())));
         }
         if fields.is_empty() {
@@ -454,13 +505,13 @@ impl Tile {
         Value::Object(fields)
     }
 
-    /// A saved tile; `None` for one this version does not know. A group holds no groups.
+    /// A saved tile; `None` for one this version does not know. A group holds no frames.
     fn of_value(saved: &Value, in_group: bool) -> Option<Tile> {
         if let Some(word) = saved.as_str() {
-            return Tile::of(word).filter(|tile| !tile.is_group());
+            return Tile::of(word).filter(|tile| !tile.is_frame());
         }
         let mut tile = Tile::of(saved.get("wert")?.as_str()?)?;
-        if tile.is_group() && in_group {
+        if tile.is_frame() && in_group {
             return None;
         }
         let is = |name: &str| matches!(saved.get(name), Some(Value::Bool(true)));
@@ -477,12 +528,17 @@ impl Tile {
         if tile.control().is_some() {
             tile.guard = saved.get("druck").and_then(Value::as_str).map_or(Guard::Click, Guard::of);
         }
-        if tile.is_group() {
-            tile.folded = is("zu");
+        if tile.is_frame() {
             tile.window = match saved.get("fenster") {
                 Some(Value::Int(number)) => number.parse().unwrap_or(0),
                 _ => 0,
             };
+        }
+        if tile.is_screen() {
+            tile.page = saved.get("seite").and_then(Value::as_str).map(Page::of).unwrap_or_default();
+        }
+        if tile.is_group() {
+            tile.folded = is("zu");
             if let Some(Value::Array(inside)) = saved.get("inhalt") {
                 tile.inside = inside.iter().filter_map(|tile| Tile::of_value(tile, true)).collect();
             }
@@ -496,7 +552,7 @@ impl Tile {
             Some((key, number)) => (key, number.parse::<u16>().ok().filter(|n| *n >= 2)? - 1),
             None => (id, 0),
         };
-        if !known(key) && key != GROUP {
+        if !known(key) && key != GROUP && key != SCREEN {
             return None;
         }
         let named = SIZES.iter().find(|(name, _)| *name == size).map(|(_, cells)| *cells);
@@ -588,16 +644,7 @@ pub struct Preset {
 
 impl Preset {
     pub fn shipped(kind: Kind) -> Preset {
-        Preset {
-            kind,
-            name: String::new(),
-            tiles: kind
-                .shipped_values()
-                .iter()
-                .map(|key| Tile { cells: kind.shipped_cells(key), ..Tile::new(key) })
-                .collect(),
-            overlay: kind != Kind::Own,
-        }
+        Preset { kind, name: String::new(), tiles: kind.shipped_tiles(), overlay: kind != Kind::Own }
     }
 
     /// The name shown on the tab.
@@ -613,8 +660,7 @@ impl Preset {
     /// The tiles that show, without the frames: neither hidden nor in a group that is.
     pub fn shown_tiles(&self) -> impl Iterator<Item = &Tile> {
         let open = self.tiles.iter().filter(|tile| !tile.hidden);
-        open.flat_map(|tile| std::iter::once(tile).chain(tile.inside.iter()))
-            .filter(|tile| !tile.hidden && !tile.is_group())
+        open.flat_map(|tile| std::iter::once(tile).chain(tile.held())).filter(|tile| !tile.hidden && !tile.is_frame())
     }
 
     /// Whether a value or a button with this key stands on the preset, in a group or not.
@@ -681,10 +727,29 @@ impl Preset {
         Some(id)
     }
 
-    /// Puts a tile into the group `into`, or into a new one in its place; the id of the group. A group goes into none.
+    /// Whether another screen has room.
+    pub fn takes_screen(&self) -> bool {
+        self.tiles.iter().filter(|tile| tile.is_screen()).count() < SCREENS_MOST && self.has_room(1)
+    }
+
+    /// Adds a screen at the end; its id, `None` where there are [`SCREENS_MOST`].
+    pub fn add_screen(&mut self) -> Option<String> {
+        if !self.takes_screen() {
+            return None;
+        }
+        // The first page no screen shows yet.
+        let shown = |page: &Page| self.tiles.iter().any(|tile| tile.is_screen() && tile.page == *page);
+        let page = Page::ALL.into_iter().find(|page| !shown(page)).unwrap_or_default();
+        let screen = Tile { copy: self.free_copy(SCREEN), page, ..Tile::screen() };
+        let id = screen.id();
+        self.tiles.push(screen);
+        Some(id)
+    }
+
+    /// Puts a tile into the group `into`, or into a new one in its place; the id of the group. A frame goes into none.
     pub fn put_in_group(&mut self, id: &str, into: Option<&str>) -> Option<String> {
         let (from, at) = self.place(id)?;
-        if self.tile(id)?.is_group() {
+        if self.tile(id)?.is_frame() {
             return None;
         }
         let Some(into) = into else {
@@ -749,7 +814,7 @@ impl Preset {
 
     /// The tile and all it holds as copies that are free on this preset; `None` where it has no room for them.
     fn numbered(&self, mut tile: Tile) -> Option<Tile> {
-        if !self.has_room(1 + tile.inside.len()) {
+        if !self.has_room(1 + tile.inside.len()) || tile.is_screen() && !self.takes_screen() {
             return None;
         }
         let mut taken: std::collections::HashSet<String> = self.all_tiles().map(Tile::id).collect();
@@ -871,8 +936,13 @@ impl Preset {
         if let Some(Value::Array(values)) = value.get("werte") {
             // Each id stands once, in the groups too: the first one stays.
             let mut seen = std::collections::HashSet::new();
+            let mut screens = 0;
             for mut tile in values.iter().filter_map(|value| Tile::of_value(value, false)) {
                 if seen.len() >= TILES_MOST || !seen.insert(tile.id()) {
+                    continue;
+                }
+                screens += usize::from(tile.is_screen());
+                if tile.is_screen() && screens > SCREENS_MOST {
                     continue;
                 }
                 tile.inside.retain(|inner| seen.len() < TILES_MOST && seen.insert(inner.id()));
@@ -1095,6 +1165,40 @@ impl Board {
     pub fn in_overlay(&self) -> Vec<(usize, &Preset)> {
         self.presets.iter().enumerate().filter(|(_, p)| p.overlay).collect()
     }
+}
+
+/// The page of every screen: the place of its preset, its id, the page.
+pub type Pages = Vec<(usize, String, Page)>;
+
+impl Board {
+    /// What every screen is turned to.
+    pub fn pages(&self) -> Pages {
+        let screens = self.presets.iter().enumerate().flat_map(|(at, preset)| {
+            preset.tiles.iter().filter(|tile| tile.is_screen()).map(move |tile| (at, tile.id(), tile.page))
+        });
+        screens.collect()
+    }
+
+    /// The pages as saved now: the overlay turns them too. `None` where no presets are saved.
+    pub fn pages_saved(paths: &Paths) -> Option<Pages> {
+        paths.settings_value(SETTING).map(|value| Board::of_value(Some(&value)).pages())
+    }
+
+    /// The presets as saved with one screen turned, to save them again: whatever else changed in the file stays. Where
+    /// none are saved, those of this board. `None` where that screen is not there any more.
+    pub fn with_page(&self, paths: &Paths, preset: usize, id: &str, page: Page) -> Option<Value> {
+        let mut board = match paths.settings_value(SETTING) {
+            Some(value) => Board::of_value(Some(&value)),
+            None => self.clone(),
+        };
+        turn(&mut board.presets, preset, id, page).then(|| board.to_value())
+    }
+}
+
+/// Turns the screen `id` of the preset at `preset` to `page`; `false` where it is not there.
+pub fn turn(presets: &mut [Preset], preset: usize, id: &str, page: Page) -> bool {
+    let tile = presets.get_mut(preset).and_then(|preset| preset.tile_mut(id)).filter(|tile| tile.is_screen());
+    tile.map(|tile| tile.page = page).is_some()
 }
 
 /// The place of a tab after the preset at `from` moved to `to`.

@@ -380,3 +380,5 @@ ov_ga_master_mode_k
 ov_ga_mode_quantum_k
 ov_ga_vtol_k
 ov_ga_mfd_ifcs_k
+tm_seite_max
+tm_preset_kabine

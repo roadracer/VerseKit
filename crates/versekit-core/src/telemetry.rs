@@ -37,6 +37,7 @@ pub mod look;
 pub mod passphrase;
 pub mod remote;
 pub mod sample;
+pub mod screen;
 pub mod unknown;
 pub mod variable;
 pub mod warnings;
