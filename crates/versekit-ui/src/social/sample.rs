@@ -17,9 +17,13 @@
 
 //! Fixtures used exclusively by the explicitly labelled offline preview.
 use super::*;
+use std::sync::LazyLock;
+
+static SHIPS: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(include_str!("sample_ships.json")).expect("party preview ships"));
+
 pub(super) fn snapshot() -> Value {
     let time = now();
-    let ships: Value = serde_json::from_str(include_str!("sample_ships.json")).expect("party preview ships");
     let seat = |id: &str, ship: Option<&str>, r: &str, online: bool| {
         json!({
             "id":id,"name":id,"ship":ship,"role":r,"online":online,
@@ -29,7 +33,7 @@ pub(super) fn snapshot() -> Value {
     json!({
         "me":"Mira","room":{"id":"example","leader":"Mira",
           "members":[seat("Mira",Some("a"),"pilot",true),seat("Arden",Some("b"),"pilot",true),seat("Vega",Some("b"),"gunner",true),seat("Nova",None,"",true),seat("Iris",Some("c"),"pilot",true),seat("Rook",None,"",true),seat("Vale",None,"",true),seat("Atlas",None,"",false)],
-          "ships":ships["ships"], "preview_metrics":ships["preview_metrics"]},
+          "ships":SHIPS["ships"], "preview_metrics":SHIPS["preview_metrics"]},
         "invitations":[],"sent":[],
         "directory":[{"id":"Nova","name":"Nova","online":true},{"id":"Iris","name":"Iris","online":true},{"id":"Atlas","name":"Atlas","online":false}],
         "listings":{"Nova":t("hk_party_patrol"),"Iris":t("hk_party_salvage"),"Atlas":t("hk_party_cargo_run")},
@@ -53,8 +57,9 @@ fn set_status(room: &mut Value, id: &str, mode: &str) {
             let ship = format!("sim-{id}");
             member["ship"] = json!(ship);
             member["role"] = json!(role);
-            room["ships"][&ship] = json!("Anvil Hurricane");
-            json!({"seat":mode,"ship":"ANVL_Hurricane","role":role,"health":100,"shields":100,"hull":100})
+            let class = txt(&SHIPS["preview_metrics"]["Arden"], "ship");
+            room["ships"][&ship] = json!(model_name(class));
+            json!({"seat":mode,"ship":class,"role":role,"health":100,"shields":100,"hull":100})
         }
         _ => Value::Null,
     };
