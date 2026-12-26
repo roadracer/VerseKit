@@ -4,7 +4,8 @@
 //! The desk of the telemetry in the scenes of its simulator, to lay beside the drafts of it: one picture for each
 //! tab and scene, at one pixel for each point. The models come from the folder `VERSEKIT_HOLO` names.
 //!
-//! From this folder: `cargo run --release --bin pult -- <folder> [scheme [ship …]]`, or with
+//! From this folder: `cargo run --release --bin pult -- <folder> [scheme [ship …]]`; with
+//! `PULT_FENSTER=x:y;…` the whole window after each click; with
 //! `PULT_LISTE=<file>` the pictures the lines of a file name: `name|width|height|scheme|tab|edited|scene|step|clicks`,
 //! the clicks as `l:x:y;…`, no scene for the desk without the game.
 
@@ -73,6 +74,42 @@ fn listed(dir: &str, lines: &str) {
     }
 }
 
+/// The whole window of the program on its sample, after each of the clicks `x:y;…`.
+fn whole(dir: &str, clicks: &str) {
+    let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
+    versekit_ui::desk::remember(&state);
+    versekit_core::language::set_language(versekit_core::language::Choice::Ru);
+    let mut harness = Harness::builder()
+        .with_size(SIZE)
+        .with_accessibility_check(false)
+        .allow_missing_glyphs()
+        .with_context_setup(versekit_ui::install)
+        .renderer(WgpuTestRenderer::from_render_state(state))
+        .build_ui_state(
+            |ui, page: &mut versekit_ui::sample::SamplePage| _ = page.show(ui),
+            versekit_ui::sample::SamplePage::hobosec_window(None),
+        );
+    for (at, click) in clicks.split(';').enumerate() {
+        if let Some((x, y)) = click.split_once(':') {
+            let pos = egui::pos2(x.parse().expect("a place"), y.parse().expect("a place"));
+            harness.event(egui::Event::PointerMoved(pos));
+            harness.run_steps(2);
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                harness.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                harness.run_steps(1);
+            }
+        }
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(50));
+            harness.run_steps(1);
+        }
+        harness.render().expect("render").save(format!("{dir}/fenster-{at}.png")).expect("the picture is saved");
+    }
+    drop(harness);
+    versekit_ui::desk::forget();
+}
+
 fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk> {
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
     versekit_ui::desk::remember(&state);
@@ -103,6 +140,10 @@ fn main() {
     // Nothing moves, so that two pictures can be laid over each other.
     versekit_core::motion::set_reduced(std::env::var_os("PULT_BEWEGT").is_none());
     let ships: Vec<String> = words.collect();
+    if let Ok(clicks) = std::env::var("PULT_FENSTER") {
+        whole(&dir, &clicks);
+        return;
+    }
     if let Some(list) = std::env::var_os("PULT_LISTE") {
         listed(&dir, &std::fs::read_to_string(list).expect("the list"));
         return;

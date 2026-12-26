@@ -53,6 +53,10 @@ struct Preview {
 }
 
 impl eframe::App for Preview {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        versekit_ui::desk::forget();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // File dialogs open above this window.
         versekit_ui::file_dialog::remember_parent(frame);
