@@ -211,7 +211,7 @@ impl Alerts {
     }
 
     fn detail(self) -> String {
-        ALARMS.iter().zip(self.0).filter_map(|((_, _, name), on)| on.then(|| t(name))).collect::<Vec<_>>().join(" · ")
+        ALARMS.iter().zip(self.0).filter(|(_, on)| *on).map(|((_, _, name), _)| t(name)).collect::<Vec<_>>().join(" · ")
     }
 }
 
