@@ -91,6 +91,7 @@ pub struct TelemetryBoard {
     body: Arc<Mutex<Body>>,
     /// What the pilot wears, by the Game.log.
     outfit: Arc<Mutex<Outfit>>,
+    outfit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// The thread reading the Game.log is started.
     #[cfg_attr(test, allow(dead_code))]
     body_read: bool,
@@ -166,6 +167,7 @@ impl TelemetryBoard {
             card: Card::default(),
             body: Arc::new(Mutex::new(crate::biometrics_card::sample_body())),
             outfit: Arc::new(Mutex::new(sample_outfit())),
+            outfit_requested: Arc::default(),
             body_read: true,
             seat: SeatWatch::default(),
             work: WorkWatch::default(),
@@ -218,6 +220,7 @@ impl TelemetryBoard {
             card: Card::read(paths),
             body: Arc::default(),
             outfit: Arc::default(),
+            outfit_requested: Arc::default(),
             body_read: false,
             seat: SeatWatch::default(),
             work: WorkWatch::default(),
@@ -241,6 +244,11 @@ impl TelemetryBoard {
 
     /// Starts the reader on real data at the first drawing; the unit tests never connect.
     fn start(&mut self, ctx: &egui::Context) {
+        self.outfit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.start_reader(ctx);
+    }
+
+    fn start_reader(&mut self, ctx: &egui::Context) {
         *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((ctx.clone(), Instant::now()));
         if !self.saves
             && let Some(reader) = &self.reader
@@ -267,24 +275,30 @@ impl TelemetryBoard {
                 },
             ));
         }
+
         #[cfg(not(test))]
         if self.saves
             && !self.body_read
             && let Some(paths) = &self.paths
         {
             self.body_read = true;
-            read_injuries(Paths::new(paths.host.clone()), Arc::downgrade(&self.body), Arc::downgrade(&self.outfit));
+            read_injuries(
+                Paths::new(paths.host.clone()),
+                Arc::downgrade(&self.body),
+                Arc::downgrade(&self.outfit),
+                Arc::clone(&self.outfit_requested),
+            );
         }
     }
 
     /// Only the real SDK reader can supply values for a voluntary group share.
-    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool) -> serde_json::Value {
+    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool, since: Instant) -> serde_json::Value {
         use serde_json::{Value as Json, json};
         if !self.saves || !self.desk.party_live_allowed() {
             return Json::Null;
         }
         if self.reader.is_none() {
-            self.start(ctx);
+            self.start_reader(ctx);
         }
         let (state, link) = self.snapshot();
         if link != Link::Reading {
@@ -310,11 +324,31 @@ impl TelemetryBoard {
             _ => None,
         };
         let aboard = seat.is_some() && !foot;
-        let metrics = json!({"character":text("spielername"),"health":percent("gesundheit"),"seat":seat,
+        let mut metrics = json!({"character":text("spielername"),"health":percent("gesundheit"),"seat":seat,
             "ship":aboard.then(||text("schiff_klasse")).flatten(),"role":aboard.then_some(role).flatten(),
             "shields":aboard.then(||percent("schilde")).flatten(),
             "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
             "place":if place {text("ort")} else {None}});
+        if aboard {
+            for (key, active) in ["hit", "missile", "radar"].into_iter().zip(state.party_vehicle_alerts(since, now)) {
+                if active {
+                    metrics[key] = Json::Bool(true);
+                }
+            }
+        }
+        // Only the established live biometrics monitor supplies injuries. A
+        // missing health frame cannot attest that the cached body is current.
+        if metrics["health"].is_number() && self.body_read {
+            let count = |key| match state.read_key(key, now) {
+                Some(Reading::Whole(n)) => Some(n),
+                _ => None,
+            };
+            let mut body = self.body.lock().unwrap_or_else(PoisonError::into_inner);
+            body.step(number("gesundheit"), count("ereignis_tode"), count("ereignis_erscheinen"));
+            if body.any() {
+                metrics["injured"] = Json::Bool(true);
+            }
+        }
         if metrics.as_object().is_some_and(|v| v.values().any(|n| !n.is_null())) { metrics } else { Json::Null }
     }
 
@@ -850,11 +884,17 @@ fn sample_outfit() -> Outfit {
 /// Reads the injuries the Game.log tells of into `body`, once a second in a thread of its own, from now on; a new
 /// Game.log (the game started again) clears them. What the pilot wears is read from the whole Game.log. The thread ends with the board.
 #[cfg(not(test))]
-fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>, outfit: std::sync::Weak<Mutex<Outfit>>) {
+fn read_injuries(
+    paths: Paths,
+    body: std::sync::Weak<Mutex<Body>>,
+    outfit: std::sync::Weak<Mutex<Outfit>>,
+    outfit_requested: Arc<std::sync::atomic::AtomicBool>,
+) {
     // Without the thread the figure stays unhurt; nothing else depends on it.
     let _detached = std::thread::Builder::new().name("versekit-verletzungen".into()).spawn(move || {
         let phrases = Phrases::of(&LogSource::sources_of(&paths));
         let mut tail: Option<(String, Tail)> = None;
+        let mut outfit_loaded = false;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let (Some(body), Some(outfit)) = (body.upgrade(), outfit.upgrade()) else { return };
@@ -863,10 +903,17 @@ fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>, outfit: std::
             if tail.as_ref().is_none_or(|(path, _)| *path != log) {
                 let mut from_now = Tail::new(&log);
                 from_now.lines();
+                outfit_loaded = false;
+                body.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                tail = Some((log.clone(), from_now));
+            }
+            // The party only tails new injury notifications. Loading the
+            // outfit from earlier lines belongs to the local biometrics UI.
+            if !outfit_loaded && outfit_requested.load(std::sync::atomic::Ordering::Relaxed) {
                 let mut worn = Outfit::default();
                 worn.take_log(std::path::Path::new(&log));
                 *outfit.lock().unwrap_or_else(PoisonError::into_inner) = worn;
-                tail = Some((log.clone(), from_now));
+                outfit_loaded = true;
             }
             let Some((_, tail)) = tail.as_mut() else { continue };
             let (lines, restarted) = tail.lines();

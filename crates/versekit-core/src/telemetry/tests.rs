@@ -911,6 +911,27 @@ fn the_forms_of_a_place_name_get_shorter_and_keep_the_last_word() {
 }
 
 #[test]
+fn party_vehicle_alerts_capture_brief_independent_incoming_lamps() {
+    let packet = |class: &str, hit, missile, radar| {
+        let lamps = Writer::new().int(9, hit).int(10, missile).int(7, radar);
+        let vehicle = Writer::new().text(2, class).message(7, lamps);
+        Writer::new().message(3, Writer::new().message(2, vehicle)).finish()
+    };
+    let start = Instant::now();
+    let tick = |millis| start + Duration::from_millis(millis);
+    let mut state = State::default();
+    state.take(&packet("A", 3, 5, 1), start);
+    state.take(&packet("A", 1, 2, 4), tick(100));
+    assert_eq!(state.party_vehicle_alerts(start, tick(200)), [true, true, true]);
+    assert_eq!(state.party_vehicle_alerts(tick(50), tick(200)), [false, false, true]);
+    assert_eq!(state.party_vehicle_alerts(start, tick(2000)), [false; 3]);
+    state.take(&packet("B", 2, 1, 6), tick(2200));
+    assert_eq!(state.party_vehicle_alerts(start, tick(2200)), [false, false, true]);
+    state.take(&packet("C", 1, 2, 1), tick(2250));
+    assert_eq!(state.party_vehicle_alerts(start, tick(2250)), [false; 3]);
+}
+
+#[test]
 fn the_ten_warning_lamps_are_one_value_with_the_state_of_each() {
     let now = Instant::now();
     let flying = state_of(&sample::flying(), now);

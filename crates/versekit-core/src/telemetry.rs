@@ -92,6 +92,7 @@ const CONTRACT_DETAILS: [u32; 4] = [6, 2, 7, 2];
 pub struct State {
     /// The bytes of each group of `TelemetryStreamResponse` by its field number, with the time they came.
     groups: [Option<(Vec<u8>, Instant)>; 10],
+    vehicle_alerts: VehicleAlerts,
     events: [u32; 7],
     last_event: Option<u8>,
     messages: u64,
@@ -101,6 +102,48 @@ pub struct State {
     /// The fields `telemetry.proto` does not name, with the last value of each, where they are collected
     /// ([`Reader::collect_unknown`]).
     unknown: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Last lit frame for each cockpit warning, so a flash between party packets
+/// survives one send interval. No event queue or persistent data.
+#[derive(Clone, Debug, Default)]
+struct VehicleAlerts {
+    name: Vec<u8>,
+    class: Vec<u8>,
+    lit: [Option<Instant>; 3],
+}
+
+impl VehicleAlerts {
+    fn observe(&mut self, frame: &[u8], now: Instant, continuous: bool) {
+        fn bytes<'a>(fields: &[(u32, Raw<'a>)], field: u32) -> Option<&'a [u8]> {
+            match wire::last(fields, field) {
+                Some(Raw::Bytes(value)) => Some(value),
+                _ => None,
+            }
+        }
+        let Some(state) = wire::fields(frame).and_then(|f| bytes(&f, 2)).and_then(wire::fields) else {
+            *self = Self::default();
+            return;
+        };
+        let name = bytes(&state, 1).unwrap_or_default();
+        let class = bytes(&state, 2).unwrap_or_default();
+        if !continuous || name != self.name || class != self.class {
+            self.lit = [None; 3];
+            self.name = name.to_vec();
+            self.class = class.to_vec();
+        }
+        let Some(lamps) = bytes(&state, 7).and_then(wire::fields) else {
+            self.lit = [None; 3];
+            return;
+        };
+        for (last, field) in self.lit.iter_mut().zip([9, 10, 7]) {
+            if matches!(wire::last(&lamps, field), Some(Raw::Varint(3..=6))) {
+                *last = Some(now);
+            } else if last.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(3)) {
+                *last = None;
+            }
+        }
+    }
 }
 
 impl State {
@@ -117,7 +160,12 @@ impl State {
                     self.keep_contract(bytes);
                     self.groups[6] = Some((bytes.to_vec(), now));
                 }
-                1 | 3 | 4 | 7 | 8 | 9 => self.groups[number as usize] = Some((bytes.to_vec(), now)),
+                3 => {
+                    let continuous = self.has_group(3, now);
+                    self.vehicle_alerts.observe(bytes, now, continuous);
+                    self.groups[3] = Some((bytes.to_vec(), now));
+                }
+                1 | 4 | 7 | 8 | 9 => self.groups[number as usize] = Some((bytes.to_vec(), now)),
                 _ => {}
             }
         }
@@ -126,6 +174,14 @@ impl State {
         }
         self.messages += 1;
         true
+    }
+
+    /// Incoming HIT, MISL and RADR lamps in this live vehicle since this membership's grant.
+    pub fn party_vehicle_alerts(&self, since: Instant, now: Instant) -> [bool; 3] {
+        self.vehicle_alerts.lit.map(|last| {
+            self.has_group(3, now)
+                && last.is_some_and(|at| at >= since && now.saturating_duration_since(at) < Duration::from_secs(3))
+        })
     }
 
     /// Remembers the contract details of an actor frame: new details replace the old ones, the same revision without

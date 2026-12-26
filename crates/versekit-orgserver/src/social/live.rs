@@ -36,14 +36,26 @@ struct Metrics {
     hull: Option<u8>,
     speed: Option<u32>,
     place: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missile: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    radar: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    injured: Option<bool>,
 }
 impl Metrics {
     fn valid(&self) -> bool {
-        self.ship
-            .iter()
-            .chain(self.place.iter())
-            .chain(self.character.iter())
-            .all(|s| !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control))
+        let vehicle_alarm = [self.hit, self.missile, self.radar].contains(&Some(true));
+        (!vehicle_alarm || matches!(self.seat.as_deref(), Some("ship" | "vehicle" | "turret")))
+            && (self.injured != Some(true) || self.health.is_some())
+            && self
+                .ship
+                .iter()
+                .chain(self.place.iter())
+                .chain(self.character.iter())
+                .all(|s| !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control))
             && self.role.as_deref().is_none_or(|r| matches!(r, "pilot" | "gunner" | "crew"))
             && self.seat.as_deref().is_none_or(|v| matches!(v, "foot" | "ship" | "vehicle" | "turret"))
             && self.health.is_none_or(|n| n <= 100)
@@ -151,7 +163,14 @@ mod tests {
         let valid = |v| serde_json::from_value::<Metrics>(v).is_ok_and(|m| m.valid());
         assert!(valid(json!({"seat":"foot","health":0,"character":"Mira"})));
         assert!(valid(json!({"ship":"Cutter","hull":0})));
+        assert!(valid(json!({"seat":"ship","health":84,"hit":true,"missile":true,"radar":true,"injured":true})));
+        assert!(valid(json!({"seat":"foot","health":90,"injured":true})));
         for data in [
+            json!({"seat":"foot","missile":true}),
+            json!({"seat":"foot","radar":true}),
+            json!({"hit":true}),
+            json!({"seat":"ship","hit":"true"}),
+            json!({"injured":true}),
             json!({"health":101}),
             json!({"seat":"foot","hull":100}),
             json!({"seat":"maybe"}),

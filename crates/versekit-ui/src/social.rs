@@ -20,6 +20,7 @@ pub struct Operations {
     tab: usize,
     live: live::Live,
     opted_out: bool,
+    location_opted_out: bool,
     preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
     account: Option<(String, u64)>,
@@ -105,7 +106,7 @@ fn metrics_line(metrics: Option<&Value>, heading: &str, manual_place: &str) -> S
 }
 
 fn privacy(ui: &mut Ui) {
-    ui.small("Участники увидят ваш позывной, роль и статус связи. В группе переключатель «Передавать телеметрию» открывает участникам ваше игровое имя, здоровье и показания корабля. Местоположение включается отдельно.");
+    ui.small("Участники увидят ваш позывной, роль и статус связи. В группе переключатель «Передавать телеметрию» открывает участникам ваше игровое имя, здоровье и показания корабля. По умолчанию также передаётся название места. Оба переключателя можно отключить. Без телеметрии место не передаётся.");
 }
 impl Operations {
     fn bind_account(&mut self, account: Option<(String, u64)>, paths: &versekit_core::paths::Paths) {
@@ -115,17 +116,28 @@ impl Operations {
                 (paths.working_copy(), key)
             });
             let opted_out = preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(key, true));
-            *self = Self { account, preference, opted_out, ..Self::default() };
+            let location_opted_out =
+                preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(&format!("{key}_place"), true));
+            *self = Self { account, preference, opted_out, location_opted_out, ..Self::default() };
         }
     }
 
-    fn set_sharing(&mut self, sharing: bool) {
+    fn permission(&self, live_allowed: bool) -> Option<bool> {
+        (live_allowed && !self.opted_out).then_some(!self.location_opted_out)
+    }
+
+    fn set_preferences(&mut self, sharing: bool, location: bool) {
+        let changes =
+            [("", sharing, self.opted_out == sharing), ("_place", location, self.location_opted_out == location)];
         self.opted_out = !sharing;
-        self.live.sharing_changed(sharing);
-        if let Some((paths, key)) = &self.preference
-            && !paths.set_setting(key, versekit_core::jsonio::Value::Bool(sharing))
-        {
-            self.notice = "Выбор действует в этом окне. Не удалось сохранить настройку.".into();
+        self.location_opted_out = !location;
+        self.live.preferences_changed();
+        if let Some((paths, key)) = &self.preference {
+            for (suffix, value, changed) in changes {
+                if changed && !paths.set_setting(&format!("{key}{suffix}"), versekit_core::jsonio::Value::Bool(value)) {
+                    self.notice = "Выбор действует в этом окне. Не удалось сохранить настройку.".into();
+                }
+            }
         }
     }
 
@@ -155,9 +167,8 @@ impl Operations {
                 ctx,
                 hub,
                 account,
-                room,
-                membership,
-                !self.opted_out && board.desk.party_live_allowed(),
+                (room, membership),
+                self.permission(board.desk.party_live_allowed()),
                 board,
             );
         }
@@ -309,8 +320,11 @@ impl Operations {
             return;
         }
         let mut sharing = !self.opted_out;
-        if ui.checkbox(&mut sharing, "Передавать телеметрию").changed() {
-            self.set_sharing(sharing);
+        let mut location = !self.location_opted_out;
+        let changed_sharing = ui.checkbox(&mut sharing, "Передавать телеметрию").changed();
+        let changed_location = ui.checkbox(&mut location, "Передавать местоположение").changed();
+        if changed_sharing || changed_location {
+            self.set_preferences(sharing, location);
         }
         privacy(ui);
         let mut cmd = None;
@@ -399,7 +413,9 @@ impl Operations {
         ui.separator();
         self.fleet_details(ui, r, demo, me, cmd);
         ui.separator();
-        ui.add_enabled_ui(demo || r["membership"].is_string(), |ui| self.live.location_control(ui, !self.opted_out));
+        if self.live.failed {
+            ui.small("Связь с группой потеряна · ожидание подключения");
+        }
         ui.collapsing("Состав и места", |ui| {
             for member in list(r, "members") {
                 ui.horizontal_wrapped(|ui| {
@@ -522,16 +538,22 @@ mod tests {
         let mut first = Operations::default();
         first.bind_account(Some(("first-member".into(), 1)), &paths);
         assert!(!first.opted_out);
-        first.set_sharing(false);
+        assert_eq!(first.permission(true), Some(true));
+        assert_eq!(first.permission(false), None);
+        first.set_preferences(false, true);
+        assert_eq!(first.permission(true), None);
+        first.set_preferences(true, false);
+        assert_eq!(first.permission(true), Some(false));
+        first.set_preferences(false, false);
         assert!(first.notice.is_empty());
         drop(first);
         let mut restarted = Operations::default();
         restarted.bind_account(Some(("first-member".into(), 2)), &paths);
-        assert!(restarted.opted_out);
+        assert!(restarted.opted_out && restarted.location_opted_out);
         restarted.bind_account(Some(("second-member".into(), 3)), &paths);
-        assert!(!restarted.opted_out);
+        assert_eq!(restarted.permission(true), Some(true));
         restarted.bind_account(Some(("first-member".into(), 4)), &paths);
-        assert!(restarted.opted_out);
+        assert!(restarted.opted_out && restarted.location_opted_out);
         assert!(!std::fs::read_to_string(paths.settings_file()).unwrap().contains("first-member"));
         std::fs::remove_dir_all(dir).unwrap();
     }

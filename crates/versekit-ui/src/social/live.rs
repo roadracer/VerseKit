@@ -1,36 +1,23 @@
 // HoboKit — companion for Star Citizen.
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Hub, Instant, OrgError, Receiver, TryRecvError, Ui, Value, json, now};
+use super::{Hub, Instant, OrgError, Receiver, TryRecvError, Value, json, now};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Live {
-    location: bool,
     grant: Option<String>,
     granted_location: bool,
+    granted_since: Option<Instant>,
     pending: Option<(Instant, Receiver<Result<Value, OrgError>>)>,
     next: Option<Instant>,
     members: BTreeMap<String, (Instant, Value)>,
-    failed: bool,
+    pub(super) failed: bool,
 }
 impl Live {
-    pub(super) fn sharing_changed(&mut self, sharing: bool) {
-        if !sharing {
-            self.location = false;
-        }
+    pub(super) fn preferences_changed(&mut self) {
         self.next = None;
-    }
-
-    pub(super) fn location_control(&mut self, ui: &mut Ui, sharing: bool) {
-        if ui.add_enabled(sharing, egui::Checkbox::new(&mut self.location, "Передавать местоположение")).changed()
-        {
-            self.next = None;
-        }
-        if self.failed {
-            ui.small("Связь с группой потеряна · ожидание подключения");
-        }
     }
 
     pub(super) fn metrics(&self, id: &str) -> Option<&Value> {
@@ -42,9 +29,8 @@ impl Live {
         ctx: &egui::Context,
         hub: &Hub,
         account: &(String, u64),
-        room: &str,
-        membership: &str,
-        sharing: bool,
+        seat: (&str, &str),
+        permission: Option<bool>,
         board: &mut crate::telemetry_board::TelemetryBoard,
     ) {
         let instant = Instant::now();
@@ -55,6 +41,7 @@ impl Live {
                     self.failed = false;
                     if let Some(grant) = reply["grant"].as_str() {
                         self.grant = Some(grant.to_owned());
+                        self.granted_since = Some(*sent);
                         self.granted_location = reply["location"].as_bool().unwrap_or(false);
                         self.next = None;
                     }
@@ -86,16 +73,16 @@ impl Live {
             ctx.request_repaint_after(next - instant);
             return;
         }
-        let mut body = match (sharing, self.grant.as_ref()) {
-            (true, Some(grant)) if self.granted_location == self.location => {
-                json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, self.location)})
+        let mut body = match (permission, self.grant.as_ref()) {
+            (Some(location), Some(grant)) if self.granted_location == location => {
+                json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, location, self.granted_since.unwrap_or(instant))})
             }
-            (true, _) => json!({"op":"enable","location":self.location}),
-            (false, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
-            (false, None) => json!({"op":"view"}),
+            (Some(location), _) => json!({"op":"enable","location":location}),
+            (None, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
+            (None, None) => json!({"op":"view"}),
         };
-        body["room"] = json!(room);
-        body["membership"] = json!(membership);
+        body["room"] = json!(seat.0);
+        body["membership"] = json!(seat.1);
         self.pending = Some((instant, hub.live_request(body, account.clone())));
         self.next = Some(instant + Duration::from_secs(3));
         ctx.request_repaint_after(Duration::from_millis(200));
@@ -111,10 +98,8 @@ mod tests {
     fn sample_readers_never_supply_group_metrics_even_when_location_is_requested() {
         let ctx = egui::Context::default();
         for mut board in [TelemetryBoard::sample(), TelemetryBoard::sample_waiting()] {
-            assert!(board.party_metrics(&ctx, true).is_null());
+            assert!(board.party_metrics(&ctx, true, Instant::now()).is_null());
         }
-        let live = Live::default();
-        assert!(!live.location);
-        assert!(!crate::social::Operations::default().opted_out);
+        assert_eq!(crate::social::Operations::default().permission(true), Some(true));
     }
 }

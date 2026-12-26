@@ -42,6 +42,73 @@ fn name<'a>(member: &'a Value, m: Option<&'a Value>) -> &'a str {
     m.and_then(|m| m["character"].as_str()).unwrap_or_else(|| txt(member, "name"))
 }
 
+/// Location is always the reporting member's own live metric.
+fn live_place(metrics: Option<&Value>) -> Option<&str> {
+    metrics?.get("place")?.as_str().filter(|p| !p.is_empty())
+}
+
+struct Object<'a> {
+    key: String,
+    class: Option<&'a str>,
+    title: String,
+    crew: String,
+    place: String,
+    alerts: Alerts,
+    note: String,
+}
+
+fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo: bool) -> Vec<Object<'a>> {
+    let mut objects: Vec<_> = ships
+        .iter()
+        .map(|v| {
+            let mut crew = Vec::new();
+            let mut places = Vec::new();
+            let mut alerts = Alerts::default();
+            let mut notes = Vec::new();
+            for s in &v.crew {
+                let m = readings(live, room, txt(s, "id"), demo);
+                let who = name(s, m);
+                crew.push(who);
+                if let Some(place) = live_place(m) {
+                    places.push(if v.crew.len() == 1 { place.to_owned() } else { format!("{who} · {place}") });
+                }
+                let mut personal = Alerts::default();
+                personal.include(m);
+                if personal.count() > 0 {
+                    alerts.include(m);
+                    notes.push(format!("{} · {}", name(s, m), personal.detail()));
+                }
+            }
+            Object {
+                key: v.key.clone(),
+                class: Some(v.class),
+                title: model_name(v.class),
+                crew: crew.join(", "),
+                place: places.join(" / "),
+                alerts,
+                note: notes.join("\n"),
+            }
+        })
+        .collect();
+    for m in list(room, "members") {
+        let reading = readings(live, room, txt(m, "id"), demo);
+        if reading.is_some_and(|v| v["seat"] == "foot") {
+            let mut alerts = Alerts::default();
+            alerts.include(reading);
+            objects.push(Object {
+                key: format!("foot:{}", txt(m, "id")),
+                class: None,
+                title: name(m, reading).to_owned(),
+                crew: "FPS".into(),
+                place: live_place(reading).unwrap_or_default().into(),
+                alerts,
+                note: alerts.detail(),
+            });
+        }
+    }
+    objects
+}
+
 fn percent(value: Option<&Value>, field: &str) -> String {
     value.and_then(|v| v[field].as_u64()).map_or_else(|| "—".into(), |n| format!("{n}%"))
 }
@@ -56,30 +123,86 @@ fn row_text(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32, end: bo
     ui.painter_at(rect).galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
 }
 
+const ALARMS: [(&str, &str, &str); 4] = [
+    ("hit", "Попадание", "Попадание по кораблю"),
+    ("missile", "Ракета", "Входящая ракетная угроза"),
+    ("radar", "Радар", "Предупреждение радара · возможен захват"),
+    ("injured", "Травма", "Активная травма участника"),
+];
+
+#[derive(Default, Copy, Clone)]
+struct Alerts([bool; 4]);
+
+impl Alerts {
+    fn include(&mut self, metrics: Option<&Value>) {
+        if let Some(m) = metrics {
+            let aboard = matches!(m["seat"].as_str(), Some("ship" | "vehicle" | "turret"));
+            for (i, (key, _, _)) in ALARMS.iter().enumerate() {
+                let valid = if *key == "injured" { m["health"].as_u64().is_some_and(|h| h <= 100) } else { aboard };
+                self.0[i] |= valid && m[*key] == true;
+            }
+        }
+    }
+
+    fn count(self) -> usize {
+        self.0.iter().filter(|v| **v).count()
+    }
+
+    fn columns(width: f32) -> usize {
+        ((width / 56.0) as usize).clamp(1, ALARMS.len())
+    }
+
+    fn height(self, width: f32) -> f32 {
+        self.count().div_ceil(Self::columns(width)) as f32 * 15.0
+    }
+
+    fn paint(self, ui: &Ui, rect: egui::Rect) {
+        let active: Vec<_> = ALARMS.iter().zip(self.0).filter_map(|(alarm, on)| on.then_some(alarm)).collect();
+        for (row, group) in active.chunks(Self::columns(rect.width())).enumerate() {
+            let w = rect.width() / group.len() as f32;
+            for (col, (_, label, _)) in group.iter().enumerate() {
+                let cell = egui::Rect::from_min_size(
+                    rect.min + egui::vec2(w * col as f32, row as f32 * 15.0),
+                    egui::vec2(w, 15.0),
+                );
+                caption(ui, cell, label, 11.0, ui.visuals().warn_fg_color);
+            }
+        }
+    }
+
+    fn detail(self) -> String {
+        ALARMS.iter().zip(self.0).filter_map(|((_, _, name), on)| on.then_some(*name)).collect::<Vec<_>>().join(" · ")
+    }
+}
+
 /// Equal slots read left-to-right. The last row is centred independently.
 struct Formation {
     columns: usize,
     count: usize,
     width: f32,
     row_height: f32,
+    alert_space: f32,
 }
 
 impl Formation {
-    fn new(count: usize, available: egui::Vec2) -> Self {
+    fn new(count: usize, available: egui::Vec2, max_alerts: usize, places: bool) -> Self {
         let width = available.x.max(1.0);
         let height = available.y.max(1.0);
         // A slot needs two captions and a small gap. Below 48 points the
         // hologram becomes hard to distinguish; only then allow scrolling.
         const MIN_ROW: f32 = 88.0;
         let max_columns = ((width / 84.0).floor() as usize).clamp(1, count);
-        let mut best = Self { columns: 1, count, width, row_height: height };
+        let mut best = Self { columns: 1, count, width, row_height: height, alert_space: 0.0 };
         let mut best_overflow = f32::INFINITY;
         let mut best_picture = 0.0;
         for columns in 1..=max_columns {
             let rows = count.div_ceil(columns) as f32;
-            let row_height = (height / rows).max(MIN_ROW);
-            let overflow = (rows * MIN_ROW - height).max(0.0);
-            let candidate = Self { columns, count, width, row_height };
+            let alert_space =
+                (max_alerts.div_ceil(Alerts::columns(width / columns as f32)) + usize::from(places)) as f32 * 15.0;
+            let minimum = MIN_ROW + alert_space;
+            let row_height = (height / rows).max(minimum);
+            let overflow = (rows * minimum - height).max(0.0);
+            let candidate = Self { columns, count, width, row_height, alert_space };
             let picture = candidate.picture_size().y;
             if overflow < best_overflow || (overflow == best_overflow && picture > best_picture) {
                 best = candidate;
@@ -91,7 +214,7 @@ impl Formation {
     }
 
     fn picture_size(&self) -> egui::Vec2 {
-        let height = (self.width / self.columns as f32 * 0.90 * 0.78).min(self.row_height - 40.0);
+        let height = (self.width / self.columns as f32 * 0.90 * 0.78).min(self.row_height - 40.0 - self.alert_space);
         egui::vec2(height / 0.78, height)
     }
 
@@ -184,6 +307,19 @@ impl Operations {
             }
             row_text(ui, cell(r, 4), &percent(m, "health"), ui.visuals().text_color(), true);
             ui.painter().hline(r.x_range(), r.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
+            if let Some(place) = live_place(m) {
+                let (line, hover) = ui.allocate_exact_size(egui::vec2(width, 15.0), egui::Sense::hover());
+                row_text(ui, line, place, ui.visuals().weak_text_color(), false);
+                hover.on_hover_text(format!("{who} · {place}"));
+            }
+            let mut alerts = Alerts::default();
+            alerts.include(m);
+            if alerts.count() > 0 {
+                let (area, hover) =
+                    ui.allocate_exact_size(egui::vec2(width, alerts.height(width)), egui::Sense::hover());
+                alerts.paint(ui, area);
+                hover.on_hover_text(format!("{who} · {}", alerts.detail()));
+            }
             response.on_hover_text(format!("{who} · {status} · {}", if online { "На связи" } else { "Нет связи" }));
         }
         ui.spacing_mut().item_spacing.y = space;
@@ -195,33 +331,18 @@ impl Operations {
             ui.strong(room["title"].as_str().unwrap_or("Голограмма пати"));
             ui.small(format!("Корабли · {} · условная схема", ships.len()));
         });
-        let mut objects: Vec<_> = ships
-            .iter()
-            .map(|v| {
-                let crew = v
-                    .crew
-                    .iter()
-                    .map(|s| name(s, readings(&self.live, room, txt(s, "id"), demo)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (v.key.clone(), Some(v.class), model_name(v.class), crew)
-            })
-            .collect();
-        for m in list(room, "members") {
-            let reading = readings(&self.live, room, txt(m, "id"), demo);
-            if reading.is_some_and(|v| v["seat"] == "foot") {
-                objects.push((format!("foot:{}", txt(m, "id")), None, name(m, reading).to_owned(), "FPS".into()));
-            }
-        }
+        let objects = scene_objects(&ships, room, &self.live, demo);
         if objects.is_empty() {
             ui.small("Нет данных о составе");
             return;
         }
-        let index = objects.iter().position(|o| o.0 == self.fleet_ship).unwrap_or(0);
-        self.fleet_ship.clone_from(&objects[index].0);
+        let index = objects.iter().position(|o| o.key == self.fleet_ship).unwrap_or(0);
+        self.fleet_ship.clone_from(&objects[index].key);
         let height = ui.available_height().max(1.0);
         egui::ScrollArea::vertical().id_salt("fleet-rows").auto_shrink([false, false]).show(ui, |ui| {
-            let layout = Formation::new(objects.len(), egui::vec2(ui.available_width(), height));
+            let max_alerts = objects.iter().map(|o| o.alerts.count()).max().unwrap_or(0);
+            let places = objects.iter().any(|o| !o.place.is_empty());
+            let layout = Formation::new(objects.len(), egui::vec2(ui.available_width(), height), max_alerts, places);
             let (area, _) = ui.allocate_exact_size(egui::vec2(layout.width, layout.height()), egui::Sense::hover());
             let painter = ui.painter_at(area);
             let center = area.center();
@@ -244,13 +365,13 @@ impl Operations {
                     );
                 }
             }
-            for (i, (key, class, title, crew)) in objects.iter().enumerate() {
+            for (i, Object { key, class, title, crew, place, alerts, note }) in objects.iter().enumerate() {
                 let slot = layout.slot(i, area.min);
                 if !ui.is_rect_visible(slot) {
                     continue;
                 }
                 let egui::Vec2 { x: w, y: h } = layout.picture_size();
-                let at = slot.center() - egui::vec2(0.0, 15.0);
+                let at = slot.center() - egui::vec2(0.0, 15.0 + layout.alert_space * 0.5);
                 let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
                 if self.fleet_ship == *key {
                     painter.add(egui::Shape::ellipse_stroke(
@@ -269,9 +390,13 @@ impl Operations {
                 let color = if *key == self.fleet_ship { tint } else { ui.visuals().strong_text_color() };
                 caption(ui, label(0.0), title, 12.0, color);
                 caption(ui, label(15.0), crew, 10.0, ui.visuals().weak_text_color());
+                if !place.is_empty() {
+                    caption(ui, label(30.0), place, 10.0, ui.visuals().text_color());
+                }
+                alerts.paint(ui, label(if places { 45.0 } else { 30.0 }));
                 if ui
                     .interact(slot, ui.scope_id().with(key), egui::Sense::click())
-                    .on_hover_text(format!("{title} · {crew}"))
+                    .on_hover_text(format!("{title} · {crew}\n{place}\n{note}").trim_end())
                     .clicked()
                 {
                     self.fleet_ship.clone_from(key);
@@ -316,7 +441,7 @@ mod tests {
     fn formation_centres_each_row_and_preserves_readable_height() {
         for (w, h) in [(96.0, 210.0), (576.0, 800.0), (596.0, 872.0), (1100.0, 290.0)] {
             for n in [1, 2, 5, 6, 12] {
-                let grid = Formation::new(n, egui::vec2(w, h));
+                let grid = Formation::new(n, egui::vec2(w, h), 0, false);
                 let slots: Vec<_> = (0..n).map(|i| grid.slot(i, egui::Pos2::ZERO)).collect();
                 for row in slots.chunks(grid.columns) {
                     assert!((row[0].left() + row.last().unwrap().right() - w).abs() < 0.01);
@@ -343,18 +468,46 @@ mod tests {
     fn adding_and_removing_members_resizes_models_to_the_available_panel() {
         let window = egui::vec2(596.0, 800.0);
         let sizes = [1, 2, 6, 12, 6, 2, 1].map(|count| {
-            let grid = Formation::new(count, window);
+            let grid = Formation::new(count, window, 0, false);
             assert!((grid.height() - window.y).abs() < 0.01);
             grid.picture_size().y
         });
         assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > sizes[3]);
         assert_eq!(sizes[0..3], [sizes[6], sizes[5], sizes[4]]);
-        let narrow = Formation::new(6, egui::vec2(200.0, 285.0));
+        let narrow = Formation::new(6, egui::vec2(200.0, 285.0), 0, false);
         assert_eq!(narrow.columns, 2);
         assert_eq!(narrow.height(), 285.0);
         assert!(narrow.picture_size().y >= 48.0);
-        let crowded = Formation::new(12, egui::vec2(200.0, 285.0));
+        let crowded = Formation::new(12, egui::vec2(200.0, 285.0), 0, false);
         assert!(crowded.height() > 285.0 && crowded.picture_size().y >= 48.0);
+    }
+
+    #[test]
+    fn simultaneous_alerts_fit_below_captions_and_require_real_context() {
+        let mut alerts = Alerts::default();
+        alerts.include(Some(&json!({"hit":true,"missile":true,"radar":true,"injured":true})));
+        assert_eq!(alerts.count(), 0);
+        alerts.include(Some(&json!({"seat":"ship","hit":true,"missile":true,"radar":true})));
+        alerts.include(Some(&json!({"seat":"foot","health":84,"injured":true})));
+        assert_eq!(alerts.count(), 4);
+        for width in [84.0, 200.0, 596.0] {
+            let grid = Formation::new(6, egui::vec2(width, 285.0), alerts.count(), true);
+            let slot = grid.slot(0, egui::Pos2::ZERO);
+            assert!(grid.picture_size().y + 45.0 + alerts.height(slot.width()) <= slot.height());
+        }
+    }
+
+    #[test]
+    fn locations_belong_to_the_reporting_member_in_a_ship_and_on_foot() {
+        let room = super::super::sample::snapshot()["room"].clone();
+        let live = Live::default();
+        let ships = vessels(&room, &live, true);
+        let objects = scene_objects(&ships, &room, &live, true);
+        let place = |key| objects.iter().find(|o| o.key == key).unwrap().place.as_str();
+        assert_eq!(place("room:b"), "Arden · Yela");
+        assert_eq!(place("foot:Rook"), "Lorville");
+        assert_eq!(place("foot:Vale"), "");
+        assert!(scene_objects(&vessels(&room, &live, false), &room, &live, false).iter().all(|o| o.place.is_empty()));
     }
 
     #[test]
