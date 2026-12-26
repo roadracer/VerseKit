@@ -971,6 +971,8 @@ impl Desk {
             && env.now - old.made < every
         {
             (old.solid, old.since) = (solid, since);
+            // Still due when the turning ends within that time.
+            self.turned = true;
             return;
         }
         let (back, front) = svg.split_once(CUT).map_or((svg.clone(), String::new()), |(a, b)| (a.into(), b.into()));

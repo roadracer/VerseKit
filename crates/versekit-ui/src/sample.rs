@@ -6203,7 +6203,8 @@ impl SamplePage {
                 }
                 // The pin (like 4.12): pins the page to the overview or loosens it.
                 let extra_page = self.extension.as_ref().is_some_and(|slot| slot.has(&self.page));
-                let pinnable = self.can_pin();
+                // HoboKit opens on the telemetry and has no page the cards could stand on.
+                let pinnable = self.can_pin() && !self.hobosec;
                 if !self.page.is_empty() && !extra_page && pinnable {
                     // On the overview: a tile of this page that is not hidden.
                     let key = self.pin_key();
@@ -6279,7 +6280,8 @@ impl SamplePage {
             }
             // The overview: how the tiles are handled stays above them, only the tiles scroll.
             if self.page.is_empty() {
-                page.label(RichText::new(t("s_ke_hinweis")).color(color(scheme.sub)));
+                let hint = if self.hobosec { "s_ov_werte_h" } else { "s_ke_hinweis" };
+                page.label(RichText::new(t(hint)).color(color(scheme.sub)));
             }
             // The page Achsen & Kurven keeps its foot ("write", "discard") below the scrolling area, always in reach.
             let foot = if self.page == "hf_achsen" && self.real() { self.axes.foot_height() } else { 0.0 };
@@ -6434,137 +6436,142 @@ impl SamplePage {
                             }
                             // The game telemetry: tabs of presets and their values, only while the game serves it.
                             self.telemetry.show(page, scheme, &tile_texts);
-                            let real = self.overview.clone();
-                            // A running refinery job counts its time down every second.
-                            if real.as_ref().is_some_and(|o| o.ticking || o.hangar_ticking) {
-                                page.ctx()
-                                    .request_repaint_after(std::time::Duration::from_secs_f64(glance::TICK_SECONDS));
-                            }
-                            let mut backup_now = false;
-                            let mut refinery_now = false;
-                            let mut translation_now = false;
-                            let mut add = |tile: &mut egui::Ui, key: &str| {
-                                let (target, _, action) = overview_tile_content(tile, scheme, key, real.as_ref());
-                                if let Some(target) = target {
-                                    jump = Some(target);
-                                    if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
-                                        jump_route = "karte";
-                                    }
+                            // In HoboKit this page holds the tiles of the overlay, nothing else.
+                            if !self.hobosec {
+                                let real = self.overview.clone();
+                                // A running refinery job counts its time down every second.
+                                if real.as_ref().is_some_and(|o| o.ticking || o.hangar_ticking) {
+                                    page.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
+                                        glance::TICK_SECONDS,
+                                    ));
                                 }
-                                // "Back up now": the backup, not the page (the tile's own click is not taken then).
-                                backup_now |= action == Some(glance::TileAction::BackupNow);
-                                // "Scannen": Mein Lager with the refinery block open, and the reading starts.
-                                refinery_now |= action == Some(glance::TileAction::RefineryScan);
-                                translation_now |= action == Some(glance::TileAction::TranslationCheck);
-                            };
-                            let title = |key: &str| tile_of(key).1;
-                            let mut opened: Option<String> = None;
-                            if self.overview_two {
-                                // Two areas like 4.12: what the program shows, and what
-                                // the user pinned; the user picks which comes first.
-                                let (mut mine, mut glance): (Vec<_>, Vec<_>) =
-                                    std::mem::take(&mut self.tiles).into_iter().partition(|tile| tile.pinned);
-                                let mut overflow: f32 = 0.0;
-                                for is_mine in [self.mine_first, !self.mine_first] {
-                                    let (name, list, id) = if is_mine {
-                                        (t("k_bereich_deine"), &mut mine, "deine")
-                                    } else {
-                                        (t("k_bereich_blick"), &mut glance, "blick")
-                                    };
-                                    settings::setting_group(page, scheme, &name);
-                                    if list.is_empty() {
-                                        page.label(RichText::new(t("k_deine_leer")).color(color(scheme.sub)));
+                                let mut backup_now = false;
+                                let mut refinery_now = false;
+                                let mut translation_now = false;
+                                let mut add = |tile: &mut egui::Ui, key: &str| {
+                                    let (target, _, action) = overview_tile_content(tile, scheme, key, real.as_ref());
+                                    if let Some(target) = target {
+                                        jump = Some(target);
+                                        if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
+                                            jump_route = "karte";
+                                        }
                                     }
-                                    overflow = overflow.max(tiles::board(
+                                    // "Back up now": the backup, not the page (the tile's own click is not taken then).
+                                    backup_now |= action == Some(glance::TileAction::BackupNow);
+                                    // "Scannen": Mein Lager with the refinery block open, and the reading starts.
+                                    refinery_now |= action == Some(glance::TileAction::RefineryScan);
+                                    translation_now |= action == Some(glance::TileAction::TranslationCheck);
+                                };
+                                let title = |key: &str| tile_of(key).1;
+                                let mut opened: Option<String> = None;
+                                if self.overview_two {
+                                    // Two areas like 4.12: what the program shows, and what
+                                    // the user pinned; the user picks which comes first.
+                                    let (mut mine, mut glance): (Vec<_>, Vec<_>) =
+                                        std::mem::take(&mut self.tiles).into_iter().partition(|tile| tile.pinned);
+                                    let mut overflow: f32 = 0.0;
+                                    for is_mine in [self.mine_first, !self.mine_first] {
+                                        let (name, list, id) = if is_mine {
+                                            (t("k_bereich_deine"), &mut mine, "deine")
+                                        } else {
+                                            (t("k_bereich_blick"), &mut glance, "blick")
+                                        };
+                                        settings::setting_group(page, scheme, &name);
+                                        if list.is_empty() {
+                                            page.label(RichText::new(t("k_deine_leer")).color(color(scheme.sub)));
+                                        }
+                                        overflow = overflow.max(tiles::board(
+                                            page,
+                                            scheme,
+                                            id,
+                                            list,
+                                            &tile_texts,
+                                            &mut add,
+                                            &title,
+                                        ));
+                                        opened = opened.or_else(|| tiles::clicked_tile(page, id));
+                                        page.add_space(GAP);
+                                    }
+                                    self.tile_overflow = overflow;
+                                    self.tiles = glance;
+                                    self.tiles.extend(mine);
+                                } else {
+                                    self.tile_overflow = tiles::board(
                                         page,
                                         scheme,
-                                        id,
-                                        list,
+                                        "uebersicht",
+                                        &mut self.tiles,
                                         &tile_texts,
                                         &mut add,
                                         &title,
-                                    ));
-                                    opened = opened.or_else(|| tiles::clicked_tile(page, id));
-                                    page.add_space(GAP);
+                                    );
+                                    opened = tiles::clicked_tile(page, "uebersicht");
                                 }
-                                self.tile_overflow = overflow;
-                                self.tiles = glance;
-                                self.tiles.extend(mine);
-                            } else {
-                                self.tile_overflow = tiles::board(
-                                    page,
-                                    scheme,
-                                    "uebersicht",
-                                    &mut self.tiles,
-                                    &tile_texts,
-                                    &mut add,
-                                    &title,
-                                );
-                                opened = tiles::clicked_tile(page, "uebersicht");
-                            }
-                            // The link "Back up now" of a tile makes the backup; it does not open the page behind the tile.
-                            if backup_now {
-                                opened = None;
-                                self.open_backup_write(page.ctx());
-                            }
-                            if refinery_now {
-                                opened = None;
-                                jump = Some(("hf_meinlager".to_string(), "hf_gruppe_flotte"));
-                                self.stock.read_refinery_screen(page.ctx());
-                            }
-                            // "Jetzt nach neuer Übersetzung sehen": the page of the translation, where the look runs.
-                            if translation_now {
-                                opened = None;
-                                jump = Some(("hf_uebersetzung".to_string(), "hf_gruppe_spiel"));
-                                self.game_texts.check_all();
-                            }
-                            // A click on a tile itself leads where its button leads.
-                            if let Some(key) = opened {
-                                let mut target = real
-                                    .as_ref()
-                                    .and_then(|_| versekit_core::overview::tile_target(&key))
-                                    .unwrap_or(key.as_str())
-                                    .to_string();
-                                // Blueprints of another account did not count: the tile of the blueprints leads to the
-                                // own account, and the row lights up.
-                                if key == "bauplaene"
-                                    && let Some(store) = &self.store
-                                    && real.is_some()
-                                    && versekit_core::logsource::foreign_tally(&store.paths).blueprints > 0
-                                {
-                                    target = "hf_erkennung".to_string();
-                                    self.highlight = Some((t("s_er_acc"), page.input(|i| i.time)));
+                                // The link "Back up now" of a tile makes the backup; it does not open the page behind the tile.
+                                if backup_now {
+                                    opened = None;
+                                    self.open_backup_write(page.ctx());
                                 }
-                                // Else the blueprint tile with something received this week opens the list at that
-                                // week (the progress page when nothing came).
-                                else if key == "bauplaene"
-                                    && real.is_some()
-                                    && let Some(store) = &self.store
-                                {
-                                    self.blueprints.reload_have(&store.paths);
-                                    let now = versekit_core::export::now_unix();
-                                    let came =
-                                        versekit_core::overview::received(&glance_tiles::own_blueprints(&store.paths));
-                                    let period = versekit_core::overview::Period::Days7;
-                                    if versekit_core::overview::count_in(&came, period, now) > 0 {
-                                        self.blueprint_view.jump(
-                                            blueprint_list::ListJump::Received(period),
-                                            t(blueprint_list::period_key(period)),
-                                        );
-                                        target = "hf_liste".to_string();
-                                        self.list_progress = false;
-                                        self.list_scans = false;
+                                if refinery_now {
+                                    opened = None;
+                                    jump = Some(("hf_meinlager".to_string(), "hf_gruppe_flotte"));
+                                    self.stock.read_refinery_screen(page.ctx());
+                                }
+                                // "Jetzt nach neuer Übersetzung sehen": the page of the translation, where the look runs.
+                                if translation_now {
+                                    opened = None;
+                                    jump = Some(("hf_uebersetzung".to_string(), "hf_gruppe_spiel"));
+                                    self.game_texts.check_all();
+                                }
+                                // A click on a tile itself leads where its button leads.
+                                if let Some(key) = opened {
+                                    let mut target = real
+                                        .as_ref()
+                                        .and_then(|_| versekit_core::overview::tile_target(&key))
+                                        .unwrap_or(key.as_str())
+                                        .to_string();
+                                    // Blueprints of another account did not count: the tile of the blueprints leads to the
+                                    // own account, and the row lights up.
+                                    if key == "bauplaene"
+                                        && let Some(store) = &self.store
+                                        && real.is_some()
+                                        && versekit_core::logsource::foreign_tally(&store.paths).blueprints > 0
+                                    {
+                                        target = "hf_erkennung".to_string();
+                                        self.highlight = Some((t("s_er_acc"), page.input(|i| i.time)));
                                     }
-                                }
-                                // A tile of a page that became a view opens the page it went into, at that view.
-                                if let Some(to) = Self::successor_of(&target) {
-                                    self.show_view_of(&target);
-                                    target = to.to_string();
-                                }
-                                if let Some(group) = group_of(&target) {
-                                    jump = Some((target, group));
-                                    if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
-                                        jump_route = "karte";
+                                    // Else the blueprint tile with something received this week opens the list at that
+                                    // week (the progress page when nothing came).
+                                    else if key == "bauplaene"
+                                        && real.is_some()
+                                        && let Some(store) = &self.store
+                                    {
+                                        self.blueprints.reload_have(&store.paths);
+                                        let now = versekit_core::export::now_unix();
+                                        let came = versekit_core::overview::received(&glance_tiles::own_blueprints(
+                                            &store.paths,
+                                        ));
+                                        let period = versekit_core::overview::Period::Days7;
+                                        if versekit_core::overview::count_in(&came, period, now) > 0 {
+                                            self.blueprint_view.jump(
+                                                blueprint_list::ListJump::Received(period),
+                                                t(blueprint_list::period_key(period)),
+                                            );
+                                            target = "hf_liste".to_string();
+                                            self.list_progress = false;
+                                            self.list_scans = false;
+                                        }
+                                    }
+                                    // A tile of a page that became a view opens the page it went into, at that view.
+                                    if let Some(to) = Self::successor_of(&target) {
+                                        self.show_view_of(&target);
+                                        target = to.to_string();
+                                    }
+                                    if let Some(group) = group_of(&target) {
+                                        jump = Some((target, group));
+                                        if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
+                                            jump_route = "karte";
+                                        }
                                     }
                                 }
                             }
@@ -6586,7 +6593,7 @@ impl SamplePage {
                                 column.set_max_width(room.min(settings::settings_page_most(room, table.len())));
                                 self.settings_cards(column, scheme, part, table);
                                 // What the overlay shows of the telemetry is put together on a page of its own.
-                                if part == SHOWING_PART {
+                                if part == "hf_overlay" && self.hobosec {
                                     column.add_space(GAP);
                                     let word = t("s_ov_werte");
                                     let button = widgets::Button::new(&word, ButtonKind::Normal, scheme)

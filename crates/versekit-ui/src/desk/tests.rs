@@ -296,3 +296,27 @@ fn every_shipped_tab_is_drawn_and_sends_nothing_by_itself() {
     }
     assert!(sent(&drill).is_empty());
 }
+
+#[test]
+fn a_model_turned_with_the_mouse_glides_back_when_it_is_let_go_of() {
+    let mut drill = of(Desk::new(None, false));
+    let views = |drill: &Drill| drill.state().desk.tabs.tab().vw.clone();
+    let model = drill
+        .query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Модель.")))
+        .map(|node| node.rect().center())
+        .next()
+        .expect("the model is on the desk");
+    assert!(views(&drill).is_empty());
+    down(&mut drill, model);
+    drill.hover_at(model + Vec2::new(120.0, 20.0));
+    drill.run_steps(2);
+    let turned = views(&drill);
+    assert_eq!(turned.len(), 1, "it follows the mouse");
+    pass(&mut drill, 0.6);
+    assert_eq!(views(&drill), turned, "held, it stays");
+    drill.drop_at(model + Vec2::new(120.0, 20.0));
+    drill.run_steps(1);
+    assert!(!views(&drill).is_empty(), "on its way, not there at once");
+    pass(&mut drill, 0.6);
+    assert!(views(&drill).is_empty(), "back as it stood");
+}
