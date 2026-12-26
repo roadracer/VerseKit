@@ -585,7 +585,9 @@ fn a_known_name_goes_only_in_the_subfolder_the_program_puts_it_in() {
 #[test]
 fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
     // Names that are no data of the program in its own subfolders, each with where it lies.
-    const NO_DATA: [&str; 18] = [
+    const NO_DATA: [&str; 19] = [
+        // A preset for another player: the player says where it lies, and it stays his.
+        crate::telemetry::console_file::ENDING,
         // The build a test channel had, in its folder `Kanaele/<channel>`, which is cleared whole.
         "stand.txt",
         // The admin password of the org server: in the data folder of that server, which an org hosts on its own
