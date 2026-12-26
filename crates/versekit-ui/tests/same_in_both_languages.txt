@@ -268,3 +268,7 @@ People's Service Station Alpha
 Stanton System
 Teasa Spaceport Administration Office Level 3
 Universe System › Nyx › People's Service Station
+
+# The name of the program with its version, at the head of a report.
+HoboKit {}
+HoboKit {}n{text}

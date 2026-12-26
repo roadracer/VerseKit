@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "5.13.3"
@@ -82,6 +83,10 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Time",
 ] }
+
+# Draws without a graphics card and leaves out frames that change nothing (vendor/egui-wgpu/HOBOKIT.md).
+[patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
 
 [profile.release]
 lto = "thin"

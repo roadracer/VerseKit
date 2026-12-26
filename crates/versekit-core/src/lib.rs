@@ -110,6 +110,7 @@ pub mod hangar;
 pub mod hangar_formats;
 pub mod hangar_inbox;
 pub mod helmet;
+pub mod hobokit_models;
 pub mod hobokit_release;
 pub mod hobosec;
 pub mod holo;

@@ -135,8 +135,8 @@ impl State {
 }
 
 /// A field with its name above; true when the player changed it.
-fn field(ui: &mut Ui, name: &str, text: &mut String, rows: usize, limit: usize) -> bool {
-    ui.label(name);
+fn field(ui: &mut Ui, heading: &str, text: &mut String, rows: usize, limit: usize) -> bool {
+    ui.label(heading);
     let edit = if rows == 1 { TextEdit::singleline(text) } else { TextEdit::multiline(text).desired_rows(rows) };
     let changed = ui.add(edit.desired_width(f32::INFINITY).char_limit(limit)).changed();
     if text.len() > limit {
@@ -160,9 +160,13 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State, diagnose: Op
         }
         ui.label(t("h_report_details"));
         if let Details::Ready(details) = &state.details {
-            egui::ScrollArea::vertical().id_salt("hobokit_public_report").max_height(200.0).show(ui, |ui| {
-                ui.add(TextEdit::multiline(&mut details.as_str()).desired_width(f32::INFINITY));
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("hobokit_public_report")
+                .max_height(200.0)
+                .min_scrolled_height(200.0)
+                .show(ui, |ui| {
+                    ui.add(TextEdit::multiline(&mut details.as_str()).desired_width(f32::INFINITY));
+                });
         } else {
             widgets::loading(ui, scheme, &t("h_report_collecting"));
         }

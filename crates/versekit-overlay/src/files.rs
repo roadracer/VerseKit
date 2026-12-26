@@ -84,8 +84,10 @@ pub fn run(paths: &Paths, job: Job, writes_done: &mut u64) -> Option<Snapshot> {
             if fresh {
                 paths.forget_settings();
             }
-            let settings = Settings::read(paths);
-            let data = paths.settings();
+            // One look at the file answers all the questions below; each of them would copy all settings anew.
+            let held = paths.snapshot();
+            let settings = Settings::read(&held);
+            let data = held.settings();
             // This thread reads most often, so it is the first to meet a damaged file.
             let recovered = paths.settings_recovered();
             paths.clear_settings_recovered();

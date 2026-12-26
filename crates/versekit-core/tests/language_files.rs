@@ -340,7 +340,8 @@ fn sources() -> Vec<(String, String)> {
 const FAMILIES: &str = "hf|ov|bf|b|m|he|hk|ff|up|bv|kb|tray|gal|scan|hinweis|schritt|sich|ka";
 
 /// Files that name models of the game (`m_…` for the ones on a man), which look like the keys of a family.
-const NAMING_MODELS: [&str; 2] = ["versekit-core/src/outfit.rs", "versekit-ui/src/projection.rs"];
+const NAMING_MODELS: [&str; 3] =
+    ["versekit-core/src/outfit.rs", "versekit-ui/src/projection.rs", "versekit-ui/src/desk/solid.rs"];
 
 /// Keys named by a literal, with the file: `t("k")`, `tf("k", …)`,
 /// `Phrase::new("k")`, `t_in(lang, "k")`, `tf_in(lang, "k", …)`,

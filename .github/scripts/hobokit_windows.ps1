@@ -27,6 +27,14 @@ if ((Get-FileHash -LiteralPath $payloadExe).Hash -cne (Get-FileHash -LiteralPath
     throw 'The packaged HoboKit executable differs from the build'
 }
 
+# The ship models come from a release of their own. The installer brings them along, the archive for the update
+# stays small: the program fetches them itself where they are missing.
+$models = Get-Content -LiteralPath 'crates/versekit-core/hobokit-models.json' -Raw | ConvertFrom-Json
+$pack = Join-Path $stage $models.asset
+Invoke-WebRequest -Uri "https://github.com/roadracer/VerseKit/releases/download/$($models.tag)/$($models.asset)" -OutFile $pack
+python -B tools/hobokit-release/models.py unpack $pack (Join-Path $payload 'holo')
+Remove-Item -LiteralPath $pack
+
 $inno = Join-Path $stage 'inno'
 $bootstrap = Join-Path $stage 'innosetup-6.7.4.exe'
 $digest = 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C'

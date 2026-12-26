@@ -47,6 +47,7 @@ use versekit_core::telemetry::warnings::Limits;
 use versekit_core::telemetry::{Link, Reader, State};
 use versekit_core::theme::{Color, Scheme};
 
+mod desk;
 mod editor;
 mod exchange;
 mod history;
@@ -123,6 +124,10 @@ pub struct TelemetryBoard {
     local_only: bool,
     /// The debug switch of the game profile as last read and when: read at most every [`DEBUG_SWITCH_EVERY`].
     debug_switch: Option<(Instant, Option<bool>)>,
+    /// The desk: the page of the telemetry.
+    pub desk: crate::desk::Desk,
+    /// The window of the connection to the game is open.
+    connect_open: bool,
 }
 
 /// The time between two looks at the pages the overlay turned.
@@ -177,6 +182,8 @@ impl TelemetryBoard {
             key: Default::default(),
             local_only: false,
             debug_switch: None,
+            desk: crate::desk::Desk::new(None, true),
+            connect_open: false,
         }
     }
 
@@ -196,6 +203,9 @@ impl TelemetryBoard {
         let board = Board::read(paths);
         let chosen = paths.setting_int(board::SETTING_TAB, 0, Some(0), None) as usize;
         let chosen = chosen.min(board.presets.len().saturating_sub(1));
+        let saved = paths.setting(crate::desk::SETTING).map(|v| v.as_str().to_string());
+        // The tab follows the seat as the presets did before.
+        let follow = board.follow_seat;
         TelemetryBoard {
             reader: None,
             paths: Some(Paths::new(paths.host.clone())),
@@ -224,6 +234,8 @@ impl TelemetryBoard {
             key: Default::default(),
             local_only: false,
             debug_switch: None,
+            desk: crate::desk::Desk::new(saved.as_deref(), follow),
+            connect_open: false,
         }
     }
 
@@ -303,6 +315,7 @@ impl TelemetryBoard {
             (biometrics::SETTING, self.card.to_value()),
             (board::SETTING_HIDE_EMPTY, Value::Bool(self.board.hide_empty)),
             (board::SETTING_FOLLOW_SEAT, Value::Bool(self.board.follow_seat)),
+            (crate::desk::SETTING, Value::str(self.desk.text())),
         ];
         values.extend(self.overlay_tab.map(|(_, tab)| (board::SETTING_OVERLAY_TAB, Value::int(tab as i64))));
         values

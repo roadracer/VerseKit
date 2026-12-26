@@ -576,14 +576,16 @@ fn write_companions(parent: &Path, stage: &Path, files: &[(String, Vec<u8>)]) ->
 }
 
 /// The shortcut `VerseKit` of this program on the desktop takes the name of now; looked for at every start, so the
-/// players who updated before this did it get it too.
+/// players who updated before this did it get it too. One pinned to the taskbar takes the symbol of now.
 pub(crate) fn rename_former_shortcut() {
     if versekit_core::edition::IS_TEST_BUILD {
         return;
     }
     let Some(program) = std::env::current_exe().ok().filter(|path| is_program(path)) else { return };
     std::thread::spawn(move || {
-        if own_shortcut::desktop().is_some_and(|desktop| own_shortcut::rename_former(&desktop, &program)) {
+        let renamed = own_shortcut::desktop().is_some_and(|desktop| own_shortcut::rename_former(&desktop, &program));
+        let dressed = own_shortcut::taskbar().is_some_and(|bar| own_shortcut::dress_pinned(&bar, &program) > 0);
+        if renamed || dressed {
             own_shortcut::refresh_icons(&program);
         }
     });

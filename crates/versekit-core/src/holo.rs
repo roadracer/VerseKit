@@ -16,8 +16,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The model files of the projections (`*.holo`): points with a normal and the part of the body each belongs to, and
-//! the triangles between them. `tools/holo/convert.py` makes them and tells the layout. No model comes with the
-//! program: without the files the displays show their drawn figures.
+//! the triangles between them. `tools/holo/convert.py` makes them and tells the layout. They come beside the
+//! program ([`crate::hobokit_models`]): without the files the displays show their drawn figures.
 
 use std::path::PathBuf;
 
@@ -164,13 +164,24 @@ pub fn read(file: &[u8]) -> Option<Model> {
 pub fn folders() -> Vec<PathBuf> {
     let named = crate::envvars::process_var(crate::envvars::ENV_HOLO).filter(|folder| !folder.is_empty());
     let beside = std::env::current_exe().ok().and_then(|program| Some(program.parent()?.join("holo")));
-    let data = PathBuf::from(crate::paths::global().app_folder()).join("holo");
+    let data = PathBuf::from(crate::paths::global().app_folder()).join(crate::hobokit_models::FOLDER);
     named.map(PathBuf::from).into_iter().chain(beside).chain([data]).collect()
 }
 
 /// The model called `name`, from the first of [`folders`] with a readable file.
 pub fn load(name: &str) -> Option<Model> {
     folders().iter().find_map(|folder| read(&std::fs::read(folder.join(format!("{name}.holo"))).ok()?))
+}
+
+/// The ship called `name` with its landing gear, which lies in a file of its own (`<name>_gear`).
+pub fn load_whole(name: &str) -> Option<Model> {
+    let mut whole = load(name)?;
+    if let Some(gear) = load(&format!("{name}_gear")) {
+        let first = (whole.points.len() / POINT) as u32;
+        whole.points.extend(gear.points);
+        whole.indices.extend(gear.indices.iter().map(|index| first + index));
+    }
+    Some(whole)
 }
 
 #[cfg(test)]

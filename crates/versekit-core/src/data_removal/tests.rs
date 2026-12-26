@@ -105,7 +105,9 @@ fn listing(root: &Path) -> Vec<String> {
 }
 
 /// Files and folders with the names of the program, or nearly its names, that are not the program's.
-const LOOK_ALIKES: [&str; 28] = [
+const LOOK_ALIKES: [&str; 30] = [
+    "holo/Urlaub.png",
+    "holo-meins.part",
     "bericht.txt",
     "watchlist.json",
     "gesehen.json",
@@ -178,6 +180,10 @@ fn the_own_data_go_at_every_place_and_everything_else_stays() {
         "Kanaele/PTU/katalog-spieldaten.json",
         "Kanaele/PTU/einstellungen.json",
         "Kanaele/EPTU/auftragsruf.json",
+        "holo/anvl_carrack.holo",
+        "holo/kit.json",
+        "holo/models.txt",
+        "holo-0123456789ab.part",
     ] {
         put(&chosen.join(own), "x");
     }
@@ -585,7 +591,9 @@ fn a_known_name_goes_only_in_the_subfolder_the_program_puts_it_in() {
 #[test]
 fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
     // Names that are no data of the program in its own subfolders, each with where it lies.
-    const NO_DATA: [&str; 19] = [
+    const NO_DATA: [&str; 20] = [
+        // The sum beside the models of the ships, in their folder, which is cleared on its own.
+        "models.txt",
         // A preset for another player: the player says where it lies, and it stays his.
         crate::telemetry::console_file::ENDING,
         // The build a test channel had, in its folder `Kanaele/<channel>`, which is cleared whole.

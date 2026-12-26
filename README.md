@@ -65,7 +65,7 @@ cargo +1.100.0 build --release --locked
 .\target\release\versekit.exe
 ```
 
-Команда запускает локальную сборку из исходников этой ветки. Чтобы собрать HoboKit 5.13.3 r8, после перехода в папку репозитория выполните `git switch --detach hobokit-5.13.3-r8` до запуска Cargo. Готовые сборки и подписанные обновления доступны в [релизах форка](https://github.com/roadracer/VerseKit/releases).
+Команда запускает локальную сборку из исходников этой ветки. Чтобы собрать HoboKit 5.13.3 r9, после перехода в папку репозитория выполните `git switch --detach hobokit-5.13.3-r9` до запуска Cargo. Готовые сборки и подписанные обновления доступны в [релизах форка](https://github.com/roadracer/VerseKit/releases).
 
 В проекте также есть [инструкция для Linux](MANUAL.en.md#on-linux). Результаты проверок этого форка относятся к Windows.
 

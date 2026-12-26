@@ -132,6 +132,7 @@ fn pages(dir: &std::path::Path) -> Vec<(&'static str, SamplePage)> {
     let mut real = SamplePage::with_settings(versekit_core::paths::Paths::new(host_in(dir, &[])));
     for page in [&mut sample, &mut real] {
         page.go_to("");
+        page.overview_tiles = true;
         varied(page);
     }
     vec![("sample", sample), ("real data", real)]

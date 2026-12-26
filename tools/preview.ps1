@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$Branch,
     [string]$Folder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Perplexity\HoboKit-preview'),
+    [string]$Models = '',
     [string]$Data = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'VerseKit')
 )
 $ErrorActionPreference = 'Continue'
@@ -15,7 +16,6 @@ $copy = Join-Path $Folder 'data'
 function Stop-Here($text) { Write-Output "FAILED: $text"; exit 1 }
 
 if (Get-Process StarCitizen -ErrorAction SilentlyContinue) { Stop-Here 'Star Citizen is running' }
-if (-not (Test-Path (Join-Path $Folder 'holo\kit.json'))) { Stop-Here "no hologram models in $Folder\holo" }
 if (-not (Test-Path $source)) {
     cmd /c "git -c credential.helper= clone -q https://github.com/roadracer/VerseKit.git `"$source`" 2>&1"
     if ($LASTEXITCODE) { Stop-Here 'clone' }
@@ -25,6 +25,15 @@ if ($LASTEXITCODE) { Stop-Here 'fetch' }
 cmd /c "git -C `"$source`" checkout -q --detach FETCH_HEAD 2>&1"
 if ($LASTEXITCODE) { Stop-Here 'checkout' }
 $commit = git -C $source rev-parse --short=8 HEAD
+$wanted = (Get-Content (Join-Path $source 'crates\versekit-core\hobokit-models.json') -Raw | ConvertFrom-Json).sha256
+$there = Join-Path $Folder 'holo\models.txt'
+if (-not (Test-Path $there) -or (Get-Content $there -Raw).Trim() -ne $wanted) {
+    # From a pack built here, or by the program itself from its release.
+    if ($Models) {
+        python -B (Join-Path $source 'tools\hobokit-release\models.py') unpack $Models (Join-Path $Folder 'holo')
+        if ($LASTEXITCODE) { Stop-Here 'models' }
+    } else { Write-Output 'The program fetches the ship models itself' }
+}
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:CARGO_TARGET_DIR = Join-Path $Folder 'target'

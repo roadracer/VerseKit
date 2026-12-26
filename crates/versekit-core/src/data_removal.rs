@@ -895,7 +895,14 @@ fn clear_data_folder(paths: &Paths, place: &Place, out: &mut Removal) {
         }
         remove_if_empty(paths, &path, out);
     }
-    // Loose files at the top stay: the program writes none there.
+    // The models of the ships, and the rest of a download of them that did not end.
+    let models = f.join(folder, crate::hobokit_models::FOLDER);
+    if is_real_dir(&models) {
+        clear_matching(Path::new(&models), |name, _| crate::hobokit_models::owned(name), out);
+        remove_if_empty(paths, &models, out);
+    }
+    clear_matching(Path::new(folder), |name, _| crate::hobokit_models::unfinished(name), out);
+    // Other loose files at the top stay: the program writes none there.
     if place.kind == Kind::NamedData {
         remove_if_empty(paths, folder, out);
     }

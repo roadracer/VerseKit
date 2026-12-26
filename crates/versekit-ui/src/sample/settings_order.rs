@@ -333,7 +333,7 @@ fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
         }
         assert!(bench.page.public_report.report().is_some(), "nothing is missing for sending");
         let details = bench.page.public_report.details().expect("the details");
-        assert!(details.starts_with("HoboKit ") && details.contains(&t("bf_h_system")), "{details}");
+        assert!(details.starts_with("HoboKit") && details.contains(&t("bf_h_system")), "{details}");
         bench.page.go_to("hf_verbindungen");
         let connection = bench.settle();
         assert!(shows(&connection, hobosec::NAME) && shows(&connection, hobosec::ORG), "{connection:?}");
@@ -405,7 +405,19 @@ fn the_new_pages_of_the_settings_draw_their_rows() {
             ][..],
         ),
         ("hf_streamdeck", &["s_ov_gruppe_kuerzel", "s_hk_bild", "s_sg_bild_wartezeit", "s_reiter_streamdeck"][..]),
-        ("hf_spieldaten", &["tm_titel", "s_sp_telemetrie", "hf_erkennung", "s_takt", "hf_ordner"][..]),
+        (
+            "hf_spieldaten",
+            &[
+                "tm_titel",
+                "s_sp_telemetrie",
+                "tp_schritt",
+                "tp_alarm",
+                "tp_folgen",
+                "hf_erkennung",
+                "s_takt",
+                "hf_ordner",
+            ][..],
+        ),
         ("hf_verbindungen", &["k_basetool_verbindung", "s_os_seite", "s_dienste"][..]),
         ("s_dienste", &["s_uex_token", "s_scmdb"][..]),
     ] {

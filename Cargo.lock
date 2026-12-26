@@ -1115,8 +1115,6 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa5855839e41b3c9728fe509daa35e0c4f765216d60f93eef9c5b48290eaf63e"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -5040,10 +5038,13 @@ dependencies = [
  "egui",
  "egui_extras",
  "egui_kittest",
+ "harfrust 0.16.2",
  "image",
  "log",
  "raw-window-handle",
+ "resvg 0.51.0",
  "rfd",
+ "serde",
  "serde_json",
  "versekit-core",
  "versekit-gamedata",

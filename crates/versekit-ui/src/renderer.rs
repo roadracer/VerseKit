@@ -383,6 +383,7 @@ pub fn run_native(
     app_creator: eframe::AppCreator<'_>,
 ) -> eframe::Result {
     let quiet = QUIET.load(std::sync::atomic::Ordering::Relaxed);
+    crate::canvas::offer();
     #[cfg(windows)]
     if options.renderer == eframe::Renderer::Wgpu {
         match dx12::prepare(look, quiet) {

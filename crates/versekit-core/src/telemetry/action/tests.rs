@@ -558,7 +558,7 @@ fn files_with(needle: &str) -> Vec<String> {
 fn only_the_handling_of_a_press_of_the_player_makes_a_press_and_nothing_else_reaches_the_actions() {
     // The licence of the game lets an action out only on the press of the player: the one place that makes the proof
     // of a press is where a key of the Stream Deck is handled (in VerseKit, and in the plugin while VerseKit does not
-    // answer) and the click on a button of the ship panel. The anti-AFK, the readings and every timer have none.
+    // answer), the click on a button of the ship panel and the click on a button of the desk. The anti-AFK, the readings and every timer have none.
     let maker = concat!("Press::", "by_player");
     assert_eq!(
         files_with(maker),
@@ -567,6 +567,7 @@ fn only_the_handling_of_a_press_of_the_player_makes_a_press_and_nothing_else_rea
             "versekit-overlay/src/game_actions.rs",
             "versekit-overlay/src/streamdeck_host.rs",
             "versekit-streamdeck/src/own.rs",
+            "versekit-ui/src/desk/reach.rs",
         ],
         "a new place that makes a Press must be decided on, not slipped in"
     );
@@ -584,6 +585,7 @@ fn only_the_handling_of_a_press_of_the_player_makes_a_press_and_nothing_else_rea
                 "versekit-streamdeck/src/own.rs",
                 "versekit-streamdeck/src/plugin/tests.rs",
                 "versekit-ui/src/game_texts_page.rs",
+                "versekit-ui/src/desk/reach.rs",
             ]
             .contains(&file.as_str()),
             "{file} must not reach the game actions"

@@ -45,6 +45,17 @@ pub fn definitions() -> FontDefinitions {
     let mut bold = vec![BOLD_DATA.to_string()];
     bold.extend(fallbacks);
     fonts.families.insert(FontFamily::Name(BOLD.into()), bold);
+    // The page of the telemetry writes with Exo 2 in every language.
+    let own: [(&str, &[u8]); 2] = [
+        (crate::desk::MEDIUM, include_bytes!("../fonts/Exo2-Medium.ttf")),
+        (crate::desk::SEMI, include_bytes!("../fonts/Exo2-SemiBold.ttf")),
+    ];
+    for (name, bytes) in own {
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        let mut family = vec![name.to_string(), REGULAR.into()];
+        family.extend(fonts.families.get(&FontFamily::Proportional).into_iter().flatten().cloned());
+        fonts.families.insert(FontFamily::Name(name.into()), family);
+    }
     fonts
 }
 

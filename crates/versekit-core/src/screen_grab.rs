@@ -99,7 +99,8 @@ mod system {
     };
     use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
     use super::{Area, GrabError, MAX_POINTS, is_game_path};
@@ -253,6 +254,42 @@ mod system {
         best
     }
 
+    /// Gives the front to the window of the game that runs from `folder`, as the player just pressed a button for it.
+    pub fn bring_game_front(folder: &str) -> bool {
+        struct Search<'a> {
+            folder: &'a str,
+            best: Option<(*mut c_void, i64)>,
+        }
+        unsafe extern "system" fn each(window: *mut c_void, found: isize) -> i32 {
+            // SAFETY: `found` is the address of the search below, alive during the call.
+            let search = unsafe { &mut *(found as *mut Search) };
+            let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: a window handle the system hands over; `rect` lives during the call.
+            if unsafe { IsWindowVisible(window) } == 0 || unsafe { GetWindowRect(window, &raw mut rect) } == 0 {
+                return 1;
+            }
+            let size = i64::from(rect.right - rect.left) * i64::from(rect.bottom - rect.top);
+            if search.best.is_none_or(|(_, most)| size > most)
+                && program_of(window).is_some_and(|path| super::game_matches_folder(&path, search.folder))
+            {
+                search.best = Some((window, size));
+            }
+            1
+        }
+        let mut search = Search { folder, best: None };
+        // SAFETY: the callback only reads windows and writes to `search`, which outlives the call; the front is asked
+        // for with a handle just found.
+        unsafe {
+            EnumWindows(Some(each), (&raw mut search) as isize);
+            search.best.is_some_and(|(window, _)| {
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, SW_RESTORE);
+                }
+                GetForegroundWindow() == window || SetForegroundWindow(window) != 0
+            })
+        }
+    }
+
     pub fn foreground_is_game() -> bool {
         foreground().is_some_and(|(_, path)| is_game_path(&path))
     }
@@ -355,9 +392,29 @@ pub fn foreground_is_game() -> bool {
 }
 
 /// Is the running game in front from the same channel folder as the bindings?
-#[cfg(windows)]
 pub fn foreground_game_matches(folder: &str) -> bool {
-    system::foreground_game_matches(folder)
+    #[cfg(windows)]
+    {
+        system::foreground_game_matches(folder)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
+/// Gives the front to the game that runs from `folder`; false where it does not run or Windows refuses.
+pub fn bring_game_front(folder: &str) -> bool {
+    #[cfg(windows)]
+    {
+        system::bring_game_front(folder)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        false
+    }
 }
 
 #[cfg(windows)]

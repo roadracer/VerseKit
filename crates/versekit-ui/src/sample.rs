@@ -492,6 +492,8 @@ pub struct SamplePage {
     server_status: crate::serverstatus_page::ServerStatusState,
     /// The values of the game telemetry on the overview.
     telemetry: crate::telemetry_board::TelemetryBoard,
+    /// The first page shows the tiles of the overview instead of the desk of the telemetry.
+    overview_tiles: bool,
     patch_changes: crate::patch_changes_page::PatchChangesState,
     /// The handle search with the list of the handles and organizations marked.
     handles: crate::handle_page::HandlePageState,
@@ -1698,6 +1700,7 @@ impl SamplePage {
             contested: contested_page::ContestedState::sample(versekit_core::contested::now(), 2_500),
             server_status: crate::serverstatus_page::ServerStatusState::sample(versekit_core::contested::now()),
             telemetry: crate::telemetry_board::TelemetryBoard::sample(),
+            overview_tiles: true,
             patch_changes: crate::patch_changes_page::PatchChangesState::sample(),
             handles: crate::handle_page::HandlePageState::sample(versekit_core::contested::now()),
             contract_finder: crate::contract_finder_page::ContractFinderState::sample(),
@@ -2398,6 +2401,7 @@ impl SamplePage {
         let mut uex_wish = None;
         let game_texts = &mut self.game_texts;
         let telemetry_sample = &mut self.telemetry_sample;
+        let desk = &mut self.telemetry.desk;
         // What the rows of the page Darstellung need.
         let basetool_order: Vec<usize> = (0..NAV.len()).collect();
         let same = t("s_ei_steht_schon");
@@ -2444,7 +2448,7 @@ impl SamplePage {
                     (0, 1) => {
                         row.add(widgets::Toggle::new(main_at_start, scheme));
                     }
-                    // The page the window starts with: the overview or any page of the menu.
+                    // The page the window starts with: the telemetry, the overview or any page of the menu.
                     (0, 2) => {
                         let shown = start_choices
                             .iter()
@@ -2624,6 +2628,8 @@ impl SamplePage {
                             });
                         }
                     }
+                } else if DESK_ROWS.iter().any(|(name, ..)| *name == row_key) {
+                    desk.setting(ui, scheme, row_key);
                 } else {
                     // A row without a control: the small heading over the rows it is about.
                     subheading(ui, scheme, &name, &hint);
@@ -4011,6 +4017,7 @@ impl SamplePage {
         page.contested = contested_page::ContestedState::with_files(&paths).with_local_only(hobosec);
         page.server_status = crate::serverstatus_page::ServerStatusState::with_files(&paths);
         page.telemetry = crate::telemetry_board::TelemetryBoard::with_files(&paths).with_local_only(hobosec);
+        page.overview_tiles = false;
         page.patch_changes = crate::patch_changes_page::PatchChangesState::with_files(&paths);
         page.handles = crate::handle_page::HandlePageState::with_files(&paths);
         page.contract_finder = crate::contract_finder_page::ContractFinderState::with_files(&paths);
@@ -4076,10 +4083,10 @@ impl SamplePage {
         std::sync::Arc::new(versekit_gamedata::values_store::Runtime::for_host(&paths.host))
     }
 
-    /// What the choice of the start page offers: (page key, words), the overview first, then every page of the menu
+    /// What the choice of the start page offers: (page key, words), the telemetry first, then every page of the menu
     /// that is shown, each with its group in front.
     fn start_choices(&self) -> Vec<(String, String)> {
-        let mut choices = vec![(String::new(), t("hf_uebersicht"))];
+        let mut choices = vec![(String::new(), t("hf_telemetrie"))];
         for (group, pages) in NAV {
             for (page, _) in pages.iter().filter(|(page, _)| !self.page_hidden(page)) {
                 choices.push((page.to_string(), format!("{} › {}", t(group), t(page))));
@@ -4089,7 +4096,7 @@ impl SamplePage {
     }
 
     /// The window starts on the page chosen in the settings while that page is in the menu and shown, else on the
-    /// overview.
+    /// telemetry.
     fn apply_start_page(&mut self) {
         // A start page taken out of the menu is its successor.
         if let Some(successor) = Self::successor_of(&self.start_page) {
@@ -5705,275 +5712,299 @@ impl SamplePage {
             ui.set_min_width(ui.available_width());
             self.head_bar(ui, scheme);
             self.channel_strip(ui, scheme);
-            let side = 220.0_f32.min(ui.available_width() * 0.45);
+            let folded = self.telemetry.desk.menu_folded();
+            let side = if folded { 56.0 } else { 220.0_f32.min(ui.available_width() * 0.45) };
             let tall_foot = 3.0 * button_height + mark_height + 28.0;
             let low_foot = 2.0 * button_height + mark_height + 24.0;
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
-            let overview = t("hf_uebersicht");
-            // The overview stays pinned on top, the filter only acts below it.
-            if widgets::nav_entry(&mut nav, scheme, "layout-dashboard", &overview, self.page.is_empty(), None).clicked()
-            {
-                self.page.clear();
-                self.usage_route = Some("seitenleiste");
-            }
-            let (top_page, top_icon) = TOP_PAGE;
-            let top_name = t(top_page);
-            if widgets::nav_entry(&mut nav, scheme, top_icon, &top_name, self.page == top_page, None).clicked() {
-                self.page = top_page.to_string();
-                self.usage_route = Some("seitenleiste");
-            }
-            let extension_found = self.extension_entry(&mut nav, scheme, &filter);
-            nav.add_space(4.0);
-            // The filter, at its right one button folds or opens all groups.
-            nav.horizontal(|row| {
-                row.spacing_mut().item_spacing.x = 4.0;
-                let width = side - widgets::ICON_BUTTON_SIZE - 4.0;
-                // Enter opens the first hit of this frame's filter and empties the field, Escape empties it.
-                let field =
-                    widgets::search_field_with_target(row, &mut self.nav_filter, &t("hf_menue_filtern"), scheme, width);
-                self.nav_enter = field.entered.is_some();
-                let (icon, hint) = if self.nav_folded {
-                    ("chevrons-up-down", t("s_ke_alle_auf"))
-                } else {
-                    ("chevrons-down-up", t("s_ke_alle_zu"))
-                };
-                // Not a click on the way to a page for the usage counters: 4.12 has no such button.
-                if widgets::icon_button(row, scheme, icon, &hint).clicked() {
-                    self.nav_folded = !self.nav_folded;
-                    for (group, _) in NAV {
-                        widgets::set_nav_section_open(row.ctx(), &t(group), !self.nav_folded);
-                    }
-                }
-            });
-            nav.add_space(2.0);
-            // The folded groups: handed to the menu at the start and after a change of the language (the menu keeps
-            // them by the shown name), otherwise taken from it, with every click, the button for all and a jump.
-            let ctx = nav.ctx().clone();
-            if self.groups_language == Some(language::current()) {
-                for ((group, _), closed) in GROUP_SETTINGS.iter().zip(self.groups_closed.iter_mut()) {
-                    *closed = !widgets::nav_section_open(&ctx, &t(group));
-                }
+            if folded {
+                self.nav_rail(&mut nav, scheme, menu_route);
             } else {
-                self.groups_language = Some(language::current());
-                for ((group, _), closed) in GROUP_SETTINGS.iter().zip(self.groups_closed) {
-                    if closed {
-                        widgets::set_nav_section_open(&ctx, &t(group), false);
+                // The desk stays pinned on top, the filter only acts below them.
+                if widgets::nav_entry(&mut nav, scheme, "menu", "HoboKit", false, None).clicked() {
+                    self.telemetry.desk.fold_menu(true);
+                }
+                let telemetry = t("hf_telemetrie");
+                let open = self.page.is_empty() && !self.overview_tiles;
+                if widgets::nav_entry(&mut nav, scheme, "gauge", &telemetry, open, None).clicked() {
+                    self.page.clear();
+                    self.overview_tiles = false;
+                    self.usage_route = Some("seitenleiste");
+                }
+                let (top_page, top_icon) = TOP_PAGE;
+                let top_name = t(top_page);
+                if widgets::nav_entry(&mut nav, scheme, top_icon, &top_name, self.page == top_page, None).clicked() {
+                    self.page = top_page.to_string();
+                    self.usage_route = Some("seitenleiste");
+                }
+                let extension_found = self.extension_entry(&mut nav, scheme, &filter);
+                nav.add_space(4.0);
+                // The filter, at its right one button folds or opens all groups.
+                nav.horizontal(|row| {
+                    row.spacing_mut().item_spacing.x = 4.0;
+                    let width = side - widgets::ICON_BUTTON_SIZE - 4.0;
+                    // Enter opens the first hit of this frame's filter and empties the field, Escape empties it.
+                    let field = widgets::search_field_with_target(
+                        row,
+                        &mut self.nav_filter,
+                        &t("hf_menue_filtern"),
+                        scheme,
+                        width,
+                    );
+                    self.nav_enter = field.entered.is_some();
+                    let (icon, hint) = if self.nav_folded {
+                        ("chevrons-up-down", t("s_ke_alle_auf"))
+                    } else {
+                        ("chevrons-down-up", t("s_ke_alle_zu"))
+                    };
+                    // Not a click on the way to a page for the usage counters: 4.12 has no such button.
+                    if widgets::icon_button(row, scheme, icon, &hint).clicked() {
+                        self.nav_folded = !self.nav_folded;
+                        for (group, _) in NAV {
+                            widgets::set_nav_section_open(row.ctx(), &t(group), !self.nav_folded);
+                        }
+                    }
+                });
+                nav.add_space(2.0);
+                // The folded groups: handed to the menu at the start and after a change of the language (the menu keeps
+                // them by the shown name), otherwise taken from it, with every click, the button for all and a jump.
+                let ctx = nav.ctx().clone();
+                if self.groups_language == Some(language::current()) {
+                    for ((group, _), closed) in GROUP_SETTINGS.iter().zip(self.groups_closed.iter_mut()) {
+                        *closed = !widgets::nav_section_open(&ctx, &t(group));
+                    }
+                } else {
+                    self.groups_language = Some(language::current());
+                    for ((group, _), closed) in GROUP_SETTINGS.iter().zip(self.groups_closed) {
+                        if closed {
+                            widgets::set_nav_section_open(&ctx, &t(group), false);
+                        }
                     }
                 }
-            }
-            let low = nav.available_height() - tall_foot < 60.0;
-            let rest = (nav.available_height() - if low { low_foot } else { tall_foot }).max(60.0);
-            let area = egui::ScrollArea::vertical().id_salt("navigation").max_height(rest).auto_shrink([false, false]);
-            let real = self.real();
-            widgets::scroll_area(&mut nav, scheme, area, |nav| {
-                let mut found = extension_found;
-                // Heads of the groups shown: (place in the order, rect).
-                let mut heads: Vec<(usize, egui::Rect)> = Vec::new();
-                for (place, &g) in self.group_order.clone().iter().enumerate() {
-                    let (group, pages) = NAV[g];
-                    // (page, icon, shown name): the page itself, or a setting or info on it.
-                    let mut hits: Vec<(&'static str, &'static str, String)> = Vec::new();
-                    for (page, icon) in pages.iter() {
-                        if self.page_hidden(page) {
-                            continue;
-                        }
-                        let parts: Vec<_> =
-                            page_parts(page).into_iter().filter(|part| !self.page_hidden(part)).collect();
-                        let shown = |setting: &str| self.area_shown(setting);
-                        let found = nav_hits_of_parts(&filter, group, page, &parts, !real, &shown, self.hobosec);
-                        hits.extend(found.into_iter().map(|hit| (*page, *icon, hit)));
-                    }
-                    if hits.is_empty() {
-                        continue;
-                    }
-                    // The settings stand as one entry (their pages are its tabs) while no filter is typed.
-                    let collapsed = !filtering && group == SETTINGS_GROUP;
-                    let hits = {
-                        let shown_pages: Vec<&'static str> = hits.iter().map(|(page, ..)| *page).collect();
-                        let last = self.visits.target(group_id(g), &shown_pages);
-                        menu_entries(group, hits, filtering, &self.page, last)
-                    };
-                    found = true;
-                    // Enter in the filter: the first hit of the menu opens.
-                    if self.nav_enter && filtering {
-                        self.nav_enter = false;
-                        self.page = hits[0].0.to_string();
-                        self.usage_route = Some(menu_route);
-                    }
-                    let holds_page = hits.iter().any(|(page, ..)| self.page == *page);
-                    // What the open page shows in this group: of several hits only one lights up.
-                    let open_hits: Vec<String> =
-                        hits.iter().filter(|(page, ..)| self.page == *page).map(|(.., shown)| shown.clone()).collect();
-                    let section = widgets::nav_section(nav, scheme, &t(group), filtering, holds_page, |nav, full| {
-                        for (page, icon, shown) in hits {
-                            if !full && self.page != page {
+                let low = nav.available_height() - tall_foot < 60.0;
+                let rest = (nav.available_height() - if low { low_foot } else { tall_foot }).max(60.0);
+                let area =
+                    egui::ScrollArea::vertical().id_salt("navigation").max_height(rest).auto_shrink([false, false]);
+                let real = self.real();
+                widgets::scroll_area(&mut nav, scheme, area, |nav| {
+                    let mut found = extension_found;
+                    // Heads of the groups shown: (place in the order, rect).
+                    let mut heads: Vec<(usize, egui::Rect)> = Vec::new();
+                    for (place, &g) in self.group_order.clone().iter().enumerate() {
+                        let (group, pages) = NAV[g];
+                        // (page, icon, shown name): the page itself, or a setting or info on it.
+                        let mut hits: Vec<(&'static str, &'static str, String)> = Vec::new();
+                        for (page, icon) in pages.iter() {
+                            if self.page_hidden(page) {
                                 continue;
                             }
-                            let new_word = t("hf_neu").to_uppercase();
-                            let any_new = self.new_pages.contains(&page)
-                                || (collapsed && pages.iter().any(|(own, _)| self.new_pages.contains(own)));
-                            let new = any_new.then_some(new_word.as_str());
-                            let lit = self.page == page && nav_lit(&shown, &open_hits, &self.nav_hit);
-                            if widgets::nav_entry(nav, scheme, icon, &shown, lit, new).clicked() {
-                                self.page = page.to_string();
-                                self.usage_route = Some(menu_route);
-                                self.nav_hit = shown.clone();
-                                // A setting found by the filter lights up on its page.
-                                if let Some((_, setting)) = shown.split_once(" › ") {
-                                    let now = nav.input(|i| i.time);
-                                    self.highlight = Some((setting.to_string(), now));
-                                    // A hit on a page with tabs opens the tab that shows it.
-                                    self.show_tab_holding(page, setting);
-                                    // The pairing settings lie in a fold of the hangar page: it opens.
-                                    if page == "hf_hangar" && hangar_page::HangarState::is_pairing_setting(setting) {
-                                        self.hangar.point_to_pairing();
+                            let parts: Vec<_> =
+                                page_parts(page).into_iter().filter(|part| !self.page_hidden(part)).collect();
+                            let shown = |setting: &str| self.area_shown(setting);
+                            let found = nav_hits_of_parts(&filter, group, page, &parts, !real, &shown, self.hobosec);
+                            hits.extend(found.into_iter().map(|hit| (*page, *icon, hit)));
+                        }
+                        if hits.is_empty() {
+                            continue;
+                        }
+                        // The settings stand as one entry (their pages are its tabs) while no filter is typed.
+                        let collapsed = !filtering && group == SETTINGS_GROUP;
+                        let hits = {
+                            let shown_pages: Vec<&'static str> = hits.iter().map(|(page, ..)| *page).collect();
+                            let last = self.visits.target(group_id(g), &shown_pages);
+                            menu_entries(group, hits, filtering, &self.page, last)
+                        };
+                        found = true;
+                        // Enter in the filter: the first hit of the menu opens.
+                        if self.nav_enter && filtering {
+                            self.nav_enter = false;
+                            self.page = hits[0].0.to_string();
+                            self.usage_route = Some(menu_route);
+                        }
+                        let holds_page = hits.iter().any(|(page, ..)| self.page == *page);
+                        // What the open page shows in this group: of several hits only one lights up.
+                        let open_hits: Vec<String> = hits
+                            .iter()
+                            .filter(|(page, ..)| self.page == *page)
+                            .map(|(.., shown)| shown.clone())
+                            .collect();
+                        let section =
+                            widgets::nav_section(nav, scheme, &t(group), filtering, holds_page, |nav, full| {
+                                for (page, icon, shown) in hits {
+                                    if !full && self.page != page {
+                                        continue;
                                     }
-                                    // A section of a page found by the filter: the page scrolls to it.
-                                    if page == "hf_hangar" && is_section_hit(page, setting) {
-                                        self.hangar.show_planned();
-                                    }
-                                    // A hit on a page with tabs opens the tab of the part that has it.
-                                    if tabs_of(page).is_some()
-                                        && let Some(part) = part_of_hit(&filter, group, page, &shown, !real)
-                                    {
-                                        self.open_tab_of(part);
+                                    let new_word = t("hf_neu").to_uppercase();
+                                    let any_new = self.new_pages.contains(&page)
+                                        || (collapsed && pages.iter().any(|(own, _)| self.new_pages.contains(own)));
+                                    let new = any_new.then_some(new_word.as_str());
+                                    let lit = self.page == page && nav_lit(&shown, &open_hits, &self.nav_hit);
+                                    if widgets::nav_entry(nav, scheme, icon, &shown, lit, new).clicked() {
+                                        self.page = page.to_string();
+                                        self.usage_route = Some(menu_route);
+                                        self.nav_hit = shown.clone();
+                                        // A setting found by the filter lights up on its page.
+                                        if let Some((_, setting)) = shown.split_once(" › ") {
+                                            let now = nav.input(|i| i.time);
+                                            self.highlight = Some((setting.to_string(), now));
+                                            // A hit on a page with tabs opens the tab that shows it.
+                                            self.show_tab_holding(page, setting);
+                                            // The pairing settings lie in a fold of the hangar page: it opens.
+                                            if page == "hf_hangar"
+                                                && hangar_page::HangarState::is_pairing_setting(setting)
+                                            {
+                                                self.hangar.point_to_pairing();
+                                            }
+                                            // A section of a page found by the filter: the page scrolls to it.
+                                            if page == "hf_hangar" && is_section_hit(page, setting) {
+                                                self.hangar.show_planned();
+                                            }
+                                            // A hit on a page with tabs opens the tab of the part that has it.
+                                            if tabs_of(page).is_some()
+                                                && let Some(part) = part_of_hit(&filter, group, page, &shown, !real)
+                                            {
+                                                self.open_tab_of(part);
+                                            }
+                                        }
+                                        self.mark_seen(page);
                                     }
                                 }
-                                self.mark_seen(page);
-                            }
+                            });
+                        // A group opened or closed by a click on its arrow is a click on the way to a page; a click on
+                        // its name opens the page of the group the player most likely wants.
+                        if section.folded {
+                            self.count_group_toggle();
                         }
-                    });
-                    // A group opened or closed by a click on its arrow is a click on the way to a page; a click on
-                    // its name opens the page of the group the player most likely wants.
-                    if section.folded {
-                        self.count_group_toggle();
+                        if section.named {
+                            self.open_group_page(&ctx, g, menu_route);
+                        }
+                        section.fold.on_hover_text(t("s_fg_bereich_klappen"));
+                        let head = section.head.on_hover_text(t("s_ke_gruppe_h"));
+                        // While filtering all groups are open: no moving then.
+                        if !filtering && head.drag_started() {
+                            self.dragging_group = Some(place);
+                        }
+                        heads.push((place, head.rect));
                     }
-                    if section.named {
-                        self.open_group_page(&ctx, g, menu_route);
+                    // A dragged group: its name follows the mouse, an accent line
+                    // shows where it lands, release puts it there.
+                    if let (Some(from), Some(pointer)) = (self.dragging_group, nav.ctx().pointer_interact_pos()) {
+                        let before = heads
+                            .iter()
+                            .find(|(_, rect)| pointer.y < rect.center().y)
+                            .map_or(self.group_order.len(), |(place, _)| *place);
+                        let y = heads
+                            .iter()
+                            .find(|(place, _)| *place == before)
+                            .map_or(nav.min_rect().bottom() + 2.0, |(_, rect)| rect.top() - 2.0);
+                        let x = nav.min_rect().x_range();
+                        nav.painter().hline(x, y, egui::Stroke::new(3.0, color(scheme.accent)));
+                        let name = t(NAV[self.group_order[from]].0).to_uppercase();
+                        egui::Area::new(egui::Id::unique("gezogene Gruppe"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(pointer + egui::vec2(12.0, -10.0))
+                            .interactable(false)
+                            .show(nav.ctx(), |area| {
+                                egui::Frame::new()
+                                    .fill(color(scheme.surface))
+                                    .stroke(egui::Stroke::new(2.0, color(scheme.accent)))
+                                    .corner_radius(crate::control_radius(scheme))
+                                    .inner_margin(egui::Margin::symmetric(10, 4))
+                                    .show(area, |area| area.label(RichText::new(name).small().strong()));
+                            });
+                        if !nav.input(|i| i.pointer.any_down()) {
+                            widgets::move_before(&mut self.group_order, from, before);
+                            self.dragging_group = None;
+                        }
                     }
-                    section.fold.on_hover_text(t("s_fg_bereich_klappen"));
-                    let head = section.head.on_hover_text(t("s_ke_gruppe_h"));
-                    // While filtering all groups are open: no moving then.
-                    if !filtering && head.drag_started() {
-                        self.dragging_group = Some(place);
+                    if !found {
+                        nav.label(RichText::new(t("hf_menue_leer")).color(color(scheme.sub)));
+                        // Nothing left in the menu: once per search.
+                        if filtering && !self.search_counted.1 {
+                            self.search_counted.1 = true;
+                            self.count_action("suche_ohne_treffer");
+                        }
                     }
-                    heads.push((place, head.rect));
+                });
+                nav.add_space(4.0);
+                // On every page, in the accent: the launcher, below it Discord and
+                // GitHub over the whole width, then the community mark.
+                // On real data only while a way to start the game is known (looked up in a thread of its own):
+                // a button that does nothing is worse than none. The sample page shows it as an example.
+                let found = self.store.as_ref().map(|store| self.start_look.poll(&store.paths, false));
+                if found.as_ref().is_some_and(|f| !f.looked) {
+                    nav.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
-                // A dragged group: its name follows the mouse, an accent line
-                // shows where it lands, release puts it there.
-                if let (Some(from), Some(pointer)) = (self.dragging_group, nav.ctx().pointer_interact_pos()) {
-                    let before = heads
-                        .iter()
-                        .find(|(_, rect)| pointer.y < rect.center().y)
-                        .map_or(self.group_order.len(), |(place, _)| *place);
-                    let y = heads
-                        .iter()
-                        .find(|(place, _)| *place == before)
-                        .map_or(nav.min_rect().bottom() + 2.0, |(_, rect)| rect.top() - 2.0);
-                    let x = nav.min_rect().x_range();
-                    nav.painter().hline(x, y, egui::Stroke::new(3.0, color(scheme.accent)));
-                    let name = t(NAV[self.group_order[from]].0).to_uppercase();
-                    egui::Area::new(egui::Id::unique("gezogene Gruppe"))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(pointer + egui::vec2(12.0, -10.0))
-                        .interactable(false)
-                        .show(nav.ctx(), |area| {
-                            egui::Frame::new()
-                                .fill(color(scheme.surface))
-                                .stroke(egui::Stroke::new(2.0, color(scheme.accent)))
-                                .corner_radius(crate::control_radius(scheme))
-                                .inner_margin(egui::Margin::symmetric(10, 4))
-                                .show(area, |area| area.label(RichText::new(name).small().strong()));
-                        });
-                    if !nav.input(|i| i.pointer.any_down()) {
-                        widgets::move_before(&mut self.group_order, from, before);
-                        self.dragging_group = None;
-                    }
+                // A start handed over keeps the spinner a few seconds: the launcher takes that long to show its window.
+                let now = nav.input(|i| i.time);
+                if self.starting.is_some_and(|(since, handed)| handed && now - since >= START_SHOWN) {
+                    self.starting = None;
                 }
-                if !found {
-                    nav.label(RichText::new(t("hf_menue_leer")).color(color(scheme.sub)));
-                    // Nothing left in the menu: once per search.
-                    if filtering && !self.search_counted.1 {
-                        self.search_counted.1 = true;
-                        self.count_action("suche_ohne_treffer");
-                    }
-                }
-            });
-            nav.add_space(4.0);
-            // On every page, in the accent: the launcher, below it Discord and
-            // GitHub over the whole width, then the community mark.
-            // On real data only while a way to start the game is known (looked up in a thread of its own):
-            // a button that does nothing is worse than none. The sample page shows it as an example.
-            let found = self.store.as_ref().map(|store| self.start_look.poll(&store.paths, false));
-            if found.as_ref().is_some_and(|f| !f.looked) {
-                nav.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-            }
-            // A start handed over keeps the spinner a few seconds: the launcher takes that long to show its window.
-            let now = nav.input(|i| i.time);
-            if self.starting.is_some_and(|(since, handed)| handed && now - since >= START_SHOWN) {
-                self.starting = None;
-            }
-            if self.starting.is_some() {
-                widgets::loading(&mut nav, scheme, &t("s_sp_start_lauft"));
-                nav.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            } else if found.as_ref().is_none_or(|f| f.starter) {
-                let start = t("s_sp_start_knopf");
-                let launch = widgets::Button::new(&start, ButtonKind::Strong, scheme).icon("rocket").wide();
-                if nav.add(launch).clicked() && self.loading.is_none() {
-                    if let Some(store) = &self.store {
-                        // The lookup of the way and the start run in a thread of their own.
-                        self.pin_notice = Some((now, t("s_sp_start_lauft")));
-                        self.starting = Some((now, false));
-                        let (spawner, done, paths) = (
-                            std::sync::Arc::clone(&self.spawner),
-                            self.start_done.0.clone(),
-                            store.paths.working_copy(),
-                        );
-                        versekit_core::language::spawn_with_language(move || {
-                            let _ = done.send(game_start::start_game(&paths, &spawner));
-                        });
-                    } else {
-                        self.loading = Some((now, t("s_sp_start_lauft"), 3.0));
-                        self.loading_update = false;
+                if self.starting.is_some() {
+                    widgets::loading(&mut nav, scheme, &t("s_sp_start_lauft"));
+                    nav.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                } else if found.as_ref().is_none_or(|f| f.starter) {
+                    let start = t("s_sp_start_knopf");
+                    let launch = widgets::Button::new(&start, ButtonKind::Strong, scheme).icon("rocket").wide();
+                    if nav.add(launch).clicked() && self.loading.is_none() {
+                        if let Some(store) = &self.store {
+                            // The lookup of the way and the start run in a thread of their own.
+                            self.pin_notice = Some((now, t("s_sp_start_lauft")));
+                            self.starting = Some((now, false));
+                            let (spawner, done, paths) = (
+                                std::sync::Arc::clone(&self.spawner),
+                                self.start_done.0.clone(),
+                                store.paths.working_copy(),
+                            );
+                            versekit_core::language::spawn_with_language(move || {
+                                let _ = done.send(game_start::start_game(&paths, &spawner));
+                            });
+                        } else {
+                            self.loading = Some((now, t("s_sp_start_lauft"), 3.0));
+                            self.loading_update = false;
+                        }
                     }
                 }
-            }
-            nav.add_space(4.0);
-            // The links: the notice that the browser opens, then the address.
-            let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
-            let discord_clicked = nav.add(discord.wide().wrapping()).clicked();
-            nav.add_space(4.0);
-            // The page of the project, where a star can be given: three in a row would be cut off.
-            let github_word = t("hf_github");
-            let github = widgets::Button::new(&github_word, ButtonKind::Normal, scheme).icon("star").wide().wrapping();
-            // The community mark below or beside it: a picture, no link.
-            let (github_clicked, mark) = if low {
-                nav.horizontal(|row| {
-                    let width = side - mark_height - row.spacing().item_spacing.x;
-                    let layout = egui::Layout::left_to_right(egui::Align::Center);
-                    let clicked = row
-                        .allocate_ui_with_layout(egui::vec2(width, mark_height), layout, |cell| {
-                            cell.set_width(width);
-                            cell.add_sized([width, button_height], github).on_hover_text(t("hf_github_tipp")).clicked()
-                        })
-                        .inner;
-                    (clicked, widgets::community_mark(row, scheme, mark_wanted))
-                })
-                .inner
-            } else {
-                let clicked = nav.add(github).on_hover_text(t("hf_github_tipp")).clicked();
-                nav.add_space(6.0);
-                (clicked, nav.vertical_centered(|nav| widgets::community_mark(nav, scheme, mark_wanted)).inner)
-            };
-            let _ = mark;
-            let now = nav.input(|i| i.time);
-            if github_clicked {
-                self.follow_link(now, versekit_core::hobosec::REPOSITORY, "hf_github_auf");
-            }
-            if discord_clicked {
-                self.follow_link(now, controls::DISCORD_URL, "hf_discord_auf");
+                nav.add_space(4.0);
+                // The links: the notice that the browser opens, then the address.
+                let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
+                let discord_clicked = nav.add(discord.wide().wrapping()).clicked();
+                nav.add_space(4.0);
+                // The page of the project, where a star can be given: three in a row would be cut off.
+                let github_word = t("hf_github");
+                let github =
+                    widgets::Button::new(&github_word, ButtonKind::Normal, scheme).icon("star").wide().wrapping();
+                // The community mark below or beside it: a picture, no link.
+                let (github_clicked, mark) = if low {
+                    nav.horizontal(|row| {
+                        let width = side - mark_height - row.spacing().item_spacing.x;
+                        let layout = egui::Layout::left_to_right(egui::Align::Center);
+                        let clicked = row
+                            .allocate_ui_with_layout(egui::vec2(width, mark_height), layout, |cell| {
+                                cell.set_width(width);
+                                cell.add_sized([width, button_height], github)
+                                    .on_hover_text(t("hf_github_tipp"))
+                                    .clicked()
+                            })
+                            .inner;
+                        (clicked, widgets::community_mark(row, scheme, mark_wanted))
+                    })
+                    .inner
+                } else {
+                    let clicked = nav.add(github).on_hover_text(t("hf_github_tipp")).clicked();
+                    nav.add_space(6.0);
+                    (clicked, nav.vertical_centered(|nav| widgets::community_mark(nav, scheme, mark_wanted)).inner)
+                };
+                let _ = mark;
+                let now = nav.input(|i| i.time);
+                if github_clicked {
+                    self.follow_link(now, versekit_core::hobosec::REPOSITORY, "hf_github_auf");
+                }
+                if discord_clicked {
+                    self.follow_link(now, controls::DISCORD_URL, "hf_discord_auf");
+                }
             }
             let line_x = top.x + side + 6.0;
             ui.painter().vline(line_x, top.y..=top.y + height, egui::Stroke::new(1.0, color(scheme.line)));
@@ -5982,7 +6013,8 @@ impl SamplePage {
                 egui::pos2(top.x + ui.available_width(), top.y + height),
             );
             let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
-            let name = if self.page.is_empty() { overview.clone() } else { t(&self.page) };
+            let first = t(if self.overview_tiles { "s_ov_werte" } else { "hf_telemetrie" });
+            let name = if self.page.is_empty() { first } else { t(&self.page) };
             // Pages opened by the navigation or a tile go into the history;
             // the arrows (and Alt+←/→, the mouse side buttons) walk it.
             self.history.visit(&self.page);
@@ -6094,7 +6126,7 @@ impl SamplePage {
                 self.came_from = None;
             }
             if let Some((from, _)) = self.came_from.clone() {
-                let from_name = if from.is_empty() { overview.clone() } else { t(&from) };
+                let from_name = if from.is_empty() { t("hf_telemetrie") } else { t(&from) };
                 let text = tf("hf_zurueck_seite", &[("0", Arg::from(from_name.as_str()))]);
                 let button = widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("arrow-left").wrapping();
                 if page.add(button).clicked() {
@@ -6107,6 +6139,15 @@ impl SamplePage {
                     self.came_from = None;
                 }
                 page.add_space(4.0);
+            }
+            if self.page.is_empty() && !self.overview_tiles {
+                self.desk_page(&mut page, scheme, line_x);
+                ui.allocate_rect(
+                    egui::Rect::from_min_size(top, egui::vec2(ui.available_width(), height)),
+                    egui::Sense::hover(),
+                );
+                self.foot(ui, scheme);
+                return;
             }
             self.archive_notes(&mut page, scheme);
             let texts = widgets::HistoryTexts {
@@ -6162,7 +6203,8 @@ impl SamplePage {
                 }
                 // The pin (like 4.12): pins the page to the overview or loosens it.
                 let extra_page = self.extension.as_ref().is_some_and(|slot| slot.has(&self.page));
-                let pinnable = self.can_pin();
+                // HoboKit opens on the telemetry and has no page the cards could stand on.
+                let pinnable = self.can_pin() && !self.hobosec;
                 if !self.page.is_empty() && !extra_page && pinnable {
                     // On the overview: a tile of this page that is not hidden.
                     let key = self.pin_key();
@@ -6238,7 +6280,8 @@ impl SamplePage {
             }
             // The overview: how the tiles are handled stays above them, only the tiles scroll.
             if self.page.is_empty() {
-                page.label(RichText::new(t("s_ke_hinweis")).color(color(scheme.sub)));
+                let hint = if self.hobosec { "s_ov_werte_h" } else { "s_ke_hinweis" };
+                page.label(RichText::new(t(hint)).color(color(scheme.sub)));
             }
             // The page Achsen & Kurven keeps its foot ("write", "discard") below the scrolling area, always in reach.
             let foot = if self.page == "hf_achsen" && self.real() { self.axes.foot_height() } else { 0.0 };
@@ -6393,137 +6436,142 @@ impl SamplePage {
                             }
                             // The game telemetry: tabs of presets and their values, only while the game serves it.
                             self.telemetry.show(page, scheme, &tile_texts);
-                            let real = self.overview.clone();
-                            // A running refinery job counts its time down every second.
-                            if real.as_ref().is_some_and(|o| o.ticking || o.hangar_ticking) {
-                                page.ctx()
-                                    .request_repaint_after(std::time::Duration::from_secs_f64(glance::TICK_SECONDS));
-                            }
-                            let mut backup_now = false;
-                            let mut refinery_now = false;
-                            let mut translation_now = false;
-                            let mut add = |tile: &mut egui::Ui, key: &str| {
-                                let (target, _, action) = overview_tile_content(tile, scheme, key, real.as_ref());
-                                if let Some(target) = target {
-                                    jump = Some(target);
-                                    if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
-                                        jump_route = "karte";
-                                    }
+                            // In HoboKit this page holds the tiles of the overlay, nothing else.
+                            if !self.hobosec {
+                                let real = self.overview.clone();
+                                // A running refinery job counts its time down every second.
+                                if real.as_ref().is_some_and(|o| o.ticking || o.hangar_ticking) {
+                                    page.ctx().request_repaint_after(std::time::Duration::from_secs_f64(
+                                        glance::TICK_SECONDS,
+                                    ));
                                 }
-                                // "Back up now": the backup, not the page (the tile's own click is not taken then).
-                                backup_now |= action == Some(glance::TileAction::BackupNow);
-                                // "Scannen": Mein Lager with the refinery block open, and the reading starts.
-                                refinery_now |= action == Some(glance::TileAction::RefineryScan);
-                                translation_now |= action == Some(glance::TileAction::TranslationCheck);
-                            };
-                            let title = |key: &str| tile_of(key).1;
-                            let mut opened: Option<String> = None;
-                            if self.overview_two {
-                                // Two areas like 4.12: what the program shows, and what
-                                // the user pinned; the user picks which comes first.
-                                let (mut mine, mut glance): (Vec<_>, Vec<_>) =
-                                    std::mem::take(&mut self.tiles).into_iter().partition(|tile| tile.pinned);
-                                let mut overflow: f32 = 0.0;
-                                for is_mine in [self.mine_first, !self.mine_first] {
-                                    let (name, list, id) = if is_mine {
-                                        (t("k_bereich_deine"), &mut mine, "deine")
-                                    } else {
-                                        (t("k_bereich_blick"), &mut glance, "blick")
-                                    };
-                                    settings::setting_group(page, scheme, &name);
-                                    if list.is_empty() {
-                                        page.label(RichText::new(t("k_deine_leer")).color(color(scheme.sub)));
+                                let mut backup_now = false;
+                                let mut refinery_now = false;
+                                let mut translation_now = false;
+                                let mut add = |tile: &mut egui::Ui, key: &str| {
+                                    let (target, _, action) = overview_tile_content(tile, scheme, key, real.as_ref());
+                                    if let Some(target) = target {
+                                        jump = Some(target);
+                                        if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
+                                            jump_route = "karte";
+                                        }
                                     }
-                                    overflow = overflow.max(tiles::board(
+                                    // "Back up now": the backup, not the page (the tile's own click is not taken then).
+                                    backup_now |= action == Some(glance::TileAction::BackupNow);
+                                    // "Scannen": Mein Lager with the refinery block open, and the reading starts.
+                                    refinery_now |= action == Some(glance::TileAction::RefineryScan);
+                                    translation_now |= action == Some(glance::TileAction::TranslationCheck);
+                                };
+                                let title = |key: &str| tile_of(key).1;
+                                let mut opened: Option<String> = None;
+                                if self.overview_two {
+                                    // Two areas like 4.12: what the program shows, and what
+                                    // the user pinned; the user picks which comes first.
+                                    let (mut mine, mut glance): (Vec<_>, Vec<_>) =
+                                        std::mem::take(&mut self.tiles).into_iter().partition(|tile| tile.pinned);
+                                    let mut overflow: f32 = 0.0;
+                                    for is_mine in [self.mine_first, !self.mine_first] {
+                                        let (name, list, id) = if is_mine {
+                                            (t("k_bereich_deine"), &mut mine, "deine")
+                                        } else {
+                                            (t("k_bereich_blick"), &mut glance, "blick")
+                                        };
+                                        settings::setting_group(page, scheme, &name);
+                                        if list.is_empty() {
+                                            page.label(RichText::new(t("k_deine_leer")).color(color(scheme.sub)));
+                                        }
+                                        overflow = overflow.max(tiles::board(
+                                            page,
+                                            scheme,
+                                            id,
+                                            list,
+                                            &tile_texts,
+                                            &mut add,
+                                            &title,
+                                        ));
+                                        opened = opened.or_else(|| tiles::clicked_tile(page, id));
+                                        page.add_space(GAP);
+                                    }
+                                    self.tile_overflow = overflow;
+                                    self.tiles = glance;
+                                    self.tiles.extend(mine);
+                                } else {
+                                    self.tile_overflow = tiles::board(
                                         page,
                                         scheme,
-                                        id,
-                                        list,
+                                        "uebersicht",
+                                        &mut self.tiles,
                                         &tile_texts,
                                         &mut add,
                                         &title,
-                                    ));
-                                    opened = opened.or_else(|| tiles::clicked_tile(page, id));
-                                    page.add_space(GAP);
+                                    );
+                                    opened = tiles::clicked_tile(page, "uebersicht");
                                 }
-                                self.tile_overflow = overflow;
-                                self.tiles = glance;
-                                self.tiles.extend(mine);
-                            } else {
-                                self.tile_overflow = tiles::board(
-                                    page,
-                                    scheme,
-                                    "uebersicht",
-                                    &mut self.tiles,
-                                    &tile_texts,
-                                    &mut add,
-                                    &title,
-                                );
-                                opened = tiles::clicked_tile(page, "uebersicht");
-                            }
-                            // The link "Back up now" of a tile makes the backup; it does not open the page behind the tile.
-                            if backup_now {
-                                opened = None;
-                                self.open_backup_write(page.ctx());
-                            }
-                            if refinery_now {
-                                opened = None;
-                                jump = Some(("hf_meinlager".to_string(), "hf_gruppe_flotte"));
-                                self.stock.read_refinery_screen(page.ctx());
-                            }
-                            // "Jetzt nach neuer Übersetzung sehen": the page of the translation, where the look runs.
-                            if translation_now {
-                                opened = None;
-                                jump = Some(("hf_uebersetzung".to_string(), "hf_gruppe_spiel"));
-                                self.game_texts.check_all();
-                            }
-                            // A click on a tile itself leads where its button leads.
-                            if let Some(key) = opened {
-                                let mut target = real
-                                    .as_ref()
-                                    .and_then(|_| versekit_core::overview::tile_target(&key))
-                                    .unwrap_or(key.as_str())
-                                    .to_string();
-                                // Blueprints of another account did not count: the tile of the blueprints leads to the
-                                // own account, and the row lights up.
-                                if key == "bauplaene"
-                                    && let Some(store) = &self.store
-                                    && real.is_some()
-                                    && versekit_core::logsource::foreign_tally(&store.paths).blueprints > 0
-                                {
-                                    target = "hf_erkennung".to_string();
-                                    self.highlight = Some((t("s_er_acc"), page.input(|i| i.time)));
+                                // The link "Back up now" of a tile makes the backup; it does not open the page behind the tile.
+                                if backup_now {
+                                    opened = None;
+                                    self.open_backup_write(page.ctx());
                                 }
-                                // Else the blueprint tile with something received this week opens the list at that
-                                // week (the progress page when nothing came).
-                                else if key == "bauplaene"
-                                    && real.is_some()
-                                    && let Some(store) = &self.store
-                                {
-                                    self.blueprints.reload_have(&store.paths);
-                                    let now = versekit_core::export::now_unix();
-                                    let came =
-                                        versekit_core::overview::received(&glance_tiles::own_blueprints(&store.paths));
-                                    let period = versekit_core::overview::Period::Days7;
-                                    if versekit_core::overview::count_in(&came, period, now) > 0 {
-                                        self.blueprint_view.jump(
-                                            blueprint_list::ListJump::Received(period),
-                                            t(blueprint_list::period_key(period)),
-                                        );
-                                        target = "hf_liste".to_string();
-                                        self.list_progress = false;
-                                        self.list_scans = false;
+                                if refinery_now {
+                                    opened = None;
+                                    jump = Some(("hf_meinlager".to_string(), "hf_gruppe_flotte"));
+                                    self.stock.read_refinery_screen(page.ctx());
+                                }
+                                // "Jetzt nach neuer Übersetzung sehen": the page of the translation, where the look runs.
+                                if translation_now {
+                                    opened = None;
+                                    jump = Some(("hf_uebersetzung".to_string(), "hf_gruppe_spiel"));
+                                    self.game_texts.check_all();
+                                }
+                                // A click on a tile itself leads where its button leads.
+                                if let Some(key) = opened {
+                                    let mut target = real
+                                        .as_ref()
+                                        .and_then(|_| versekit_core::overview::tile_target(&key))
+                                        .unwrap_or(key.as_str())
+                                        .to_string();
+                                    // Blueprints of another account did not count: the tile of the blueprints leads to the
+                                    // own account, and the row lights up.
+                                    if key == "bauplaene"
+                                        && let Some(store) = &self.store
+                                        && real.is_some()
+                                        && versekit_core::logsource::foreign_tally(&store.paths).blueprints > 0
+                                    {
+                                        target = "hf_erkennung".to_string();
+                                        self.highlight = Some((t("s_er_acc"), page.input(|i| i.time)));
                                     }
-                                }
-                                // A tile of a page that became a view opens the page it went into, at that view.
-                                if let Some(to) = Self::successor_of(&target) {
-                                    self.show_view_of(&target);
-                                    target = to.to_string();
-                                }
-                                if let Some(group) = group_of(&target) {
-                                    jump = Some((target, group));
-                                    if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
-                                        jump_route = "karte";
+                                    // Else the blueprint tile with something received this week opens the list at that
+                                    // week (the progress page when nothing came).
+                                    else if key == "bauplaene"
+                                        && real.is_some()
+                                        && let Some(store) = &self.store
+                                    {
+                                        self.blueprints.reload_have(&store.paths);
+                                        let now = versekit_core::export::now_unix();
+                                        let came = versekit_core::overview::received(&glance_tiles::own_blueprints(
+                                            &store.paths,
+                                        ));
+                                        let period = versekit_core::overview::Period::Days7;
+                                        if versekit_core::overview::count_in(&came, period, now) > 0 {
+                                            self.blueprint_view.jump(
+                                                blueprint_list::ListJump::Received(period),
+                                                t(blueprint_list::period_key(period)),
+                                            );
+                                            target = "hf_liste".to_string();
+                                            self.list_progress = false;
+                                            self.list_scans = false;
+                                        }
+                                    }
+                                    // A tile of a page that became a view opens the page it went into, at that view.
+                                    if let Some(to) = Self::successor_of(&target) {
+                                        self.show_view_of(&target);
+                                        target = to.to_string();
+                                    }
+                                    if let Some(group) = group_of(&target) {
+                                        jump = Some((target, group));
+                                        if !versekit_core::overview::TILES.iter().any(|(id, _)| *id == key) {
+                                            jump_route = "karte";
+                                        }
                                     }
                                 }
                             }
@@ -6544,6 +6592,17 @@ impl SamplePage {
                                 let room = column.available_width();
                                 column.set_max_width(room.min(settings::settings_page_most(room, table.len())));
                                 self.settings_cards(column, scheme, part, table);
+                                // What the overlay shows of the telemetry is put together on a page of its own.
+                                if part == "hf_overlay" && self.hobosec {
+                                    column.add_space(GAP);
+                                    let word = t("s_ov_werte");
+                                    let button = widgets::Button::new(&word, ButtonKind::Normal, scheme)
+                                        .icon("layout-dashboard");
+                                    if column.add(button).on_hover_text(t("s_ov_werte_h")).clicked() {
+                                        self.overview_tiles = true;
+                                        self.page.clear();
+                                    }
+                                }
                             });
                         }
                         "hf_erkennung" => {
@@ -7470,6 +7529,58 @@ impl SamplePage {
         });
     }
 
+    /// The desk of the telemetry over the whole room beside the menu.
+    fn desk_page(&mut self, page: &mut egui::Ui, scheme: &Scheme, line_x: f32) {
+        self.count_page_view();
+        let left = page.available_rect_before_wrap();
+        // Close to the line of the menu, as nothing else stands on the page.
+        let room = egui::Rect::from_min_max(egui::pos2(line_x + 1.0, left.top()), left.max);
+        let mut inner = page.new_child(egui::UiBuilder::new().max_rect(room));
+        if let Some(target) = self.telemetry.show_desk(&mut inner, scheme) {
+            self.page = target.to_string();
+            self.usage_route = Some("sprung");
+        }
+    }
+
+    /// The menu folded to its symbols: the pages on top and one symbol for each group.
+    fn nav_rail(&mut self, nav: &mut egui::Ui, scheme: &Scheme, route: &'static str) {
+        let first = self.page.is_empty();
+        let mut rows: Vec<(&str, String, bool)> = vec![
+            ("menu", t("hf_menue_auf"), false),
+            ("gauge", t("hf_telemetrie"), first && !self.overview_tiles),
+            (TOP_PAGE.1, t(TOP_PAGE.0), self.page == TOP_PAGE.0),
+        ];
+        let mut groups = Vec::new();
+        for &g in &self.group_order {
+            let (group, pages) = NAV[g];
+            let Some((_, icon)) = pages.iter().find(|(page, _)| !self.page_hidden(page)) else { continue };
+            let holds = pages.iter().any(|(page, _)| *page == self.page);
+            rows.push((icon, t(group), holds));
+            groups.push(g);
+        }
+        for (at, (icon, name, open)) in rows.iter().enumerate() {
+            if !widgets::nav_symbol(nav, scheme, icon, name, *open).clicked() {
+                continue;
+            }
+            match at {
+                0 => self.telemetry.desk.fold_menu(false),
+                1 => {
+                    self.page.clear();
+                    self.overview_tiles = false;
+                    self.usage_route = Some("seitenleiste");
+                }
+                2 => {
+                    self.page = TOP_PAGE.0.to_string();
+                    self.usage_route = Some("seitenleiste");
+                }
+                _ => {
+                    let ctx = nav.ctx().clone();
+                    self.open_group_page(&ctx, groups[at - 3], route);
+                }
+            }
+        }
+    }
+
     /// Search field with suggestions, an empty list and a dialog.
     fn inputs(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
         ui.label(RichText::new(t("s_mu_suchfeld")).strong());
@@ -7841,6 +7952,8 @@ fn retired_row(row: &str) -> bool {
             | "s_hk_staffellager"
             | "s_ton_lager_einheit"
             | "s_sp_zur_uebersetzung"
+            | "s_ei_aufbau"
+            | "s_ei_oben"
     )
 }
 
@@ -8175,6 +8288,10 @@ const LOOK_ALL: Groups = &[
 /// The groups of the page Installation & Pfade it draws itself; the ones after them are cards of rows.
 const ORDNER_OWN_GROUPS: usize = 4;
 
+/// The rows of the desk of the telemetry; the desk draws and keeps them.
+const DESK_ROWS: &[(&str, &str, &[&str])] =
+    &[("tp_schritt", "tp_schritt_h", &[]), ("tp_alarm", "tp_alarm_h", &[]), ("tp_folgen", "tp_folgen_h", &[])];
+
 /// The settings of the pages: (page, groups). The pages draw their rows
 /// from here and the menu filter searches the same table, so whatever a
 /// page shows can be found.
@@ -8187,7 +8304,7 @@ const PAGE_SETTINGS: [(&str, Groups); 13] = [
     (INFO_BAR_PART, OVERLAY_INFO_BAR),
     ("hf_tastenkuerzel", &[SHORTCUT_ROWS]),
     // The first part of the page Spiel & Daten: the game telemetry.
-    ("hf_spieldaten", &[("tm_titel", &[("s_sp_telemetrie", "s_sp_telemetrie_h", &[])])]),
+    ("hf_spieldaten", &[("tm_titel", &[("s_sp_telemetrie", "s_sp_telemetrie_h", &[])]), ("hf_telemetrie", DESK_ROWS)]),
     // How often the Game.log is looked at; the accounts and the logs are drawn by their modules.
     ("hf_erkennung", &[("s_er_gamelog", GENERAL_IN_GAME.split_at(1).1)]),
     // The own token of UEX and the bridge to scmdb.net: the tab Dienste of the page Verbindungen.

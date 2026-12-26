@@ -2488,6 +2488,31 @@ pub fn nav_entry(ui: &mut Ui, scheme: &Scheme, icon: &str, page: &str, on: bool,
     })
 }
 
+/// One entry of the folded navigation: the icon alone, its name on hover and for a reader.
+pub fn nav_symbol(ui: &mut Ui, scheme: &Scheme, icon: &str, page: &str, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), NAV_SYMBOL_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, page));
+    if ui.is_rect_visible(rect) {
+        if on {
+            ui.painter().rect_filled(rect, control_radius(scheme), color(scheme.accent_dark));
+            let bar = Rect::from_min_size(rect.min, vec2(LIST_BAR_WIDTH, rect.height()));
+            ui.painter().rect_filled(bar, CornerRadius::ZERO, color(scheme.accent));
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, control_radius(scheme), color(scheme.hover));
+        }
+        let tint = if on { IconTint::Highlight } else { IconTint::Normal };
+        if let Some(image) = crate::icons::themed(icon, scheme, tint, 20.0) {
+            image.paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)));
+        }
+    }
+    focus_ring(ui, &response, scheme, control_radius(scheme));
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(page)
+}
+
+/// Height of an entry of the folded navigation.
+const NAV_SYMBOL_HEIGHT: f32 = 40.0;
+
 /// A page nested under a fixed entry of the navigation: like [`nav_entry`],
 /// pushed in from the left.
 pub fn nav_sub_entry(ui: &mut Ui, scheme: &Scheme, icon: &str, page: &str, on: bool) -> Response {

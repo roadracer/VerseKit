@@ -1069,6 +1069,8 @@ fn shown_texts_come_from_the_language_file() {
     let same = same_in_both_entries(&same_in_both());
     let mut now: Vec<String> = ui_program_sources()
         .iter()
+        // The desk has a table of its own; a test beside it holds every text against it.
+        .filter(|(f, _)| !f.starts_with("desk/"))
         .flat_map(|(f, t)| fixed_texts(f, t))
         .filter(|entry| !reads_the_same(entry, &same))
         .collect();

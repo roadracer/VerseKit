@@ -1975,7 +1975,9 @@ pub(in crate::sample) mod tests {
         }
         theme::set_current("original");
         language::set_thread_language(language::Choice::De);
-        (SamplePage::with_settings(Paths::new(host_apart(&dir))), dir)
+        let mut page = SamplePage::with_settings(Paths::new(host_apart(&dir)));
+        page.overview_tiles = true;
+        (page, dir)
     }
 
     /// Real data: the tiles of 4.12 count from the files, a tile without a source in this version
@@ -2413,8 +2415,9 @@ pub(in crate::sample) mod tests {
         // A group of the side bar folded on the way, then back to the overview by the side bar.
         let head = bench.place(&t("hf_gruppe_handelgeld").to_uppercase(), 0);
         bench.click_at(head + egui::vec2(193.0, 0.0));
-        bench.click_nth(&t("hf_uebersicht"), 0);
+        bench.click_nth(&t("hf_telemetrie"), 0);
         assert_eq!(bench.page.page, "");
+        bench.page.overview_tiles = true;
         // A click on the pinned hangar card.
         let texts = bench.settle();
         let title =
