@@ -962,7 +962,12 @@ impl Preset {
         *self == Preset::shipped(self.kind)
     }
 
-    fn to_value(&self) -> Value {
+    /// The same tiles as an own preset with the name it shows, whatever kind it was.
+    pub fn as_own(&self) -> Preset {
+        Preset { kind: Kind::Own, name: self.title(), ..self.clone() }
+    }
+
+    pub(super) fn to_value(&self) -> Value {
         Value::Object(vec![
             ("art".into(), Value::str(self.kind.saved())),
             ("name".into(), Value::str(self.name.clone())),
@@ -971,7 +976,7 @@ impl Preset {
         ])
     }
 
-    fn of(value: &Value) -> Option<Preset> {
+    pub(super) fn of(value: &Value) -> Option<Preset> {
         let kind = Kind::of(value.get("art")?.as_str()?)?;
         let name = value.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let mut tiles: Vec<Tile> = Vec::new();
@@ -1134,6 +1139,15 @@ impl Board {
     /// Adds an own preset with this name and no values; its place, `None` at [`MOST`].
     pub fn add_own(&mut self, name: &str) -> Option<usize> {
         self.add(Preset { kind: Kind::Own, name: name.to_string(), tiles: Vec::new(), overlay: true })
+    }
+
+    /// Adds a preset out of a file as another own one, under a name that no preset has yet; `None` at [`MOST`].
+    pub fn add_found(&mut self, preset: Preset) -> Option<usize> {
+        let name = preset.title();
+        let taken = |name: &str| self.presets.iter().any(|preset| preset.title() == name);
+        let free = (2..).map(|n| format!("{name} {n}")).find(|name| !taken(name));
+        let name = if taken(&name) { free? } else { name };
+        self.add(Preset { name, ..preset.as_own() })
     }
 
     /// Brings back a shipped preset that is not on the board, as it comes; its place, `None` where it stands already
