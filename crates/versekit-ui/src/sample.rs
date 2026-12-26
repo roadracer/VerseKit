@@ -3753,11 +3753,10 @@ impl SamplePage {
     /// Draws the page; returns how far anything sticks out to the right
     /// (0 = nothing cut off).
     pub fn show(&mut self, ui: &mut egui::Ui) -> f32 {
-        if self.hobosec && self.real() {
-            self.operations.tick(ui.ctx(), self.orgs.hub(), &mut self.telemetry);
-            if let Some(note) = self.operations.notification.take() {
-                self.pin_notice = Some((ui.input(|i| i.time), note));
-            }
+        if self.hobosec
+            && let Some(store) = &self.store
+        {
+            self.operations.tick(ui.ctx(), self.orgs.hub(), &store.paths, &mut self.telemetry);
         }
         #[cfg(windows)]
         crate::fonts::sync_language(ui.ctx());

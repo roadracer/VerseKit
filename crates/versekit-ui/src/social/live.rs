@@ -7,7 +7,6 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Live {
-    sharing: bool,
     location: bool,
     grant: Option<String>,
     granted_location: bool,
@@ -17,28 +16,20 @@ pub(super) struct Live {
     failed: bool,
 }
 impl Live {
-    pub(super) fn controls(&mut self, ui: &mut Ui) {
-        if ui
-            .checkbox(&mut self.sharing, "Делиться телеметрией")
-            .on_hover_text(
-                "Игровое имя, здоровье, статус, корабль и его показания видны участникам пати во время передачи.",
-            )
-            .changed()
-        {
-            if !self.sharing {
-                self.location = false;
-                self.members.clear();
-            }
-            self.next = None;
-            self.failed = false;
+    pub(super) fn sharing_changed(&mut self, sharing: bool) {
+        if !sharing {
+            self.location = false;
         }
-        if ui.add_enabled(self.sharing, egui::Checkbox::new(&mut self.location, "Передавать местоположение")).changed()
+        self.next = None;
+    }
+
+    pub(super) fn location_control(&mut self, ui: &mut Ui, sharing: bool) {
+        if ui.add_enabled(sharing, egui::Checkbox::new(&mut self.location, "Передавать местоположение")).changed()
         {
             self.next = None;
-            self.members.clear();
         }
         if self.failed {
-            ui.small("Связь с группой потеряна · передача выключена");
+            ui.small("Связь с группой потеряна · ожидание подключения");
         }
     }
 
@@ -53,6 +44,7 @@ impl Live {
         account: &(String, u64),
         room: &str,
         membership: &str,
+        sharing: bool,
         board: &mut crate::telemetry_board::TelemetryBoard,
     ) {
         let instant = Instant::now();
@@ -60,6 +52,7 @@ impl Live {
         if let Some((sent, pending)) = &self.pending {
             match pending.try_recv() {
                 Ok(Ok(reply)) => {
+                    self.failed = false;
                     if let Some(grant) = reply["grant"].as_str() {
                         self.grant = Some(grant.to_owned());
                         self.granted_location = reply["location"].as_bool().unwrap_or(false);
@@ -93,7 +86,7 @@ impl Live {
             ctx.request_repaint_after(next - instant);
             return;
         }
-        let mut body = match (self.sharing, self.grant.as_ref()) {
+        let mut body = match (sharing, self.grant.as_ref()) {
             (true, Some(grant)) if self.granted_location == self.location => {
                 json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, self.location)})
             }
@@ -121,6 +114,7 @@ mod tests {
             assert!(board.party_metrics(&ctx, true).is_null());
         }
         let live = Live::default();
-        assert!(!live.sharing && !live.location);
+        assert!(!live.location);
+        assert!(!crate::social::Operations::default().opted_out);
     }
 }

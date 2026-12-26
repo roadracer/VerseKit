@@ -200,6 +200,10 @@ struct TabDrag {
 }
 
 impl Desk {
+    pub(crate) fn party_live_allowed(&self) -> bool {
+        !self.tabs.edit && !self.sim.on
+    }
+
     pub fn new(saved: Option<&str>, follow: bool) -> Desk {
         Desk {
             tabs: Tabs::read(saved, follow),

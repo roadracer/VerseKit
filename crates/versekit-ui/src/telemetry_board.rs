@@ -280,7 +280,7 @@ impl TelemetryBoard {
     /// Only the real SDK reader can supply values for a voluntary group share.
     pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool) -> serde_json::Value {
         use serde_json::{Value as Json, json};
-        if !self.saves {
+        if !self.saves || !self.desk.party_live_allowed() {
             return Json::Null;
         }
         if self.reader.is_none() {

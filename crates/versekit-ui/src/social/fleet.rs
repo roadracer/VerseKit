@@ -56,6 +56,50 @@ fn row_text(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32, end: bo
     ui.painter_at(rect).galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
 }
 
+/// Equal slots read left-to-right. The last row is centred independently.
+struct Formation {
+    columns: usize,
+    count: usize,
+    width: f32,
+    row_height: f32,
+}
+
+impl Formation {
+    fn new(count: usize, available: egui::Vec2) -> Self {
+        let width = available.x.max(1.0);
+        let height = available.y.max(1.0);
+        let fit = (width / 154.0).floor().max(1.0) as usize;
+        let balanced = (count as f32 * width / (height * 1.15)).sqrt().round() as usize;
+        let columns = balanced.clamp(1, count.min(fit));
+        let rows = count.div_ceil(columns);
+        Self { columns, count, width, row_height: (height / rows as f32).max(122.0) }
+    }
+
+    fn height(&self) -> f32 {
+        self.row_height * self.count.div_ceil(self.columns) as f32
+    }
+
+    fn slot(&self, index: usize, origin: egui::Pos2) -> egui::Rect {
+        let row = index / self.columns;
+        let in_row = self.columns.min(self.count - row * self.columns);
+        let width = self.width / self.columns as f32;
+        let x = (self.width - width * in_row as f32) * 0.5 + width * (index % self.columns) as f32;
+        egui::Rect::from_min_size(
+            origin + egui::vec2(x, row as f32 * self.row_height),
+            egui::vec2(width, self.row_height),
+        )
+    }
+}
+
+fn caption(ui: &Ui, rect: egui::Rect, text: &str, points: f32, color: egui::Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(points), color);
+    job.wrap.max_width = rect.width().max(1.0);
+    job.wrap.max_rows = 1;
+    let galley = ui.painter().layout_job(job);
+    let at = rect.center() - galley.size() * 0.5;
+    ui.painter_at(rect).galley(at, galley, color);
+}
+
 impl Operations {
     pub(super) fn roster(&mut self, ui: &mut Ui, room: &Value, demo: bool) {
         let members = list(room, "members");
@@ -155,85 +199,66 @@ impl Operations {
         }
         let index = objects.iter().position(|o| o.0 == self.fleet_ship).unwrap_or(0);
         self.fleet_ship.clone_from(&objects[index].0);
-        let shown = &objects;
-        let (area, _) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::hover());
-        let painter = ui.painter_at(area);
-        let center = area.center();
-        let size = area.size();
-        let tint = ui.visuals().selection.stroke.color;
-        let orbit = egui::vec2(size.x * 0.405, size.y * 0.34);
-        let line = egui::Stroke::new(1.0, tint.gamma_multiply(0.20));
-        for fraction in [0.42, 0.72, 1.0] {
-            painter.add(egui::Shape::ellipse_stroke(center, orbit * fraction, line));
-        }
-        for step in -6..=6 {
-            let y = step as f32 * size.y / 14.0;
-            for dy in [-1.0, 1.0] {
-                painter.line_segment(
-                    [
-                        center + egui::vec2(-size.x * 0.46, y - dy * size.y * 0.18),
-                        center + egui::vec2(size.x * 0.46, y + dy * size.y * 0.18),
-                    ],
-                    egui::Stroke::new(0.5, tint.gamma_multiply(0.08)),
-                );
+        let height = ui.available_height().max(1.0);
+        egui::ScrollArea::vertical().id_salt("fleet-rows").auto_shrink([false, false]).show(ui, |ui| {
+            let layout = Formation::new(objects.len(), egui::vec2(ui.available_width(), height));
+            let (area, _) = ui.allocate_exact_size(egui::vec2(layout.width, layout.height()), egui::Sense::hover());
+            let painter = ui.painter_at(area);
+            let center = area.center();
+            let size = area.size();
+            let tint = ui.visuals().selection.stroke.color;
+            let orbit = egui::vec2(size.x * 0.405, size.y * 0.34);
+            let line = egui::Stroke::new(1.0, tint.gamma_multiply(0.20));
+            for fraction in [0.42, 0.72, 1.0] {
+                painter.add(egui::Shape::ellipse_stroke(center, orbit * fraction, line));
             }
-        }
-        let n = shown.len();
-        for (i, (key, class, title, crew)) in shown.iter().enumerate() {
-            let (at, scale) = if n > 7 {
-                // A fixed spiral keeps every crew in the same scene as the group grows.
-                let radius = ((i as f32 + 0.25) / n as f32).sqrt();
-                let angle = i as f32 * 2.399963;
-                (
-                    center + egui::vec2(size.x * 0.43 * radius * angle.cos(), size.y * 0.38 * radius * angle.sin()),
-                    0.60 / (n as f32).sqrt(),
-                )
-            } else if n == 1 {
-                (center, 0.72)
-            } else if i == 0 {
-                (center - egui::vec2(0.0, size.y * 0.20), 0.47)
-            } else {
-                let fraction = (i - 1) as f32 / (n - 1) as f32;
-                let angle = std::f32::consts::TAU * fraction + if n == 2 { std::f32::consts::FRAC_PI_2 } else { 0.0 };
-                (
-                    center + egui::vec2(size.x * 0.325 * angle.cos(), size.y * (0.14 + 0.27 * angle.sin())),
-                    if n < 5 { 0.29 } else { 0.22 },
-                )
-            };
-            let w = (size.x * scale).max(1.0);
-            let h = (size.y * scale * 0.72).min(w * 0.78).max(1.0);
-            let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
-            if self.fleet_ship == *key {
-                painter.add(egui::Shape::ellipse_stroke(
-                    pic.center() + egui::vec2(0.0, h * 0.22),
-                    egui::vec2(w * 0.53, h * 0.26),
-                    egui::Stroke::new(1.2, tint),
-                ));
+            for step in -6..=6 {
+                let y = step as f32 * size.y / 14.0;
+                for dy in [-1.0, 1.0] {
+                    painter.line_segment(
+                        [
+                            center + egui::vec2(-size.x * 0.46, y - dy * size.y * 0.18),
+                            center + egui::vec2(size.x * 0.46, y + dy * size.y * 0.18),
+                        ],
+                        egui::Stroke::new(0.5, tint.gamma_multiply(0.08)),
+                    );
+                }
             }
-            crate::desk::fleet_picture(ui, pic, key, *class, theme);
-            let labels =
-                egui::Rect::from_min_size(egui::pos2(at.x - w * 0.68, pic.bottom()), egui::vec2(w * 1.36, 30.0))
-                    .intersect(area);
-            let color = if *key == self.fleet_ship { tint } else { ui.visuals().strong_text_color() };
-            painter.text(labels.center_top(), egui::Align2::CENTER_TOP, title, egui::FontId::proportional(12.0), color);
-            let detail = ui.painter().layout_no_wrap(
-                crew.clone(),
-                egui::FontId::proportional(10.0),
-                ui.visuals().weak_text_color(),
-            );
-            ui.painter_at(labels).galley(
-                egui::pos2(at.x - detail.size().x * 0.5, labels.top() + 14.0),
-                detail,
-                ui.visuals().weak_text_color(),
-            );
-            if ui
-                .interact(pic.union(labels).intersect(area), ui.scope_id().with(key), egui::Sense::click())
-                .on_hover_text(crew)
-                .clicked()
-            {
-                self.fleet_ship.clone_from(key);
+            for (i, (key, class, title, crew)) in objects.iter().enumerate() {
+                let slot = layout.slot(i, area.min);
+                if !ui.is_rect_visible(slot) {
+                    continue;
+                }
+                let w = (slot.width() * 0.90).min(320.0);
+                let h = (slot.height() - 42.0).min(w * 0.78);
+                let at = slot.center() - egui::vec2(0.0, 15.0);
+                let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
+                if self.fleet_ship == *key {
+                    painter.add(egui::Shape::ellipse_stroke(
+                        pic.center() + egui::vec2(0.0, h * 0.22),
+                        egui::vec2(w * 0.53, h * 0.26),
+                        egui::Stroke::new(1.2, tint),
+                    ));
+                }
+                crate::desk::fleet_picture(ui, pic, key, *class, theme);
+                let label = |offset| {
+                    egui::Rect::from_min_size(
+                        egui::pos2(slot.left(), pic.bottom() + offset),
+                        egui::vec2(slot.width(), 15.0),
+                    )
+                };
+                let color = if *key == self.fleet_ship { tint } else { ui.visuals().strong_text_color() };
+                caption(ui, label(0.0), title, 12.0, color);
+                caption(ui, label(15.0), crew, 10.0, ui.visuals().weak_text_color());
+                if ui
+                    .interact(slot, ui.scope_id().with(key), egui::Sense::click())
+                    .on_hover_text(format!("{title} · {crew}"))
+                    .clicked()
+                {
+                    self.fleet_ship.clone_from(key);
+                }
             }
-        }
+        });
     }
 
     pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool, me: &str, cmd: &mut Option<Value>) {
@@ -268,6 +293,33 @@ impl Operations {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn formation_centres_each_row_and_preserves_readable_height() {
+        for (w, h) in [(96.0, 210.0), (576.0, 800.0), (596.0, 872.0), (1100.0, 290.0)] {
+            for n in [1, 2, 5, 6, 12] {
+                let grid = Formation::new(n, egui::vec2(w, h));
+                let slots: Vec<_> = (0..n).map(|i| grid.slot(i, egui::Pos2::ZERO)).collect();
+                for row in slots.chunks(grid.columns) {
+                    assert!((row[0].left() + row.last().unwrap().right() - w).abs() < 0.01);
+                }
+                for (i, slot) in slots.iter().enumerate() {
+                    assert!(slot.height() >= 121.99 && slot.bottom() <= grid.height() + 0.01);
+                    assert!(
+                        slots[..i].iter().all(
+                            |other| slot.intersect(*other).width() < 0.01 || slot.intersect(*other).height() < 0.01
+                        )
+                    );
+                }
+                if n == 6 && (570.0..600.0).contains(&w) {
+                    assert_eq!(grid.columns, 2);
+                }
+                if w == 96.0 && n > 1 {
+                    assert!(grid.height() > h);
+                }
+            }
+        }
+    }
+
     #[test]
     fn one_vessel_per_assigned_crew_and_per_unassigned_known_pilot() {
         let room = json!({"ships":{"assigned":"Old manual name"},"members":[

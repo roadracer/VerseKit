@@ -245,7 +245,7 @@ impl Hub {
         });
     }
 
-    /// Runs one room or calendar request off the UI thread, using the existing token-rotation lock.
+    /// Runs one party request off the UI thread, using the existing token-rotation lock.
     /// A pane owns the receiver and starts its next poll only after consuming the answer.
     pub fn social_request(
         &self,

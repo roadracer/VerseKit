@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-mod calendar;
 pub(super) mod live;
 
 const INVITE_SECONDS: u64 = 900;
@@ -22,7 +21,9 @@ pub(super) struct Social {
     #[serde(skip)]
     contacts: BTreeMap<String, u64>,
     #[serde(default)]
-    calendar: BTreeMap<String, calendar::Operation>,
+    // Older servers stored scheduled operations here. Preserve them on every save.
+    #[serde(rename = "calendar", skip_serializing_if = "BTreeMap::is_empty")]
+    archived_calendar: BTreeMap<String, Value>,
     #[serde(default)]
     friends: Vec<Friendship>,
     #[serde(default)]
@@ -83,9 +84,6 @@ impl Seat {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
-    Calendar {
-        command: calendar::Action,
-    },
     Create {
         title: String,
     },
@@ -218,7 +216,7 @@ impl Social {
             .filter(|r| r.leader == user || r.open_invites)
             .flat_map(|r| r.invited.iter().filter(|(_, end)| now < **end).map(|(id, _)| id))
             .collect();
-        json!({"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings,"calendar":calendar::view(self,user,now)})
+        json!({"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings})
     }
 
     fn move_to(&mut self, user: &str, target: String, now: u64) -> Result<(), Response> {
@@ -247,7 +245,6 @@ impl Social {
     fn change(&mut self, server: &Server, user: &str, command: Command, now: u64) -> Result<Value, Response> {
         let room_id = self.room_id(user);
         match command {
-            Command::Calendar { command } => return calendar::change(self, server, user, command, now),
             Command::AcceptInvite { room } | Command::DeclineInvite { room } if !self.rooms.contains_key(&room) => {
                 return Err(denied());
             }
@@ -489,22 +486,15 @@ impl Social {
         });
         self.listings.retain(|id, _| active(id));
         self.friends.retain(|f| active(&f.from) && active(&f.to));
-        calendar::reconcile(self, config);
     }
 }
 
-pub(super) fn tick(server: &Server, state: &mut State, now: u64) {
+pub(super) fn tick(state: &mut State, now: u64) {
     live::expire(&mut state.social, now);
-    if state.social.calendar.values().any(|op| op.due(now)) {
-        let previous = state.social.clone();
-        if calendar::advance(&mut state.social, server, now) && server.try_save(state).is_err() {
-            state.social = previous;
-        }
-    }
 }
 
 pub(super) fn handle(server: &Server, state: &mut State, caller: &Caller, request: &Request, now: u64) -> Response {
-    tick(server, state, now);
+    tick(state, now);
     let extra = if request.method == "POST" {
         let Ok(mut body) = serde_json::from_slice::<Value>(&request.body) else { return invalid() };
         let Some(expected_room) = body.as_object_mut().and_then(|v| v.remove("expected_room")) else {
@@ -771,111 +761,32 @@ mod tests {
     }
 
     #[test]
-    fn removing_an_account_transfers_leadership_and_releases_its_calendar_seat() {
+    fn removing_an_account_transfers_leadership() {
         let s = server();
         let post = |user, body| call(&s, user, body, 10).1;
         post("a", json!({"action":"create","title":"Cargo"}));
         let code = post("a", json!({"action":"invite"}))["invite"]["code"].clone();
         post("b", json!({"action":"join","code":code}));
-        let plan = post(
-            "c",
-            json!({"action":"calendar","command":{"kind":"plan","title":"Patrol","starts":15,"roles":{"pilot":1},"advertise":true}}),
-        );
-        let id = &plan["calendar"][0]["id"];
-        for (user, reply) in [("a", "going"), ("c", "reserve")] {
-            post(user, json!({"action":"calendar","command":{"kind":"respond","id":id,"role":"pilot","reply":reply}}));
-        }
         let mut config = s.config.clone();
         config.members.retain(|member| member.id != "a");
         s.lock().social.reconcile(&config);
         let room = post("b", Value::Null)["room"].clone();
         assert_eq!(room["leader"], "b");
         assert_eq!(room["members"].as_array().unwrap().len(), 1);
-        assert_eq!(post("c", Value::Null)["calendar"][0]["mine"]["reply"], "going");
+    }
+
+    #[test]
+    fn archived_calendar_survives_without_advertising_or_starting_groups() {
+        let s = server();
+        let archive = json!({"old":{"owner":"a","starts":10,"advertise":true,"extra":"preserved"}});
+        s.lock().social = serde_json::from_value(json!({"rooms":{},"calendar":archive})).unwrap();
         s.tick_social(20);
-        assert_eq!(call(&s, "c", Value::Null, 21).1["room"]["leader"], "c");
-    }
-
-    #[test]
-    fn completed_entries_leave_capacity_and_overdue_groups_start_in_time_order() {
-        let s = server();
-        let plan = |start| json!({"action":"calendar","command":{"kind":"plan","title":"Training","starts":start,"roles":{"pilot":1},"advertise":true}});
-        for index in 0..64 {
-            let at = 2 * index + 10;
-            assert_eq!(call(&s, "a", plan(at + 1), at).0, 200);
-            s.tick_social(at + 1);
-        }
-        for (id, starts) in [("z-early", 1000), ("a-late", 1100)] {
-            let response = call(&s, "a", plan(starts), 200);
-            assert_eq!(response.0, 200);
-            let old =
-                response.1["calendar"].as_array().unwrap().iter().find(|op| op["starts"] == starts).unwrap()["id"]
-                    .as_str()
-                    .unwrap();
-            let mut state = s.lock();
-            let op = state.social.calendar.remove(old).unwrap();
-            state.social.calendar.insert(id.into(), op);
-            drop(state);
-            assert_eq!(
-                call(
-                    &s,
-                    "c",
-                    json!({"action":"calendar","command":{"kind":"respond","id":id,"role":"pilot","reply":"going"}}),
-                    201
-                )
-                .0,
-                200
-            );
-        }
-        s.tick_social(2000);
-        let history = call(&s, "a", Value::Null, 2001).1;
-        let earlier = history["calendar"].as_array().unwrap().iter().find(|op| op["id"] == "z-early").unwrap();
-        assert_eq!(earlier["roster"][0]["user"], "c");
-        let state = s.lock();
-        assert!(serde_json::to_value(&state.social.calendar["z-early"]).unwrap()["group"].is_string());
-        assert!(serde_json::to_value(&state.social.calendar["a-late"]).unwrap()["group"].is_null());
-    }
-
-    #[test]
-    fn calendar_last_seat_reserve_and_repeated_start() {
-        let s = server();
-        let plan = call(
-            &s,
-            "a",
-            json!({"action":"calendar","command":{"kind":"plan","title":"Launch","starts":100,"roles":{"pilot":1},"advertise":true}}),
-            1,
-        );
-        assert_eq!(plan.0, 200);
-        let id = plan.1["calendar"][0]["id"].clone();
-        let respond = |reply: &str| json!({"action":"calendar","command":{"kind":"respond","id":id,"role":"pilot","reply":reply}});
-        let (one, two) = std::thread::scope(|scope| {
-            let first = scope.spawn(|| call(&s, "a", respond("going"), 2).0);
-            let second = scope.spawn(|| call(&s, "b", respond("going"), 2).0);
-            (first.join().unwrap(), second.join().unwrap())
-        });
-        let (winner, reserve) = match (one, two) {
-            (200, 409) => ("a", "b"),
-            (409, 200) => ("b", "a"),
-            outcome => panic!("unexpected {outcome:?}"),
-        };
-        assert_eq!(call(&s, reserve, respond("reserve"), 4).0, 200);
-        assert_eq!(call(&s, winner, respond("no"), 5).0, 200);
-        let step = call(&s, reserve, Value::Null, 6).1;
-        assert_eq!(step["calendar"][0]["mine"]["promoted"], true);
-        assert_eq!(step["calendar"][0]["reminder"], true);
-        assert_eq!(step["calendar"][0]["in_lfg"], false);
-        let move_time = json!({"action":"calendar","command":{"kind":"reschedule","id":id,"starts":120}});
-        assert_eq!(call(&s, "b", move_time.clone(), 7).0, 403);
-        assert_eq!(call(&s, "a", move_time, 8).0, 200);
-        s.tick_social(101);
-        assert!(s.lock().social.rooms.is_empty());
-        s.tick_social(120);
-        s.tick_social(122);
-        assert_eq!(s.lock().social.rooms.len(), 1);
-        let started = call(&s, reserve, Value::Null, 123).1;
-        assert_eq!(started["room"]["members"][0]["id"], reserve);
-        assert_eq!(started["room"]["members"][0]["role"], "pilot");
-        assert_eq!(started["calendar"][0]["mine"]["promoted"], false);
-        assert!(call(&s, winner, Value::Null, 123).1["room"].is_null());
+        let view = call(&s, "a", Value::Null, 21).1;
+        assert!(view.get("calendar").is_none());
+        assert!(view["room"].is_null());
+        assert_eq!(view["listings"], json!({}));
+        assert_eq!(call(&s, "a", json!({"action":"calendar","command":{"kind":"cancel","id":"old"}}), 22).0, 400);
+        assert_eq!(call(&s, "a", json!({"action":"create","title":"Manual"}), 23).0, 200);
+        assert_eq!(serde_json::to_value(&s.lock().social).unwrap()["calendar"], archive);
     }
 }

@@ -892,10 +892,10 @@ impl Server {
         format!("{}{path}", self.config.public_url)
     }
 
-    /// Advances due operations even when every client is offline.
+    /// Expires live party samples even when every client is offline.
     pub fn tick_social(&self, now: u64) {
         let mut state = self.lock();
-        social::tick(self, &mut state, now);
+        social::tick(&mut state, now);
     }
 
     fn discovery(&self) -> Response {

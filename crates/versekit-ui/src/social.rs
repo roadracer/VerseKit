@@ -10,16 +10,17 @@ use versekit_core::orgstd::{
     hub::{Hub, Login, SOCIAL_ORIGIN},
 };
 
-mod calendar;
 mod fleet;
 mod live;
 mod sample;
-const TABS: [&str; 4] = ["Группа", "Друзья", "Поиск группы", "Календарь"];
+const TABS: [&str; 3] = ["Группа", "Друзья", "Поиск группы"];
 
 #[derive(Default)]
 pub struct Operations {
     tab: usize,
     live: live::Live,
+    opted_out: bool,
+    preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
@@ -30,7 +31,6 @@ pub struct Operations {
     posting: bool,
     invite: Value,
     notice: String,
-    pub(crate) notification: Option<String>,
     title: String,
     code: String,
     place: String,
@@ -43,7 +43,6 @@ pub struct Operations {
     assembly: String,
     filter: String,
     selected: String,
-    calendar: calendar::Calendar,
 }
 fn txt<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
@@ -106,27 +105,61 @@ fn metrics_line(metrics: Option<&Value>, heading: &str, manual_place: &str) -> S
 }
 
 fn privacy(ui: &mut Ui) {
-    ui.small("Участники увидят ваш позывной, роль и статус связи. Вы решаете, делиться ли игровым именем, здоровьем и данными корабля. Передача местоположения включается отдельно.");
+    ui.small("Участники увидят ваш позывной, роль и статус связи. В группе переключатель «Передавать телеметрию» открывает участникам ваше игровое имя, здоровье и показания корабля. Местоположение включается отдельно.");
 }
 impl Operations {
-    pub fn tick(&mut self, ctx: &egui::Context, hub: &Hub, board: &mut crate::telemetry_board::TelemetryBoard) {
+    fn bind_account(&mut self, account: Option<(String, u64)>, paths: &versekit_core::paths::Paths) {
+        if account != self.account {
+            let preference = account.as_ref().map(|(member, _)| {
+                let key = format!("hobo_party_telemetry_{}", versekit_core::hobokit_release::sha256(member.as_bytes()));
+                (paths.working_copy(), key)
+            });
+            let opted_out = preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(key, true));
+            *self = Self { account, preference, opted_out, ..Self::default() };
+        }
+    }
+
+    fn set_sharing(&mut self, sharing: bool) {
+        self.opted_out = !sharing;
+        self.live.sharing_changed(sharing);
+        if let Some((paths, key)) = &self.preference
+            && !paths.set_setting(key, versekit_core::jsonio::Value::Bool(sharing))
+        {
+            self.notice = "Выбор действует в этом окне. Не удалось сохранить настройку.".into();
+        }
+    }
+
+    pub fn tick(
+        &mut self,
+        ctx: &egui::Context,
+        hub: &Hub,
+        paths: &versekit_core::paths::Paths,
+        board: &mut crate::telemetry_board::TelemetryBoard,
+    ) {
         let view = hub.view();
         let account = view
             .connections
             .iter()
             .find(|c| c.id == SOCIAL_ORIGIN && c.scopes.iter().any(|s| s == "social"))
             .map(|c| (c.member.clone(), c.connected_at));
-        if account != self.account {
-            *self = Self { account, ..Self::default() };
-        }
+        self.bind_account(account, paths);
         if self.account.is_none() || self.login_required {
             return;
         }
         if let (Some(account), Some(room), Some(membership)) =
             (&self.account, self.data["room"]["id"].as_str(), self.data["room"]["membership"].as_str())
+            && !self.posting
             && self.error.is_none()
         {
-            self.live.tick(ctx, hub, account, room, membership, board);
+            self.live.tick(
+                ctx,
+                hub,
+                account,
+                room,
+                membership,
+                !self.opted_out && board.desk.party_live_allowed(),
+                board,
+            );
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -143,19 +176,6 @@ impl Operations {
                     }
                     if !data["invite"].is_null() {
                         self.invite = data["invite"].clone();
-                    }
-                    let mut notices = Vec::new();
-                    for op in list(&data, "calendar") {
-                        let older = list(&self.data, "calendar").iter().find(|old| old["id"] == op["id"]);
-                        if flag(op, "reminder") && !older.is_some_and(|o| flag(o, "reminder")) {
-                            notices.push(format!("{} · Скоро начало", txt(op, "title")));
-                        }
-                        if flag(&op["mine"], "promoted") && !older.is_some_and(|o| flag(&o["mine"], "promoted")) {
-                            notices.push(format!("{} · Вы переведены из резерва", txt(op, "title")));
-                        }
-                    }
-                    if !notices.is_empty() {
-                        self.notification = Some(notices.join("\n"));
                     }
                     self.data = data;
                     self.error = None;
@@ -212,7 +232,6 @@ impl Operations {
     pub fn panel(&mut self, ui: &mut Ui, panel: &str, hub: &Hub, demo: bool, theme: &str) {
         if demo && self.data.is_null() {
             self.data = sample::snapshot();
-            self.calendar.select(&self.data["calendar"][0]);
             self.selected = "Nova".into();
         }
         if demo {
@@ -289,12 +308,16 @@ impl Operations {
             }
             return;
         }
+        let mut sharing = !self.opted_out;
+        if ui.checkbox(&mut sharing, "Передавать телеметрию").changed() {
+            self.set_sharing(sharing);
+        }
+        privacy(ui);
         let mut cmd = None;
         ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| match self.tab {
             0 => self.room(ui, data, &mut cmd, demo),
             1 => self.friends(ui, data, &mut cmd),
-            2 => self.search(ui, data, &mut cmd),
-            _ => self.calendar.show(ui, data, &mut cmd),
+            _ => self.search(ui, data, &mut cmd),
         });
         if !self.notice.is_empty() {
             ui.label(&self.notice);
@@ -322,7 +345,6 @@ impl Operations {
         for inv in list(d, "invitations") {
             ui.group(|ui| {
                 ui.strong(format!("Приглашение · {}", txt(inv, "title")));
-                privacy(ui);
                 if !r.is_null() {
                     ui.small("При вступлении вы покинете текущую группу.");
                 }
@@ -339,7 +361,6 @@ impl Operations {
                 action(ui, "Создать группу", cmd, json!({"action":"create","title":self.title.trim()}));
                 ui.heading("Приглашение");
                 entry(ui, "Код", &mut self.code);
-                privacy(ui);
                 action(ui, "Вступить по коду", cmd, json!({"action":"join","code":self.code.trim()}));
             });
             return;
@@ -378,7 +399,7 @@ impl Operations {
         ui.separator();
         self.fleet_details(ui, r, demo, me, cmd);
         ui.separator();
-        ui.add_enabled_ui(demo || r["membership"].is_string(), |ui| self.live.controls(ui));
+        ui.add_enabled_ui(demo || r["membership"].is_string(), |ui| self.live.location_control(ui, !self.opted_out));
         ui.collapsing("Состав и места", |ui| {
             for member in list(r, "members") {
                 ui.horizontal_wrapped(|ui| {
@@ -468,9 +489,6 @@ impl Operations {
                 entry(left,"Нужная роль",&mut self.filter);
                 for (id,text) in listings.iter().filter(|(id,_)|txt(&d["openings"][*id],"role").to_lowercase().contains(&self.filter.trim().to_lowercase())) {left.selectable_value(&mut self.selected,id.clone(),text.as_str().unwrap_or(id));}
             }
-            for op in list(d,"calendar").iter().filter(|op|flag(op,"in_lfg") && op["openings"].as_object().is_some_and(|roles| roles.keys().any(|r|r.to_lowercase().contains(&self.filter.trim().to_lowercase())))){
-                if left.button(format!("{} · свободные роли",txt(op,"title"))).clicked(){self.calendar.select(op);self.tab=3;}
-            }
             left.separator();
             if !d["listings"][txt(d,"me")].is_null(){action(left,"Снять объявление",cmd,json!({"action":"unlist"}));}
             else if d["room"]["leader"]==d["me"] || flag(&d["room"],"open_invites"){left.collapsing("Искать участника",|ui|{entry(ui,"Название",&mut self.listing);entry(ui,"Роль",&mut self.needed);entry(ui,"Корабль",&mut self.vessel);entry(ui,"Сбор",&mut self.assembly);action(ui,"Опубликовать",cmd,json!({"action":"list","text":self.listing.trim(),"role":self.needed.trim(),"ship":self.vessel.trim(),"assembly":self.assembly.trim()}));});}
@@ -478,10 +496,43 @@ impl Operations {
             if let Some(text)=d["listings"][&self.selected].as_str(){
                 right.heading(text);right.label(format!("Организатор · {}",self.selected));
                 let opening=&d["openings"][&self.selected];for (key,label) in [("role","Роль"),("ship","Корабль"),("assembly","Сбор")] {if let Some(value)=opening[key].as_str().filter(|v|!v.is_empty()) {right.label(format!("{label} · {value}"));}}
-                if self.selected!=txt(d,"me") && !opening.is_null(){privacy(right);if !d["room"].is_null(){right.small("При вступлении вы покинете текущую группу.");}
+                if self.selected!=txt(d,"me") && !opening.is_null(){if !d["room"].is_null(){right.small("При вступлении вы покинете текущую группу.");}
                     action(right,"Вступить",cmd,json!({"action":"join_listing","member":self.selected,"room":opening["room"]}));
                 }
             }else{right.label("Выберите объявление");}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use versekit_core::{
+        envvars::ENV_HOME,
+        paths::{Host, Paths},
+        pypath::Flavor,
+    };
+
+    #[test]
+    fn party_preference_survives_restart_and_relogin_for_its_account() {
+        let dir = std::env::temp_dir().join(format!("hobo-party-choice-{}", versekit_core::testdir::run_tag()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = dir.to_str().unwrap();
+        let paths = Paths::new(Host::new(Flavor::native(), &[(ENV_HOME, home)], home));
+        let mut first = Operations::default();
+        first.bind_account(Some(("first-member".into(), 1)), &paths);
+        assert!(!first.opted_out);
+        first.set_sharing(false);
+        assert!(first.notice.is_empty());
+        drop(first);
+        let mut restarted = Operations::default();
+        restarted.bind_account(Some(("first-member".into(), 2)), &paths);
+        assert!(restarted.opted_out);
+        restarted.bind_account(Some(("second-member".into(), 3)), &paths);
+        assert!(!restarted.opted_out);
+        restarted.bind_account(Some(("first-member".into(), 4)), &paths);
+        assert!(restarted.opted_out);
+        assert!(!std::fs::read_to_string(paths.settings_file()).unwrap().contains("first-member"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
