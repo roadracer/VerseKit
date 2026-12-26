@@ -1712,6 +1712,94 @@ fn a_screen_turns_its_pages_and_follows_the_overlay() {
     set_thread_language(Choice::De);
 }
 
+/// A preset goes into a file and comes back as another own one, after its content was shown; a damaged file says so
+/// and adds nothing.
+#[test]
+fn a_preset_goes_into_a_file_and_is_looked_at_before_it_is_added() {
+    use crate::file_dialog::{Pending, stand_in};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let (mut board, folder) = stored_board("pult-datei");
+    let ctx = context();
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..3).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        frame(&ctx, board, Vec::new())
+    };
+    let at = board.board.add_shipped(Kind::ConsolePilot).expect("room");
+    board.board.presets[at].tiles[0].label = "Ход".into();
+    (board.chosen, board.settings_open) = (at, true);
+    let before = board.board.clone();
+    let path = folder.path().join("pilot.hobokit.json").to_string_lossy().into_owned();
+
+    let nodes = show(&mut board, Vec::new());
+    let save = find(&nodes, Role::Button, &t("tm_datei_speichern")).expect("the button that saves");
+    stand_in::start();
+    show(&mut board, click(save));
+    assert_eq!(stand_in::stop(), ["save"]);
+    let own = board.board.presets[at].clone();
+    board.exchange.answer_save(&own, Pending::answered(Some(path.clone())));
+    let nodes = show(&mut board, Vec::new());
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_ed_fertig")).expect("saved")));
+    assert!(std::path::Path::new(&path).is_file() && board.exchange.shown.is_none());
+
+    // From the menu of the plus: looked at, not added yet.
+    let nodes = show(&mut board, Vec::new());
+    let nodes = show(&mut board, click(find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus")));
+    stand_in::start();
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_datei_oeffnen")).expect("in the menu")));
+    assert_eq!(stand_in::stop(), ["open"]);
+    board.exchange.answer_open(Pending::answered(Some(path.clone())));
+    let nodes = show(&mut board, Vec::new());
+    assert!(has_text(&nodes, &t("tm_datei_neu")), "{nodes:?}");
+    assert!(board.board == before, "looking adds nothing");
+    show(&mut board, click(find(&nodes, Role::Button, &t("tm_datei_dazu")).expect("the button that adds")));
+    assert_eq!(board.board.presets[..=at], before.presets);
+    let added = &board.board.presets[at + 1];
+    assert_eq!((added.kind, &added.tiles), (Kind::Own, &before.presets[at].tiles));
+    assert_ne!(added.title(), before.presets[at].title());
+    assert_eq!(board.chosen, at + 1);
+
+    // Cancelled, and a damaged one.
+    let after = board.board.clone();
+    board.exchange.answer_open(Pending::answered(None));
+    show(&mut board, Vec::new());
+    assert!(board.exchange.shown.is_none());
+    std::fs::write(&path, "{\"hobokit\": \"pult\"").expect("written");
+    board.exchange.answer_open(Pending::answered(Some(path)));
+    let nodes = show(&mut board, Vec::new());
+    assert!(has_text(&nodes, &t("tm_datei_kaputt")), "{nodes:?}");
+    assert!(find(&nodes, Role::Button, &t("tm_datei_dazu")).is_none());
+    assert!(board.board == after);
+    set_thread_language(Choice::De);
+}
+
+/// The window with the content of a file, wide and narrow.
+#[test]
+fn the_content_of_a_file_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    use versekit_core::telemetry::console_file;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let mut preset = board::Preset::shipped(Kind::ConsoleCombat);
+    preset.put_in_group("@v_toggle_guns_mode", None).expect("a group");
+    preset.tiles[0].label = "Мои щиты".into();
+    let text = console_file::text(&preset).replacen("\"schild_vorn\"", "\"kommt_noch\"", 1);
+    for (name, width) in [("breit", 700.0), ("schmal", 330.0)] {
+        let mut board = TelemetryBoard::sample();
+        let found = console_file::of_text(&text).expect("a preset");
+        assert_eq!(found.unknown, 1);
+        board.exchange.shown = Some(exchange::Shown::Look(Box::new(found)));
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let image = frame(&ctx, scheme, egui::vec2(width, 560.0), 1.5, |ui| board.show_tabs(ui, scheme));
+        keep(&image, &format!("datei-{name}.png"));
+    }
+    set_thread_language(Choice::De);
+}
+
 /// Every console on the board and in the overlay.
 #[test]
 fn the_consoles_in_pictures() {

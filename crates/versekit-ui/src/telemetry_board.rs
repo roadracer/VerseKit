@@ -48,6 +48,7 @@ use versekit_core::telemetry::{Link, Reader, State};
 use versekit_core::theme::{Color, Scheme};
 
 mod editor;
+mod exchange;
 mod history;
 mod passphrase_card;
 mod selection;
@@ -106,6 +107,8 @@ pub struct TelemetryBoard {
     picked: selection::Picked,
     /// What was changed on the presets, to take it back.
     history: history::History,
+    /// A preset on its way into a file or out of one.
+    exchange: exchange::Exchange,
     /// The pages of the screens as the settings had them last, and when they were read: the overlay turns them too.
     pages_read: Option<(Instant, board::Pages)>,
     /// The windows of the groups on the sample, which keeps its changes to itself.
@@ -166,6 +169,7 @@ impl TelemetryBoard {
             editing: None,
             picked: Default::default(),
             history: Default::default(),
+            exchange: Default::default(),
             pages_read: None,
             sample_windows: Panes::default(),
             overlay_tab: None,
@@ -212,6 +216,7 @@ impl TelemetryBoard {
             editing: None,
             picked: Default::default(),
             history: Default::default(),
+            exchange: Default::default(),
             pages_read: None,
             sample_windows: Panes::default(),
             overlay_tab: None,
@@ -581,6 +586,7 @@ impl TelemetryBoard {
                     (self.chosen, self.settings_open, self.name_wanted) = (at, true, true);
                 }
             }
+            Some(tabs::Act::Open) => self.exchange.open(ui.ctx()),
             Some(tabs::Act::Bring(kind)) => {
                 if let Some(at) = self.board.add_shipped(kind) {
                     self.chosen = at;
@@ -589,6 +595,7 @@ impl TelemetryBoard {
         }
         ui.add_space(GAP);
         self.undo_row(ui, scheme);
+        self.show_exchange(ui, scheme);
     }
 
     /// The presets changed their places: the chosen tab here and the one of the overlay stay on their presets.
@@ -678,7 +685,8 @@ impl TelemetryBoard {
     fn preset_row(&mut self, ui: &mut Ui, scheme: &Scheme) {
         let Some(preset) = self.board.presets.get_mut(self.chosen) else { return };
         let wants_name = std::mem::take(&mut self.name_wanted);
-        let mut reset = false;
+        let (mut reset, mut save) = (false, false);
+        let writes = self.saves && self.paths.is_some();
         ui.horizontal_wrapped(|row| {
             // A preset without a name of its own shows the one of its kind.
             let (label, usual) = (t("tm_name"), t(preset.kind.text_key()));
@@ -702,7 +710,15 @@ impl TelemetryBoard {
                 let button = if shipped { button.blocked(Some(&reason)) } else { button };
                 reset = row.add(button).on_hover_text(&reason).clicked() && !shipped;
             }
+            // The sample writes nothing.
+            if writes {
+                let text = t("tm_datei_speichern");
+                save = row.add(widgets::Button::new(&text, ButtonKind::Normal, scheme).icon("download")).clicked();
+            }
         });
+        if save && let Some(preset) = self.board.presets.get(self.chosen) {
+            self.exchange.save(ui.ctx(), preset);
+        }
         let before = self.board.presets.get(self.chosen).cloned();
         if reset && self.board.reset(self.chosen) {
             self.undo = before.map(|p| (self.chosen, p, Undo::Reset));

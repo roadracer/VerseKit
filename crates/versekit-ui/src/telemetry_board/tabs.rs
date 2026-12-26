@@ -48,6 +48,8 @@ pub enum Act {
     AddOwn,
     /// A shipped preset that is not on the board comes back, or a console comes.
     Bring(Kind),
+    /// A preset out of a file.
+    Open,
 }
 
 pub struct Row<'a> {
@@ -191,13 +193,13 @@ impl Row<'_> {
         }
         widgets::focus_ring(ui, &response, scheme, crate::control_radius(scheme));
         let response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&name);
-        if self.missing.is_empty() && self.consoles.is_empty() {
-            return response.clicked().then_some(Act::AddOwn);
-        }
         let mut act = None;
         egui::Popup::menu(&response).show(|menu| {
             if menu.button(t("tm_neu_eigen")).clicked() {
                 act = Some(Act::AddOwn);
+            }
+            if menu.button(t("tm_datei_oeffnen")).clicked() {
+                act = Some(Act::Open);
             }
             for kind in self.missing {
                 if menu.button(tf("tm_neu_zurueck", &[("0", Arg::from(t(kind.text_key())))])).clicked() {

@@ -30,6 +30,7 @@ pub mod board;
 pub mod catalog;
 pub mod compass;
 pub mod consent;
+pub mod console_file;
 mod consoles;
 pub mod controls;
 pub mod game_switch;
