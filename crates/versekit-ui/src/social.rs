@@ -454,7 +454,7 @@ impl Operations {
                 right.heading(text);right.label(format!("Организатор · {}",self.selected));
                 let opening=&d["openings"][&self.selected];for (key,label) in [("role","Роль"),("ship","Корабль"),("assembly","Сбор")] {if let Some(value)=opening[key].as_str().filter(|v|!v.is_empty()) {right.label(format!("{label} · {value}"));}}
                 if self.selected!=txt(d,"me") && !opening.is_null(){privacy(right);if !d["room"].is_null(){right.small("При вступлении вы покинете текущую группу.");}
-                    action(right,"Вступить",cmd,json!({"action":"join_listing","member":self.selected}));
+                    action(right,"Вступить",cmd,json!({"action":"join_listing","member":self.selected,"room":opening["room"]}));
                 }
             }else{right.label("Выберите объявление");}
         });

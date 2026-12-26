@@ -105,7 +105,7 @@ fn listing(root: &Path) -> Vec<String> {
 }
 
 /// Files and folders with the names of the program, or nearly its names, that are not the program's.
-const LOOK_ALIKES: [&str; 30] = [
+const LOOK_ALIKES: [&str; 31] = [
     "holo/Urlaub.png",
     "holo-meins.part",
     "bericht.txt",

@@ -101,6 +101,7 @@ enum Command {
     },
     JoinListing {
         member: String,
+        room: String,
     },
     InvitePolicy {
         everyone: bool,
@@ -254,11 +255,14 @@ impl Social {
                 }
                 self.move_to(user, room, now)?;
             }
-            Command::JoinListing { member } => {
+            Command::JoinListing { member, room: id } => {
                 if !self.listings.contains_key(&member) {
                     return Err(denied());
                 }
-                let id = self.openings.get(&member).map(|ad| ad.room.clone()).ok_or_else(denied)?;
+                let opening = self.openings.get(&member).ok_or_else(denied)?;
+                if opening.room != id {
+                    return Err(conflict());
+                }
                 if self.room_id(&member).as_ref() != Some(&id) {
                     return Err(denied());
                 }
@@ -571,6 +575,25 @@ mod tests {
         let current = call(&s, "a", Value::Null, 14).1;
         assert_eq!(current["room"]["id"], b);
         assert!(current["room"]["members"][0]["place"].is_null());
+    }
+
+    #[test]
+    fn joining_a_listing_uses_the_room_the_player_saw() {
+        let s = server();
+        let post = |user, body| call(&s, user, body, 10);
+        let create = |user, title| post(user, json!({"action":"create","title":title})).1["room"]["id"].clone();
+        let original = create("b", "Cargo");
+        let first = create("a", "Escort");
+        let list = json!({"action":"list","text":"Crew wanted"});
+        assert_eq!(post("a", list.clone()).1["openings"]["a"]["room"], first);
+        assert_eq!(post("a", json!({"action":"close"})).0, 200);
+        let second = create("a", "Mining");
+        assert_ne!(first, second);
+        assert_eq!(post("a", list).1["openings"]["a"]["room"], second);
+        let join = |room| post("b", json!({"action":"join_listing","member":"a","room":room}));
+        assert_eq!(join(first).0, 409);
+        assert_eq!(post("b", Value::Null).1["room"]["id"], original);
+        assert_eq!(join(second.clone()).1["room"]["id"], second);
     }
 
     #[test]
