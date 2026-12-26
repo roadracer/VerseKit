@@ -44,6 +44,7 @@ use versekit_core::window_signal::{self, Role};
 /// What the overlay shows, written by the overlay in every frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub overlay_disabled: bool,
     pub overlay_open: bool,
     pub mining_scanner: bool,
     pub click_through: bool,
@@ -405,6 +406,9 @@ impl DeckHost {
     }
 
     fn send(&self, pick: impl Fn(&Senders) -> &Sender<()>) -> Result<(), Refused> {
+        if lock(&self.snapshot).overlay_disabled {
+            return Err(Refused { status: 409, code: "overlay_aus" });
+        }
         let senders = lock(&self.senders);
         pick(&senders).send(()).map_err(|_| Refused { status: 503, code: "nicht_bereit" })?;
         (self.wake)();
@@ -1055,6 +1059,22 @@ mod tests {
         host.command(&Command::Page("hf_bank".into())).expect("sent");
         host.command(&Command::Main).expect("sent");
         assert_eq!(orders.try_iter().collect::<Vec<_>>(), vec![Order::Page("hf_bank".into()), Order::Main]);
+    }
+
+    #[test]
+    fn overlay_switches_refuse_deck_capture_commands_while_off() {
+        let (host, presses, orders, _) = host();
+        lock(&host.snapshot).overlay_disabled = true;
+        for command in [Command::RefineryScan, Command::Picture, Command::Blueprint, Command::Stock, Command::UnitStock]
+        {
+            assert!(host.command(&command).is_err());
+        }
+        assert!(presses.try_recv().is_err());
+        host.command(&Command::Main).expect("the main window stays reachable");
+        assert_eq!(orders.try_recv().unwrap(), Order::Main);
+        lock(&host.snapshot).overlay_disabled = false;
+        host.command(&Command::Picture).unwrap();
+        assert!(presses.try_recv().is_ok());
     }
 
     #[test]

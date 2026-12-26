@@ -30,6 +30,7 @@ const CLOSE_AFTER: f64 = 3.0;
 const SIZE: [f32; 2] = [500.0, 420.0];
 
 struct LearnWindow {
+    paths: Option<Paths>,
     state: ScannerState,
     mining: MiningData,
     /// When the number was taught (the time of the frame).
@@ -42,6 +43,10 @@ struct LearnWindow {
 
 impl eframe::App for LearnWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.paths.as_ref().is_some_and(|paths| !teaching_enabled(paths)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.title_bar.follow(ui.ctx(), theme::current());
         self.show(ui);
         let overlay = versekit_core::window_signal::find(versekit_core::window_signal::Role::Overlay).is_some();
@@ -49,6 +54,11 @@ impl eframe::App for LearnWindow {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+fn teaching_enabled(paths: &Paths) -> bool {
+    paths.setting_bool(versekit_core::overlay::keys::ENABLED, true)
+        && paths.setting_bool(versekit_core::signature_watch::SETTING, false)
 }
 
 /// Does the window close because the overlay it was opened by has ended (as before an update, whose installer
@@ -122,6 +132,7 @@ pub fn run(args: &[String]) -> eframe::Result {
             versekit_ui::apply(&cc.egui_ctx, theme::current());
             versekit_ui::apply_size(&cc.egui_ctx, points);
             Ok(Box::new(LearnWindow {
+                paths: Some(paths),
                 state,
                 mining,
                 taught_at: None,
@@ -135,6 +146,22 @@ pub fn run(args: &[String]) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_switches_close_teaching_even_before_its_first_frame() {
+        use versekit_core::jsonio::Value;
+        let dir = versekit_core::testdir::Dir::new("teaching-switches");
+        let root = dir.path().to_str().unwrap();
+        let paths = Paths::new(Host::current().contained(root).with_drives(&[]));
+        let scanner = versekit_core::signature_watch::SETTING;
+        assert!(paths.set_setting(scanner, Value::Bool(true)));
+        assert!(teaching_enabled(&paths));
+        assert!(paths.set_setting(scanner, Value::Bool(false)));
+        assert!(!teaching_enabled(&paths));
+        assert!(paths.set_setting(scanner, Value::Bool(true)));
+        assert!(paths.set_setting(versekit_core::overlay::keys::ENABLED, Value::Bool(false)));
+        assert!(!teaching_enabled(&paths));
+    }
 
     #[test]
     fn the_window_is_small_stays_above_the_game_and_carries_the_class_of_the_program() {
@@ -158,6 +185,7 @@ mod tests {
         let ctx = egui::Context::default();
         versekit_ui::install(&ctx);
         let mut window = LearnWindow {
+            paths: None,
             state: ScannerState::default(),
             mining: MiningData::default(),
             taught_at: None,

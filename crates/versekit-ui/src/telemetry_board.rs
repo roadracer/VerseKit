@@ -91,6 +91,7 @@ pub struct TelemetryBoard {
     body: Arc<Mutex<Body>>,
     /// What the pilot wears, by the Game.log.
     outfit: Arc<Mutex<Outfit>>,
+    outfit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// The thread reading the Game.log is started.
     #[cfg_attr(test, allow(dead_code))]
     body_read: bool,
@@ -166,6 +167,7 @@ impl TelemetryBoard {
             card: Card::default(),
             body: Arc::new(Mutex::new(crate::biometrics_card::sample_body())),
             outfit: Arc::new(Mutex::new(sample_outfit())),
+            outfit_requested: Arc::default(),
             body_read: true,
             seat: SeatWatch::default(),
             work: WorkWatch::default(),
@@ -218,6 +220,7 @@ impl TelemetryBoard {
             card: Card::read(paths),
             body: Arc::default(),
             outfit: Arc::default(),
+            outfit_requested: Arc::default(),
             body_read: false,
             seat: SeatWatch::default(),
             work: WorkWatch::default(),
@@ -241,6 +244,11 @@ impl TelemetryBoard {
 
     /// Starts the reader on real data at the first drawing; the unit tests never connect.
     fn start(&mut self, ctx: &egui::Context) {
+        self.outfit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.start_reader(ctx);
+    }
+
+    fn start_reader(&mut self, ctx: &egui::Context) {
         *self.window.lock().unwrap_or_else(PoisonError::into_inner) = Some((ctx.clone(), Instant::now()));
         if !self.saves
             && let Some(reader) = &self.reader
@@ -267,14 +275,82 @@ impl TelemetryBoard {
                 },
             ));
         }
+
         #[cfg(not(test))]
         if self.saves
             && !self.body_read
             && let Some(paths) = &self.paths
         {
             self.body_read = true;
-            read_injuries(Paths::new(paths.host.clone()), Arc::downgrade(&self.body), Arc::downgrade(&self.outfit));
+            read_injuries(
+                Paths::new(paths.host.clone()),
+                Arc::downgrade(&self.body),
+                Arc::downgrade(&self.outfit),
+                Arc::clone(&self.outfit_requested),
+            );
         }
+    }
+
+    /// Only the real SDK reader can supply values for a voluntary group share.
+    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool, since: &mut Instant) -> serde_json::Value {
+        use serde_json::{Value as Json, json};
+        if !self.saves || !self.desk.party_live_allowed() {
+            return Json::Null;
+        }
+        if self.reader.is_none() {
+            self.start_reader(ctx);
+        }
+        let (state, link) = self.snapshot();
+        if link != Link::Reading {
+            return Json::Null;
+        }
+        let now = Instant::now();
+        let text = |key| party_text(key, state.read_key(key, now)?);
+        let number = |key| state.received_number(key, now).filter(|n| n.is_finite());
+        let percent = |key| number(key).filter(|n| (0.0..=1.0).contains(n)).map(|n| (n * 100.0).round() as u8);
+        let role = match state.read_key("rolle", now) {
+            Some(Reading::Choice("tm_c_pilot")) => Some("pilot"),
+            Some(Reading::Choice("tm_c_schuetze")) => Some("gunner"),
+            Some(Reading::Choice("tm_c_besatzung")) => Some("crew"),
+            _ => None,
+        };
+        let motion = state.read_key("fortbewegung", now);
+        let foot = matches!(motion, Some(Reading::Choice("tm_c_zu_fuss" | "tm_c_eva")));
+        let seat = match (foot, versekit_core::streamdeck::Seat::of(&state, now)) {
+            (true, _) => Some("foot"),
+            (_, Some(versekit_core::streamdeck::Seat::Gunner)) => Some("turret"),
+            (_, Some(versekit_core::streamdeck::Seat::Ground)) => Some("vehicle"),
+            (_, Some(versekit_core::streamdeck::Seat::Ship)) => Some("ship"),
+            _ => None,
+        };
+        let aboard = seat.is_some() && !foot;
+        let mut metrics = json!({"character":text("spielername"),"health":percent("gesundheit"),"seat":seat,
+            "ship":aboard.then(||text("schiff_klasse")).flatten(),"role":aboard.then_some(role).flatten(),
+            "shields":aboard.then(||percent("schilde")).flatten(),
+            "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
+            "place":if place {text("ort")} else {None}});
+        let alerts = state.take_party_vehicle_alerts(since, now);
+        if aboard {
+            for (key, active) in ["hit", "missile", "radar"].into_iter().zip(alerts) {
+                if active {
+                    metrics[key] = Json::Bool(true);
+                }
+            }
+        }
+        // Only the established live biometrics monitor supplies injuries. A
+        // missing health frame cannot attest that the cached body is current.
+        if metrics["health"].is_number() && self.body_read {
+            let count = |key| match state.read_key(key, now) {
+                Some(Reading::Whole(n)) => Some(n),
+                _ => None,
+            };
+            let mut body = self.body.lock().unwrap_or_else(PoisonError::into_inner);
+            body.step(number("gesundheit"), count("ereignis_tode"), count("ereignis_erscheinen"));
+            if body.any() {
+                metrics["injured"] = Json::Bool(true);
+            }
+        }
+        if metrics.as_object().is_some_and(|v| v.values().any(|n| !n.is_null())) { metrics } else { Json::Null }
     }
 
     fn snapshot(&self) -> (State, Link) {
@@ -809,11 +885,17 @@ fn sample_outfit() -> Outfit {
 /// Reads the injuries the Game.log tells of into `body`, once a second in a thread of its own, from now on; a new
 /// Game.log (the game started again) clears them. What the pilot wears is read from the whole Game.log. The thread ends with the board.
 #[cfg(not(test))]
-fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>, outfit: std::sync::Weak<Mutex<Outfit>>) {
+fn read_injuries(
+    paths: Paths,
+    body: std::sync::Weak<Mutex<Body>>,
+    outfit: std::sync::Weak<Mutex<Outfit>>,
+    outfit_requested: Arc<std::sync::atomic::AtomicBool>,
+) {
     // Without the thread the figure stays unhurt; nothing else depends on it.
     let _detached = std::thread::Builder::new().name("versekit-verletzungen".into()).spawn(move || {
         let phrases = Phrases::of(&LogSource::sources_of(&paths));
         let mut tail: Option<(String, Tail)> = None;
+        let mut outfit_loaded = false;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let (Some(body), Some(outfit)) = (body.upgrade(), outfit.upgrade()) else { return };
@@ -822,10 +904,17 @@ fn read_injuries(paths: Paths, body: std::sync::Weak<Mutex<Body>>, outfit: std::
             if tail.as_ref().is_none_or(|(path, _)| *path != log) {
                 let mut from_now = Tail::new(&log);
                 from_now.lines();
+                outfit_loaded = false;
+                body.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                tail = Some((log.clone(), from_now));
+            }
+            // The party only tails new injury notifications. Loading the
+            // outfit from earlier lines belongs to the local biometrics UI.
+            if !outfit_loaded && outfit_requested.load(std::sync::atomic::Ordering::Relaxed) {
                 let mut worn = Outfit::default();
                 worn.take_log(std::path::Path::new(&log));
                 *outfit.lock().unwrap_or_else(PoisonError::into_inner) = worn;
-                tail = Some((log.clone(), from_now));
+                outfit_loaded = true;
             }
             let Some((_, tail)) = tail.as_mut() else { continue };
             let (lines, restarted) = tail.lines();
@@ -940,6 +1029,15 @@ pub(crate) fn ring(ui: &Ui, scheme: &Scheme, center: egui::Pos2, radius: f32, ga
             }
         }
     }
+}
+
+fn party_text(key: &str, reading: Reading) -> Option<String> {
+    let value = match reading {
+        ref r if key == "ort" => catalog::place_of(catalog::entry(key)?, r)?,
+        Reading::Text(s) => s,
+        _ => return None,
+    };
+    (!value.is_empty() && value.chars().count() <= 120 && !value.chars().any(char::is_control)).then_some(value)
 }
 
 /// What the lamps of the board of warnings carry on them, in the order of [`catalog::LAMPS`]: the names of the
@@ -1103,10 +1201,6 @@ const HEAD_GAP: f32 = 5.0;
 const GAUGE_TALL: f32 = 5.0;
 const GAUGE_SEGMENTS: usize = 10;
 const GAUGE_SEGMENT_GAP: f32 = 2.0;
-/// The writing of a value at most, in points, and its share of the height of the tile.
-const VALUE_MOST: f32 = 54.0;
-const VALUE_OF_HEIGHT: f32 = 0.27;
-const VALUE_OF_WIDE: f32 = 0.36;
 /// How much of a row of writing lies below its line (the tails of its letters).
 const TAIL_OF_ROW: f32 = 0.17;
 /// A tile at least this tall names the ends of its scale below the bar.
@@ -1426,7 +1520,6 @@ fn value_galley(
     reading: Option<&Reading>,
     (whole, short): (&str, &str),
     room: egui::Vec2,
-    most: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let size_of = |style: egui::TextStyle| style.resolve(ui.style()).size;
     let (heading, body) = (size_of(egui::TextStyle::Heading), size_of(egui::TextStyle::Body));
@@ -1443,7 +1536,7 @@ fn value_galley(
         let number_font = crate::fonts::bold(size);
         job.append(number, 0.0, format(number_font.clone(), scheme.fg));
         if !unit.is_empty() {
-            let unit_font = egui::FontId::new((size * 0.55).max(small.size), small.family.clone());
+            let unit_font = small.clone();
             // Raised by what the tails of the large writing reach deeper, so both stand on one line.
             let tall = |font: &egui::FontId| {
                 ui.painter().layout_no_wrap("0".to_string(), font.clone(), egui::Color32::WHITE).size().y
@@ -1456,12 +1549,11 @@ fn value_galley(
         job.wrap.max_width = f32::INFINITY;
         ui.painter().layout_job(job)
     };
-    let most = most.max(heading);
-    let large: Vec<f32> = (0..=4).map(|step| most + (heading - most) * step as f32 / 4.0).collect();
+    let large = [heading, body * crate::widgets::CARD_TITLE_SCALE];
     let tries = large
-        .iter()
-        .map(|size| (whole, *size))
-        .chain(large.iter().map(|size| (short, *size)))
+        .into_iter()
+        .map(|size| (whole, size))
+        .chain(large.into_iter().map(|size| (short, size)))
         .chain([(whole, body), (short, body)]);
     for (text, size) in tries {
         let laid = lay(text, size);
@@ -1527,20 +1619,18 @@ fn reading_tile_named(
     let mut head = named.as_ref().map_or(HEAD_ICON, |g| g.size().y.max(HEAD_ICON)) + TILE_GAP;
     let barred = gauge.is_some() && !compass && form != Form::Ring;
     let mut foot = if barred { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
-    let value_in = |tall: f32, most: f32| {
+    let value_in = |tall: f32| {
         let forms = (whole_main.as_str(), short_main.as_str());
-        value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)), most)
+        value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)))
     };
-    let share = if rect.width() > rect.height() * 1.6 { VALUE_OF_WIDE } else { VALUE_OF_HEIGHT };
-    let most = if compass { 0.0 } else { (rect.height() * share).min(VALUE_MOST) };
-    let mut value = value_in(room.height() - head - foot, most);
+    let mut value = value_in(room.height() - head - foot);
     // A tile too low for all of them keeps the value: the name goes first, then the bar.
     if head + value.size().y + foot > room.height() {
         head = 0.0;
-        value = value_in(room.height() - foot, most);
+        value = value_in(room.height() - foot);
         if value.size().y + foot > room.height() {
             foot = 0.0;
-            value = value_in(room.height(), most);
+            value = value_in(room.height());
         }
     }
     if head > 0.0 {

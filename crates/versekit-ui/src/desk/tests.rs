@@ -17,16 +17,19 @@
 
 //! The desk under the hand of a player: what a press asks of the game, and what never asks anything.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, Pos2, Vec2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use versekit_core::outfit::Outfit;
-use versekit_core::telemetry::Reader;
 use versekit_core::telemetry::biometrics::Body;
+use versekit_core::telemetry::wire::Writer;
+use versekit_core::telemetry::{Reader, State};
 
+use super::draw::{Pending, SwitchCheck};
 use super::page::{Asked, Desk, Feed};
+use super::reach::Said;
 use super::state::def;
 use super::tabs::Room;
 
@@ -34,6 +37,7 @@ struct Seen {
     desk: Desk,
     asked: Vec<Asked>,
     live: bool,
+    telemetry: Option<State>,
 }
 
 type Drill = Harness<'static, Seen>;
@@ -62,11 +66,13 @@ fn of(desk: Desk) -> Drill {
                 // A ship in flight, as the game tells it.
                 let (state, _) = Reader::sample().snapshot();
                 let body = Body::default();
-                let live = seen.live.then_some((&state, &body));
+                let live = seen.live.then_some((seen.telemetry.as_ref().unwrap_or(&state), &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed));
+                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _| {
+                    ui.label(format!("party-body-{panel}"));
+                }));
             },
-            Seen { desk, asked: Vec::new(), live: true },
+            Seen { desk, asked: Vec::new(), live: true, telemetry: None },
         );
     drill.run_steps(3);
     // Until then the desk counts no press: its tab was only just chosen.
@@ -116,6 +122,16 @@ fn pass(drill: &mut Drill, seconds: f64) {
 }
 
 #[test]
+fn party_editor_exposes_only_layout_controls() {
+    let mut drill = desk(&["partyManage"]);
+    assert!(drill.query_all_by_label("party-body-partyManage").next().is_some());
+    drill.state_mut().desk.tabs.set_edit(true);
+    drill.run_steps(2);
+    assert!(drill.query_all_by_label("party-body-partyManage").next().is_none());
+    assert!(sent(&drill).is_empty());
+}
+
+#[test]
 fn one_press_asks_the_game_for_one_action() {
     let mut drill = desk(&["gear", "lights"]);
     let at = middle(&drill, "gear");
@@ -128,6 +144,55 @@ fn one_press_asks_the_game_for_one_action() {
     let at = middle(&drill, "lights");
     click(&mut drill, at);
     assert_eq!(sent(&drill), ["gear", "lights"]);
+}
+
+#[test]
+fn an_accepted_switch_is_checked_against_the_current_ship_group_at_the_deadline() {
+    let mut drill = desk(&["esp"]);
+    assert_eq!(drill.state().desk.readings().b("esp"), Some(true));
+
+    for (enabled, fresh, expected) in [
+        (Some(false), true, None),
+        (Some(true), true, Some("Без изменений")),
+        (None, true, Some("Нет подтверждения")),
+        (Some(true), false, Some("Нет подтверждения")),
+    ] {
+        let sent = Instant::now();
+        let seen = drill.state_mut();
+        seen.telemetry = None;
+        seen.desk.pending.insert(
+            "esp".into(),
+            Pending {
+                word: "Отправлено".into(),
+                bad: false,
+                until: f64::INFINITY,
+                switch: Some(SwitchCheck::WaitingForReply { wanted: Some(false), sent }),
+            },
+        );
+        seen.desk.reach.reply("esp", Said { word: "Принято", bad: false });
+        drill.run_steps(1);
+        assert_eq!(drill.state().desk.pending["esp"].word, "Проверяю");
+
+        let at = if fresh { sent + Duration::from_millis(1) } else { sent - Duration::from_millis(1) };
+        let mut settings = Writer::new();
+        if let Some(enabled) = enabled {
+            // Active stays on even when the pilot's enabled setting is off.
+            settings = settings.message(2, Writer::new().flag(1, enabled).flag(2, true));
+        }
+        let flight = Writer::new().message(2, settings);
+        let ship = Writer::new().message(2, Writer::new().message(8, flight));
+        let mut state = State::default();
+        state.take(&Writer::new().message(3, ship).finish(), at);
+        state.take(&Writer::new().message(6, Writer::new()).finish(), sent + Duration::from_millis(1));
+        let seen = drill.state_mut();
+        seen.telemetry = Some(state);
+        seen.desk.pending.get_mut("esp").unwrap().until = 0.0;
+        drill.run_steps(1);
+        assert_eq!(
+            drill.state().desk.pending.get("esp").map(|pending| (pending.word.as_str(), pending.bad)),
+            expected.map(|word| (word, true))
+        );
+    }
 }
 
 #[test]
@@ -192,6 +257,28 @@ fn neither_the_editing_nor_the_simulator_sends_anything() {
     assert!(sent(&drill).is_empty());
     assert_ne!(before.b("lights"), drill.state().desk.readings().b("lights"), "the simulator took it");
     assert!(drill.state().asked.is_empty());
+}
+
+#[test]
+fn cruise_is_shipped_and_the_simulator_only_acknowledges_the_command() {
+    let shipped = Desk::new(None, false);
+    assert!(shipped.tabs.list().iter().any(|item| item.t == "cruise"));
+
+    let mut drill = desk(&["cruise"]);
+    drill.state_mut().desk.start_sim();
+    drill.state_mut().desk.panel.open = false;
+    pass(&mut drill, 0.5);
+    let before = drill.state().desk.readings().clone();
+    assert_eq!(before.b("cruise"), None);
+    let at = middle(&drill, "cruise");
+    click(&mut drill, at);
+    pass(&mut drill, 0.6);
+    let after = drill.state().desk.readings();
+    assert_eq!(drill.state().desk.pending["cruise"].word, "Принято");
+    assert_eq!(after.b("cruise"), None);
+    assert_eq!(after.b("limiter"), before.b("limiter"));
+    assert_eq!(after.b("stab"), before.b("stab"));
+    assert!(sent(&drill).is_empty());
 }
 
 #[test]

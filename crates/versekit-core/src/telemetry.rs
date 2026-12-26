@@ -92,6 +92,7 @@ const CONTRACT_DETAILS: [u32; 4] = [6, 2, 7, 2];
 pub struct State {
     /// The bytes of each group of `TelemetryStreamResponse` by its field number, with the time they came.
     groups: [Option<(Vec<u8>, Instant)>; 10],
+    vehicle_alerts: VehicleAlerts,
     events: [u32; 7],
     last_event: Option<u8>,
     messages: u64,
@@ -101,6 +102,51 @@ pub struct State {
     /// The fields `telemetry.proto` does not name, with the last value of each, where they are collected
     /// ([`Reader::collect_unknown`]).
     unknown: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// Last lit frame for each cockpit warning, so a flash between party packets
+/// survives scheduling jitter between publications. No queue or persistent data.
+#[derive(Clone, Debug, Default)]
+struct VehicleAlerts {
+    name: Vec<u8>,
+    class: Vec<u8>,
+    lit: [Option<Instant>; 3],
+}
+
+// Upper bound for an unsent party warning while vehicle frames stay fresh.
+const PARTY_ALERT_TTL: Duration = Duration::from_secs(8);
+
+impl VehicleAlerts {
+    fn observe(&mut self, frame: &[u8], now: Instant, continuous: bool) {
+        fn bytes<'a>(fields: &[(u32, Raw<'a>)], field: u32) -> Option<&'a [u8]> {
+            match wire::last(fields, field) {
+                Some(Raw::Bytes(value)) => Some(value),
+                _ => None,
+            }
+        }
+        let Some(state) = wire::fields(frame).and_then(|f| bytes(&f, 2)).and_then(wire::fields) else {
+            *self = Self::default();
+            return;
+        };
+        let name = bytes(&state, 1).unwrap_or_default();
+        let class = bytes(&state, 2).unwrap_or_default();
+        if !continuous || name != self.name || class != self.class {
+            self.lit = [None; 3];
+            self.name = name.to_vec();
+            self.class = class.to_vec();
+        }
+        let Some(lamps) = bytes(&state, 7).and_then(wire::fields) else {
+            self.lit = [None; 3];
+            return;
+        };
+        for (last, field) in self.lit.iter_mut().zip([9, 10, 7]) {
+            if matches!(wire::last(&lamps, field), Some(Raw::Varint(3..=6))) {
+                *last = Some(now);
+            } else if last.is_some_and(|at| now.saturating_duration_since(at) >= PARTY_ALERT_TTL) {
+                *last = None;
+            }
+        }
+    }
 }
 
 impl State {
@@ -117,7 +163,12 @@ impl State {
                     self.keep_contract(bytes);
                     self.groups[6] = Some((bytes.to_vec(), now));
                 }
-                1 | 3 | 4 | 7 | 8 | 9 => self.groups[number as usize] = Some((bytes.to_vec(), now)),
+                3 => {
+                    let continuous = self.has_group(3, now);
+                    self.vehicle_alerts.observe(bytes, now, continuous);
+                    self.groups[3] = Some((bytes.to_vec(), now));
+                }
+                1 | 4 | 7 | 8 | 9 => self.groups[number as usize] = Some((bytes.to_vec(), now)),
                 _ => {}
             }
         }
@@ -126,6 +177,23 @@ impl State {
         }
         self.messages += 1;
         true
+    }
+
+    /// Incoming HIT, MISL and RADR lamps in this live vehicle since the last publication or this membership’s grant.
+    pub fn party_vehicle_alerts(&self, since: Instant, now: Instant) -> [bool; 3] {
+        self.vehicle_alerts.lit.map(|last| {
+            self.has_group(3, now)
+                && last.is_some_and(|at| at > since && now.saturating_duration_since(at) < PARTY_ALERT_TTL)
+        })
+    }
+
+    /// Advances the publication boundary only through the vehicle frame in this snapshot.
+    pub fn take_party_vehicle_alerts(&self, since: &mut Instant, now: Instant) -> [bool; 3] {
+        let alerts = self.party_vehicle_alerts(*since, now);
+        if let Some(frame) = self.group_received_at(3) {
+            *since = (*since).max(frame);
+        }
+        alerts
     }
 
     /// Remembers the contract details of an actor frame: new details replace the old ones, the same revision without
@@ -190,6 +258,11 @@ impl State {
     /// Whether a group of values is there at `now`: the ship group, for example, only while seated in one.
     pub fn has_group(&self, number: u32, now: Instant) -> bool {
         self.group(number, now).is_some()
+    }
+
+    /// When the last message containing this group arrived, even if its values have since expired.
+    pub fn group_received_at(&self, number: u32) -> Option<Instant> {
+        self.groups.get(number as usize)?.as_ref().map(|(_, at)| *at)
     }
 
     /// Whether the debug values of the game group (`DebugInfo`) are in the stream at `now`.
@@ -458,6 +531,20 @@ impl State {
                 (self.messages > 0).then(|| Reading::Whole(i64::from(self.events[usize::from(kind)])))
             }
         }
+    }
+
+    /// Only a float actually present in a fresh frame, for optional party metrics.
+    pub fn received_number(&self, key: &str, now: Instant) -> Option<f64> {
+        let entry = catalog::entry(key)?;
+        let (fields, field) = match entry.source {
+            Source::Float(path) | Source::ShipFloat(path) => self.parent(path, now)?,
+            Source::Gauge(path, GaugePart::Hundredth) => (self.message(path, now)?, 1),
+            _ => return None,
+        };
+        if !matches!(wire::last(&fields, field), Some(Raw::Fixed32(_))) {
+            return None;
+        }
+        self.read(entry, now)?.number()
     }
 
     /// The value with this catalogue key.

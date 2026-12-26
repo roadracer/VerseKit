@@ -174,6 +174,8 @@ fn the_ship_values_go_when_the_ship_group_stops_coming() {
         state.take(&message, later);
     }
     assert!(!state.has_group(3, later));
+    assert!(state.received_number("tempo", start).is_some());
+    assert_eq!(state.received_number("tempo", later), None);
     assert_eq!(state.read_key("tempo", later), None);
     assert_eq!(state.read_key("waffen", later), None);
     assert_eq!(state.read_key("fortbewegung", later), Some(Reading::Choice("tm_c_zu_fuss")));
@@ -200,6 +202,7 @@ fn an_injured_player_has_the_health_the_game_shows_and_keeps_the_injury() {
     let now = Instant::now();
     let state = state_of(&[message], now);
     let Some(Reading::Number(health)) = state.read_key("gesundheit", now) else { panic!("no health") };
+    assert_eq!(state.received_number("gesundheit", now), Some(health));
     assert!((health - 0.951_612_85).abs() < 1e-6, "the share of 100, not of the sunken max: {health}");
     assert_eq!(state.read_key("sauerstoff", now), Some(Reading::Number(1.0)), "oxygen keeps its own max of 1");
     // The injury of the log stays while the health stands at 95 %.
@@ -905,6 +908,55 @@ fn the_forms_of_a_place_name_get_shorter_and_keep_the_last_word() {
         assert!(forms.iter().all(|f| f.ends_with(last)), "{forms:?}");
         assert!(forms.windows(2).all(|w| w[1].chars().count() < w[0].chars().count()), "{forms:?}");
     }
+}
+
+#[test]
+fn party_vehicle_alerts_capture_brief_independent_incoming_lamps() {
+    let packet = |class: &str, hit, missile, radar| {
+        let lamps = Writer::new().int(9, hit).int(10, missile).int(7, radar);
+        let vehicle = Writer::new().text(2, class).message(7, lamps);
+        Writer::new().message(3, Writer::new().message(2, vehicle)).finish()
+    };
+    let start = Instant::now();
+    let tick = |millis| start + Duration::from_millis(millis);
+    let mut state = State::default();
+    state.take(&packet("A", 3, 5, 1), tick(10));
+    state.take(&packet("A", 1, 2, 4), tick(100));
+    assert_eq!(state.party_vehicle_alerts(start, tick(200)), [true, true, true]);
+    assert_eq!(state.party_vehicle_alerts(tick(50), tick(200)), [false, false, true]);
+    let mut since = tick(50);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(200)), [false, false, true]);
+    assert_eq!(since, tick(100));
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(210)), [false; 3]);
+    // A grant newer than the snapshot must keep its own boundary.
+    let mut grant = tick(150);
+    assert_eq!(state.take_party_vehicle_alerts(&mut grant, tick(210)), [false; 3]);
+    assert_eq!(grant, tick(150));
+    assert_eq!(state.party_vehicle_alerts(start, tick(2000)), [false; 3]);
+    state.take(&packet("B", 2, 1, 6), tick(2200));
+    assert_eq!(state.party_vehicle_alerts(start, tick(2200)), [false, false, true]);
+    state.take(&packet("C", 1, 2, 1), tick(2250));
+    assert_eq!(state.party_vehicle_alerts(start, tick(2250)), [false; 3]);
+
+    // A missile flashes 20 ms after publishing. Fresh unlit frames keep arriving
+    // while the UI misses the nominal three-second publish deadline.
+    state.take(&packet("C", 1, 5, 1), tick(2270));
+    for elapsed in (2300..=5300).step_by(100) {
+        state.take(&packet("C", 1, 1, 1), tick(elapsed));
+    }
+    since = tick(2250);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(5350)), [false, true, false]);
+    assert_eq!(since, tick(5300));
+    // The next SDK frame can arrive between cloning the snapshot and publishing it.
+    state.take(&packet("C", 3, 1, 1), tick(5320));
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(5360)), [true, false, false]);
+    // A new membership, or the next publish in this membership, excludes that flash.
+    assert_eq!(state.party_vehicle_alerts(tick(2300), tick(5350)), [true, false, false]);
+    assert_eq!(state.party_vehicle_alerts(tick(5350), tick(5400)), [false; 3]);
+    for elapsed in (5400..=14000).step_by(100) {
+        state.take(&packet("C", 1, 1, 1), tick(elapsed));
+    }
+    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(14000)), [false; 3]);
 }
 
 #[test]

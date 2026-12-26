@@ -51,6 +51,7 @@ pub(super) struct Share {
     /// Out of a file, not into one.
     import: bool,
     tabs: Vec<(Tab, bool)>,
+    details: Option<usize>,
 }
 
 /// A dialog that is open: where to write these, or what to read.
@@ -115,7 +116,7 @@ fn save(path: &str, tabs: Vec<Tab>) -> bool {
 impl Desk {
     pub(super) fn share(&mut self, by: Rect) {
         let tabs = self.tabs.saved.tabs.iter().map(|tab| (tab.clone(), true)).collect();
-        self.pop = Pop::Share(Share { by, import: false, tabs });
+        self.pop = Pop::Share(Share { by, import: false, details: None, tabs });
     }
 
     pub(super) fn fetch(&mut self, ctx: &Context, by: Rect) {
@@ -153,7 +154,7 @@ impl Desk {
             Asking::Open(_, by) => match load(&path) {
                 Some(tabs) => {
                     let tabs = tabs.into_iter().map(|tab| (tab, true)).collect();
-                    self.pop = Pop::Share(Share { by, import: true, tabs });
+                    self.pop = Pop::Share(Share { by, import: true, details: None, tabs });
                 }
                 None => self.say_below("В этом файле нет пресетов HoboKit", false, env.now),
             },
@@ -164,7 +165,7 @@ impl Desk {
         let t = &env.tints;
         let title = if share.import { "Импорт пресетов" } else { "Экспорт пресетов" };
         let action = if share.import { "Импортировать" } else { "Экспортировать" };
-        let rows = share.tabs.len() + 1;
+        let rows = if share.details.is_some() { 8 } else { share.tabs.len() + 1 };
         let shown = (rows as f32 * ROW).min(env.page.height() - 180.0).max(ROW * 2.0);
         let size = vec2(WIDTH, 44.0 + shown + 14.0 + 50.0);
         let x = (share.by.right() - size.x).min(env.page.right() - size.x - 8.0).max(env.page.left() + 8.0);
@@ -180,13 +181,37 @@ impl Desk {
             let room = Rect::from_min_size(pos2(rect.left() + 7.0, rect.top() + 50.0), vec2(size.x - 14.0, shown));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room).id_salt("list"));
             inner.set_clip_rect(room);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
+            egui::ScrollArea::vertical().id_salt(share.details).auto_shrink([false, false]).show(&mut inner, |ui| {
+                if let Some((tab, _)) = share.details.and_then(|i| share.tabs.get(i)) {
+                    ui.strong(&tab.name);
+                    for (name, items) in std::iter::once(("Основная раскладка", &tab.items))
+                        .chain(tab.sit.iter().map(|(name, items)| (super::state::sit_name(name), items)))
+                    {
+                        ui.separator();
+                        ui.label(format!("{name} · {}", items.len()));
+                        for item in items {
+                            let kind = &item.def().name;
+                            let kind_label = super::words::tr(kind);
+                            if item.label() == kind {
+                                ui.label(kind_label.as_ref());
+                            } else {
+                                ui.label(format!("{} · {kind_label}", item.label()));
+                            }
+                        }
+                    }
+                    return;
+                }
                 let top = ui.cursor().min;
-                let row = |ui: &egui::Ui, at: usize, name: &str, note: &str, on: bool| {
+                let row = |ui: &egui::Ui, at: usize, name: &str, note: &str, on: bool, details: bool| {
                     let place = Rect::from_min_size(top + vec2(0.0, at as f32 * ROW), vec2(size.x - 14.0, ROW));
                     let id = ui.scope_id().with(at);
-                    let response =
-                        ui.interact(place, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let response = ui
+                        .interact(
+                            if details { Rect::from_min_max(place.min, place.max - vec2(80.0, 0.0)) } else { place },
+                            id,
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, super::words::tr(name))
                     });
@@ -204,22 +229,39 @@ impl Desk {
                     }
                     let words = paint::line(painter, name, medium(14.0), t.text, 200.0);
                     painter.galley(pos2(place.left() + 40.0, middle - 1.0 - words.size().y / 2.0), words, t.text);
-                    let end = pos2(place.right() - 10.0, middle - 1.0);
+                    let end = pos2(place.right() - if details { 80.0 } else { 10.0 }, middle - 1.0);
                     write(painter, end, Align2::RIGHT_CENTER, note, medium(12.0), t.mute);
-                    response.clicked()
+                    response
                 };
                 let all = share.tabs.iter().all(|(_, on)| *on);
-                if row(ui, 0, "Все пресеты", "", all) {
+                if row(ui, 0, "Все пресеты", "", all, false).clicked() {
                     share.tabs.iter_mut().for_each(|(_, on)| *on = !all);
                 }
                 for (at, (tab, on)) in share.tabs.iter_mut().enumerate() {
                     let known = share.import && self.tabs.saved.tabs.iter().any(|own| own.name == tab.name);
-                    if row(ui, at + 1, &tab.name, if known { "добавится копией" } else { "" }, *on) {
+                    let response = row(ui, at + 1, &tab.name, if known { "копия" } else { "" }, *on, share.import);
+                    if share.import {
+                        let corner = top + vec2(size.x - 90.0, (at + 1) as f32 * ROW + 2.0);
+                        if ui
+                            .put(Rect::from_min_size(corner, vec2(62.0, ROW - 4.0)), egui::Button::new("Состав"))
+                            .clicked()
+                        {
+                            share.details = Some(at);
+                        }
+                    }
+                    if response.clicked() {
                         *on = !*on;
                     }
                 }
                 ui.allocate_rect(Rect::from_min_size(top, vec2(size.x - 14.0, rows as f32 * ROW)), Sense::hover());
             });
+            if share.details.is_some() {
+                let at = pos2(rect.left() + 14.0, rect.bottom() - 46.0);
+                if paint::push(ui, ui.scope_id().with("back"), at, "Назад", paint::Push::default(), t).clicked() {
+                    share.details = None;
+                }
+                return;
+            }
             let none = !share.tabs.iter().any(|(_, on)| *on);
             let look = paint::Push { main: !none, ..paint::Push::default() };
             let wide = paint::push_width(ui.painter(), action, look);

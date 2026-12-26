@@ -38,7 +38,7 @@
 //! 5.3.6 carries the one with the hyphen (`legacy::BACKUP_MARKER_HYPHEN`). All three are read.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use crate::jsonio::{self, Map, Value};
@@ -59,9 +59,9 @@ pub use update_archive::UpdateArchive;
 /// The mark in the head of the attachment: a backup of this program is recognised by it, even renamed.
 pub const MARKER: &str = "VerseKit-Sicherung";
 /// The start of the file name of a backup this program suggests and of the copy of before a restore.
-pub const FILE_START: &str = "VerseKit-Sicherung";
+pub const FILE_START: &str = "HoboKit-Резервная-копия";
 /// The start of the file name of the copy of before a restore.
-pub const BEFORE_FILE_START: &str = "VerseKit-vorher";
+pub const BEFORE_FILE_START: &str = "HoboKit-До-восстановления";
 /// The attachment in the archive: plain text for the person who finds the file in a year.
 pub const INFO_FILE: &str = "sicherung.txt";
 /// The prefix in the archive of the controls: they lie in the game folder, not in the data folder.
@@ -868,9 +868,17 @@ fn write_marked_within(
     let (written, bytes) =
         pack_marked_within(paths, version, bindings, marker, limits, extras).inspect_err(record_write_error)?;
     // Publish only after a complete ZIP has been written next to the target.
-    let temp = format!("{target}.teil");
-    if let Err(error) = jsonio::write_new(&temp, &bytes).and_then(|()| jsonio::replace_file(&temp, target)) {
-        let _ = jsonio::remove_file(&temp);
+    let temp = jsonio::temp_name(target);
+    let publish = || -> std::io::Result<()> {
+        crate::writeguard::check("open-w", &temp)?;
+        let mut file = fs::File::create_new(&temp)?;
+        let written = file.write_all(&bytes);
+        drop(file);
+        written.and_then(|()| jsonio::replace_file(&temp, target)).inspect_err(|_| {
+            let _ = jsonio::remove_file(&temp);
+        })
+    };
+    if let Err(error) = publish() {
         let refusal = Refusal::failed(error.to_string());
         record_write_error(&refusal);
         return Err(refusal);
@@ -2078,7 +2086,7 @@ pub(crate) mod tests {
             names,
             ["Bauplaene/bauplaene.json", "Einstellungen/einstellungen.json", "Steuerung/actionmaps.xml", INFO_FILE]
         );
-        assert!(!Path::new(&format!("{target}.teil")).exists(), "the temporary file is gone");
+        assert!(!Path::new(&jsonio::temp_name(&target)).exists(), "the temporary file is gone");
         let found = check(&target).unwrap();
         assert_eq!(found.count, 3);
         assert!(!found.when.is_empty(), "the date stands in the attachment: {found:?}");
@@ -2157,7 +2165,7 @@ pub(crate) mod tests {
         put(&paths, "Bauplaene/x.json", "1");
         let missing = dir.join("gibt-es-nicht").join("a.zip").to_string_lossy().into_owned();
         assert!(matches!(write(&paths, &missing, "", &[]), Err(WriteError::Failed(_))));
-        assert!(!Path::new(&format!("{missing}.teil")).exists());
+        assert!(!Path::new(&jsonio::temp_name(&missing)).exists());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2221,9 +2229,14 @@ pub(crate) mod tests {
         let (paths, dir) = paths_in("neuer-name");
         put(&paths, "Bauplaene/x.json", "1");
         let name = suggestion();
-        assert!(name.starts_with("VerseKit-Sicherung-") && name.ends_with(".zip"), "{name}");
+        assert!(name.starts_with("HoboKit-Резервная-копия-") && name.ends_with(".zip"), "{name}");
         assert!(!name.contains("Verse-Kit"), "{name}");
         let target = dir.join(&name).to_string_lossy().into_owned();
+        let temp = jsonio::temp_name(&target);
+        fs::write(&temp, b"existing").unwrap();
+        assert!(write(&paths, &target, "5.4.0", &[]).is_err());
+        assert_eq!(fs::read(&temp).unwrap(), b"existing");
+        fs::remove_file(temp).unwrap();
         write(&paths, &target, "5.4.0", &[]).unwrap();
         let head = attachment_of(&target);
         assert!(head.starts_with("VerseKit-Sicherung\r\n"), "{head:?}");
@@ -2318,7 +2331,10 @@ pub(crate) mod tests {
         let old = held.iter().find(|e| e.name == "Bauplaene/bauplaene.json").unwrap();
         assert_eq!(zip::read(&before, old).unwrap(), b"alt", "the copy holds what was there");
         assert!(aside.contains(&format!("{BEFORE_FILE_START}-")), "{aside}");
-        assert!(Path::new(&aside).file_name().unwrap().to_string_lossy().starts_with("VerseKit-vorher-"), "{aside}");
+        assert!(
+            Path::new(&aside).file_name().unwrap().to_string_lossy().starts_with("HoboKit-До-восстановления-"),
+            "{aside}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2587,7 +2603,7 @@ pub(crate) mod tests {
         let result = write_marked_within(&paths, &target, "5.4.2", &[], MARKER, tiny, Extras::default());
         assert_eq!(result, Err(Refusal::TooLarge));
         assert_eq!(WriteError::from(Refusal::TooLarge), WriteError::Failed(language::t("sich_zu_gross")));
-        assert!(!Path::new(&target).exists() && !Path::new(&format!("{target}.teil")).exists(), "nothing is left");
+        assert!(!Path::new(&target).exists() && !Path::new(&jsonio::temp_name(&target)).exists(), "nothing is left");
         let _ = fs::remove_dir_all(dir);
     }
 

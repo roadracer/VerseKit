@@ -139,6 +139,9 @@ pub const EXIT_QUIET_SECONDS: f64 = 30.0;
 
 /// The settings the overlay reads and writes, as 4.12 names them.
 pub mod keys {
+    pub const ENABLED: &str = "overlay_enabled";
+    pub const ACTION_PANEL: &str = "overlay_action_panel";
+    pub const MAIN_VISIBLE: &str = "overlay_main_visible";
     pub const CLICK_THROUGH: &str = "durchklickbar";
     pub const AUTO_THROUGH: &str = "durchklick_auto";
     pub const ROWS: &str = "max_zeilen";
@@ -1594,6 +1597,9 @@ pub fn size_setting(paths: &Paths, key: &str) -> i64 {
 /// Everything the overlay takes from the settings, read fresh each time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    pub enabled: bool,
+    pub main_visible: bool,
+    pub action_panel: bool,
     pub click_through: bool,
     pub auto_through: bool,
     pub rows: usize,
@@ -1698,6 +1704,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            enabled: true,
+            main_visible: true,
+            action_panel: true,
             click_through: false,
             auto_through: true,
             rows: ROWS_DEFAULT as usize,
@@ -1785,6 +1794,9 @@ impl Settings {
         // The overlay follows the clock of the main window the next time it reads its settings.
         crate::formats::apply_clock(paths);
         Settings {
+            enabled: paths.setting_bool(keys::ENABLED, true),
+            main_visible: paths.setting_bool(keys::MAIN_VISIBLE, true),
+            action_panel: paths.setting_bool(keys::ACTION_PANEL, true),
             click_through: paths.setting_bool(keys::CLICK_THROUGH, false),
             auto_through: !off(keys::AUTO_THROUGH),
             rows: paths.setting_int(keys::ROWS, ROWS_DEFAULT, Some(ROWS_RANGE.0), Some(ROWS_RANGE.1)) as usize,

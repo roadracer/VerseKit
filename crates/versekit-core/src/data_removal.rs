@@ -76,12 +76,15 @@ const INNER_PARENT: &str = "Intern";
 pub const INNER_FOLDERS: [(&str, &str); 7] = [
     (
         crate::backup::BEFORE_UPDATE_FOLDER,
-        r"^(vor-update-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+|hobokit-update-[0-9a-f]{40})\.zip(\.teil)?$",
+        r"^(vor-update-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+|hobokit-update-[0-9a-f]{40})\.zip(\.teil|\.\d+-\d+\.tmp)?$",
     ),
-    (crate::backup_auto::FOLDER, r"^auto-\d{4}-\d{2}-\d{2}-\d{6}-(start|spielende|schreiben)-[^\\/]+\.zip(\.teil)?$"),
+    (
+        crate::backup_auto::FOLDER,
+        r"^auto-\d{4}-\d{2}-\d{2}-\d{6}-(start|spielende|schreiben)-[^\\/]+\.zip(\.teil|\.\d+-\d+\.tmp)?$",
+    ),
     (
         crate::backup::BEFORE_VERSION_CHANGE_FOLDER,
-        r"^vor-versionswechsel-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+\.zip(\.teil)?$",
+        r"^vor-versionswechsel-\d{4}-\d{2}-\d{2}-\d{6}-[^\\/]+\.zip(\.teil|\.\d+-\d+\.tmp)?$",
     ),
     (crate::signature_scan::SAMPLE_FOLDER, r"^\d+_\d{8}-\d{6}-\d{3}\.png$"),
     (crate::signature_watch::PENDING_FOLDER, r"^\d{16}\.bin$"),
@@ -390,10 +393,13 @@ pub fn owned_in_common(folder: &str, inner: bool, name: &str, path: &Path) -> bo
         return STAND.is_match(&lower) && file_starts_with(path, &[0x78]);
     }
     static FIRST: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let starts = [crate::backup::FILE_START, legacy::BACKUP_FILE_START]
+        let starts = ["VerseKit-Sicherung", legacy::BACKUP_FILE_START]
             .map(|start| regex::escape(&start.to_lowercase()))
             .join("|");
-        regex(&format!(r"^({starts})-vor-versekit-5-\d{{4}}-\d{{2}}-\d{{2}}-\d{{6}}(-\d+)?\.zip(\.teil)?$"))
+        let date = r"\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?\.zip";
+        regex(&format!(
+            r"^(?:(?:{starts})-vor-versekit-5-{date}(?:\.teil)?|hobokit-резервная-копия-перед-первым-запуском-{date}(?:\.\d+-\d+\.tmp)?)$"
+        ))
     });
     folder == crate::first_backup::FOLDER && !inner && FIRST.is_match(&lower)
 }

@@ -131,6 +131,7 @@ pub mod ship_names;
 pub mod shopping_page;
 pub mod shops_page;
 pub mod slot_sync;
+mod social;
 pub mod startprograms_page;
 pub mod statistics_page;
 pub mod stick_map_live;

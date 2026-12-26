@@ -42,3 +42,96 @@ pub use page::{Asked, Desk, Feed};
 pub(crate) use paint::{MEDIUM, SEMI};
 pub use solid::{forget, remember};
 pub use tabs::SETTING;
+
+/// Draw one stationary, identified ship using the same mesh and projection as the desk.
+pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name: Option<&str>, theme: &str) {
+    let size = rect.size();
+    let ctx = ui.ctx();
+    let key = format!("fleet:{}", name.unwrap_or("fps"));
+    let pixels = (size * ctx.pixels_per_point()).ceil();
+    let pixels = [pixels.x as u32, pixels.y as u32];
+    let texture_key = format!(
+        "fleet-picture:{:?}:{object}:{key}:{theme}:{}",
+        ui.scope_id(),
+        versekit_core::hobokit_models::arrived()
+    );
+    let image = |texture| {
+        ui.painter().image(
+            texture,
+            rect,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        )
+    };
+    let status = |label| {
+        ui.painter_at(rect).text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::TextStyle::Small.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        )
+    };
+    match solid::fleet_texture(&texture_key, pixels) {
+        solid::FleetTexture::Ready(texture) => {
+            image(texture);
+            return;
+        }
+        solid::FleetTexture::Missing => {
+            status(versekit_core::language::t("hk_party_no_model"));
+            return;
+        }
+        solid::FleetTexture::Wait => {
+            status(versekit_core::language::t("hk_party_load_model"));
+            return;
+        }
+        solid::FleetTexture::Load => {}
+    }
+    let pilot = name.is_none();
+    let model = match name {
+        Some(name) => solid::fleet_ship(ctx, &key, name),
+        None => solid::pilot(ctx, &Default::default()),
+    };
+    if let draw::Model::Ready(half) = model {
+        let rot = if pilot {
+            holo::mul(&holo::home(draw::FIGURE), &holo::yaw(std::f64::consts::PI))
+        } else {
+            holo::home(draw::HOLO)
+        };
+        let tilt = if pilot { [1.0, 0.16] } else { [0.94, 0.36] };
+        // Project the bounding box through the same view as the fleet mesh.
+        let half_width: f64 = (0..3).map(|i| half[i] * rot[i].abs()).sum();
+        let half_height: f64 = (0..3).map(|i| half[i] * (rot[6 + i] * tilt[1] - rot[3 + i] * tilt[0]).abs()).sum();
+        let fit = (f64::from(size.x) / half_width.max(0.01)).min(f64::from(size.y) / half_height.max(0.01));
+        let mesh = draw::Solid {
+            pilot,
+            cx: f64::from(size.x) * 0.5,
+            cy: f64::from(size.y) * if pilot { 0.94 } else { 0.5 },
+            k: if pilot { (f64::from(size.y) / 21.5).min(f64::from(size.x) / 9.0) } else { fit * 0.48 },
+            rot,
+            pivot: if pilot { 9.15 } else { 0.0 },
+            tilt,
+            sides: 1,
+            gear: 0.0,
+            heat: [0.0; 4],
+            flash: [0.0; 4],
+            parts: [[0.0; 3]; 6],
+        };
+        if let Some(texture) = solid::draw(
+            ctx,
+            &texture_key,
+            &key,
+            &mesh,
+            &draw::Colors::of(theme),
+            [size.x.into(), size.y.into()],
+            pixels,
+        ) {
+            image(texture);
+        }
+    } else if model == draw::Model::Missing {
+        solid::fleet_missing(&texture_key);
+        status(versekit_core::language::t("hk_party_no_model"));
+    } else {
+        status(versekit_core::language::t("hk_party_load_model"));
+    }
+}

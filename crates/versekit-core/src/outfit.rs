@@ -268,6 +268,18 @@ impl Kit {
             .map(|(.., model)| model.as_str())
     }
 
+    /// Exact class or unique model name without the manufacturer's prefix.
+    pub fn fleet_ship(&self, name: &str) -> Option<&str> {
+        let name = name.trim().replace(' ', "_").to_ascii_lowercase();
+        if let Some(model) = self.ships.get(&name) {
+            return Some(model);
+        }
+        let mut matches =
+            self.ships.iter().filter(|(class, _)| class.split_once('_').is_some_and(|(_, model)| model == name));
+        let (_, model) = matches.next()?;
+        matches.next().is_none().then_some(model.as_str())
+    }
+
     /// The model of the ship or ground vehicle `class`. One newer than the table gets the model of the one called most
     /// alike, at least with the same maker and series.
     pub fn ship(&self, class: &str) -> Option<&str> {

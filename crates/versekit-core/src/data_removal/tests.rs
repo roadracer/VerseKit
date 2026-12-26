@@ -105,7 +105,7 @@ fn listing(root: &Path) -> Vec<String> {
 }
 
 /// Files and folders with the names of the program, or nearly its names, that are not the program's.
-const LOOK_ALIKES: [&str; 30] = [
+const LOOK_ALIKES: [&str; 31] = [
     "holo/Urlaub.png",
     "holo-meins.part",
     "bericht.txt",
@@ -133,6 +133,7 @@ const LOOK_ALIKES: [&str; 30] = [
     "Patches/patch-1.json",
     "Sicherungen/Verse-Kit-Sicherung-vor-VerseKit-5-Kopie.zip",
     "Sicherungen/VerseKit-Sicherung-vor-VerseKit-5-Kopie.zip",
+    "Sicherungen/HoboKit-Резервная-копия-личное.zip.tmp",
     "vor-update/vor-update-2026-11-01-120000-5.2.0.zip",
     "Leer/",
     "Intern/Leer/",
@@ -167,6 +168,7 @@ fn the_own_data_go_at_every_place_and_everything_else_stays() {
         "Sicherungen/Verse-Kit-Sicherung-vor-VerseKit-5-2026-11-01-120000.zip",
         "Sicherungen/Verse-Kit-Sicherung-vor-VerseKit-5-2026-11-01-120000-2.zip",
         "Sicherungen/VerseKit-Sicherung-vor-VerseKit-5-2026-11-20-090000.zip",
+        "Sicherungen/HoboKit-Резервная-копия-перед-первым-запуском-2026-11-20-090000-2.zip.17-2.tmp",
         "Sicherungen/VerseKit-Sicherung-vor-VerseKit-5-2026-11-20-090000-2.zip.teil",
         "Einstellungen/einstellungen.bak.json",
         "Einstellungen/einstellungen.kaputt-20261101-120000.json",

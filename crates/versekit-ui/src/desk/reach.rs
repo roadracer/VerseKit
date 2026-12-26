@@ -44,11 +44,12 @@ const SETTLE: Duration = Duration::from_millis(120);
 /// The longest an action of the game wants its key held.
 const HELD_MOST: u32 = 3000;
 const RELEASES: usize = 3;
+const NO_COMMAND: &str = "Команда недоступна";
 
 /// An action of the game: its key, and its name for the telemetry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Command {
-    pub key: &'static str,
+    pub key: Option<&'static str>,
     pub direct: &'static str,
 }
 
@@ -135,14 +136,17 @@ const COMMANDS: [(&str, &str); 77] = [
 
 /// What a button of the desk does in the game.
 pub fn command(act: &str) -> Option<Command> {
+    if act == "cruise" {
+        return Some(Command { key: None, direct: "v_ifcs_throttle_swap_mode" });
+    }
     if let Some(at) = act.strip_prefix("em").and_then(|at| at.parse::<usize>().ok()) {
         let name = USUALLY_LISTED.get(at).filter(|name| name.starts_with("emote_"))?;
-        return Some(Command { key: name, direct: name });
+        return Some(Command { key: Some(name), direct: name });
     }
     let (_, key) = COMMANDS.iter().find(|(id, key)| *id == act && !key.is_empty())?;
     // What switches a working mode on is named differently for the telemetry.
     let direct = versekit_core::telemetry::controls::all().find(|control| control.action == *key);
-    Some(Command { key, direct: direct.map_or(key, |control| control.direct) })
+    Some(Command { key: Some(key), direct: direct.map_or(key, |control| control.direct) })
 }
 
 /// The keys of an action and how long they stay down for one press.
@@ -283,16 +287,20 @@ impl Reach {
         self.listing.takes_name(name)
     }
 
-    /// Whether `act` cannot reach the game. While the keys are still being read nothing is said against it.
-    pub fn no_way(&self, act: &str) -> bool {
-        let Some(command) = command(act) else { return false };
-        self.known && !self.takes(command.direct) && self.binding(command.key).and_then(chord).is_none()
+    /// Why `act` cannot reach the game. While a key binding is still being read, it may become available.
+    pub fn unavailable(&self, act: &str) -> Option<&'static str> {
+        let command = command(act)?;
+        if self.takes(command.direct) {
+            return None;
+        }
+        let Some(key) = command.key else { return Some(NO_COMMAND) };
+        (self.known && self.binding(key).and_then(chord).is_none()).then_some("Нет клавиши")
     }
 
     /// The first word after a press of `act`.
     pub fn first_word(&self, act: &str) -> &'static str {
         match command(act) {
-            Some(command) if !self.takes(command.direct) => "Перехожу в игру",
+            Some(command) if command.key.is_some() && !self.takes(command.direct) => "Перехожу в игру",
             _ => "Отправлено",
         }
     }
@@ -314,7 +322,11 @@ impl Reach {
             std::thread::spawn(move || say(answer(&probe.fire_named(command.direct, press))));
             return;
         }
-        let way = self.binding(command.key).and_then(chord).map(|(keys, long)| (keys.to_vec(), long));
+        let Some(key) = command.key else {
+            say(failed(NO_COMMAND));
+            return;
+        };
+        let way = self.binding(key).and_then(chord).map(|(keys, long)| (keys.to_vec(), long));
         let folder = self.keys.as_ref().map(|keys| keys.mark.folder.clone());
         let (Some((keys, long)), Some(folder)) = (way, folder) else {
             say(failed("Нет клавиши"));
@@ -326,6 +338,11 @@ impl Reach {
     /// What the game answered since the last look.
     pub fn answers(&self) -> Vec<(String, Said)> {
         self.told.try_iter().collect()
+    }
+
+    #[cfg(test)]
+    pub fn reply(&self, act: &str, reply: Said) {
+        self.tell.send((act.into(), reply)).unwrap();
     }
 }
 
@@ -404,7 +421,7 @@ mod tests {
     fn every_button_has_an_action_and_none_fires_or_leaves_the_ship() {
         for def in defs().iter().filter(|def| def.kind == "button" && !def.page) {
             let command = command(&def.id).unwrap_or_else(|| panic!("{} does nothing", def.id));
-            for name in [command.key, command.direct] {
+            for name in command.key.into_iter().chain([command.direct]) {
                 assert!(!forbidden(name) && !HELD.contains(&name) && !HELD_DOWN.contains(&name), "{name}");
             }
             // What the desk calls direct the game is known to take by name.
@@ -415,13 +432,14 @@ mod tests {
         assert!(command("pgHangar").is_none() && command("systems").is_none() && command("em99").is_none());
         assert_eq!(command("em33").unwrap().direct, "emote_whistle");
         assert_eq!(command("modeScan").unwrap().direct, "v_set_scan_mode");
+        assert_eq!(command("cruise"), Some(Command { key: None, direct: "v_ifcs_throttle_swap_mode" }));
     }
 
     /// What is dangerous in the overlay is held on the desk too.
     #[test]
     fn dangerous_buttons_are_held() {
         for control in versekit_core::telemetry::controls::all().filter(|control| control.guard() != Guard::Click) {
-            for def in defs().iter().filter(|def| command(&def.id).is_some_and(|c| c.key == control.action)) {
+            for def in defs().iter().filter(|def| command(&def.id).and_then(|c| c.key) == Some(control.action)) {
                 assert!(def.hold, "{}", def.id);
             }
         }
@@ -453,13 +471,23 @@ mod tests {
     #[test]
     fn a_button_without_a_way_says_so_and_sends_nothing() {
         let reach = Reach { known: true, ..Reach::default() };
-        assert!(reach.no_way("gear") && !reach.no_way("pgHangar"));
-        assert!(!Reach::default().no_way("gear"), "not looked yet");
+        assert_eq!(reach.unavailable("gear"), Some("Нет клавиши"));
+        assert_eq!(reach.unavailable("pgHangar"), None);
+        assert_eq!(Reach::default().unavailable("gear"), None, "not looked yet");
         reach.press("gear", &Context::default());
         assert_eq!(reach.answers(), [("gear".to_string(), failed("Нет клавиши"))]);
-        let listed = Reach { listing: Listing::On(vec!["v_lights".into()]), known: true, ..Reach::default() };
-        assert!(!listed.no_way("lights") && listed.no_way("gear"));
+        assert_eq!(reach.unavailable("cruise"), Some(NO_COMMAND));
+        reach.press("cruise", &Context::default());
+        assert_eq!(reach.answers(), [("cruise".to_string(), failed(NO_COMMAND))]);
+        let listed = Reach {
+            listing: Listing::On(vec!["v_lights".into(), "v_ifcs_throttle_swap_mode".into()]),
+            known: true,
+            ..Reach::default()
+        };
+        assert_eq!((listed.unavailable("lights"), listed.unavailable("cruise")), (None, None));
+        assert_eq!(listed.unavailable("gear"), Some("Нет клавиши"));
         assert_eq!((listed.first_word("lights"), listed.first_word("gear")), ("Отправлено", "Перехожу в игру"));
+        assert_eq!(listed.first_word("cruise"), "Отправлено");
     }
 
     #[test]

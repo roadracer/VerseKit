@@ -28,12 +28,12 @@ use super::state::{Item, data, def, known};
 
 /// The setting the desk is saved in, as text.
 pub const SETTING: &str = "telemetrie_pult";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const COLS: f64 = 50.0;
 const ROWS: f64 = 27.0;
 /// How many changes can be taken back.
 const STEPS: usize = 80;
-const SHIPPED: [&str; 4] = ["flight", "panel", "turret", "foot"];
+const SHIPPED: [&str; 5] = ["flight", "panel", "turret", "foot", "party"];
 /// The situation every tab has.
 pub const BASE: &str = "base";
 /// The layout is chosen by what happens in the game.
@@ -178,7 +178,15 @@ impl Tabs {
         }
         saved.at = saved.at.min(saved.tabs.len() - 1);
         saved.snap = if saved.snap == 0.5 { 0.5 } else { 1.0 };
-        Tabs::with(saved)
+        let mut tabs = Tabs::with(saved);
+        if tabs.saved.v < VERSION {
+            if !tabs.saved.tabs.iter().any(|tab| tab.kind == "party") {
+                let party = tabs.fresh("party");
+                tabs.saved.tabs.push(party);
+            }
+            tabs.saved.v = VERSION;
+        }
+        tabs
     }
 
     /// `tabs` without what cannot be shown.
@@ -760,6 +768,27 @@ mod tests {
             {"t":"later","x":0,"y":0,"w":2,"h":2},{"t":"clock","x":49,"y":0,"w":9,"h":2},{"t":"clock","x":1,"y":0,"w":9,"h":2}]}]}"#;
         let tabs = Tabs::read(Some(text), true);
         assert_eq!((tabs.saved.at, tabs.list().len()), (0, 1));
+    }
+
+    #[test]
+    fn old_layout_gains_party_once_and_keeps_user_tabs_and_active_selection() {
+        let mut old = Tabs::shipped(false).saved;
+        old.tabs.retain(|t| t.kind != "party");
+        old.tabs[1].name = "Мой пульт".into();
+        old.at = 1;
+        old.v = 1;
+        let mut loaded = Tabs::read(Some(&serde_json::to_string(&old).unwrap()), true);
+        assert_eq!(&loaded.saved.tabs[..old.tabs.len()], &old.tabs);
+        assert_eq!(loaded.saved.at, 1);
+        let party = loaded.saved.tabs.last().unwrap();
+        assert_eq!(
+            party.items.iter().map(|it| it.t.as_str()).collect::<Vec<_>>(),
+            ["partyRoster", "partyScene", "partyManage"]
+        );
+        let pack = super::super::share::packed(vec![party.clone()]);
+        assert_eq!(super::super::share::unpacked(&pack).unwrap(), [party.clone()]);
+        loaded.saved.tabs.pop();
+        assert_eq!(Tabs::read(Some(&loaded.text()), true).saved, loaded.saved);
     }
 
     #[test]

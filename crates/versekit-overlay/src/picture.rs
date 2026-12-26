@@ -129,18 +129,18 @@ mod tests {
         let mut started = Vec::new();
         tx.send(()).unwrap();
         tx.send(()).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), None);
+        assert_eq!(key.poll(true, |done| started.push(done)), None);
         assert_eq!(started.len(), 1, "two quick presses are one grab");
         // A press while the grab runs starts no second one.
         tx.send(()).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), None);
+        assert_eq!(key.poll(true, |done| started.push(done)), None);
         assert_eq!(started.len(), 1, "a press while it grabs starts no second one");
         started[0].send(Outcome::Taken).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), Some(Outcome::Taken));
-        assert_eq!(key.poll(|done| started.push(done)), None, "told once");
+        assert_eq!(key.poll(true, |done| started.push(done)), Some(Outcome::Taken));
+        assert_eq!(key.poll(true, |done| started.push(done)), None, "told once");
         // Once it ended, the next press starts the next grab.
         tx.send(()).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), None);
+        assert_eq!(key.poll(true, |done| started.push(done)), None);
         assert_eq!(started.len(), 2, "the next press after the end");
     }
 }

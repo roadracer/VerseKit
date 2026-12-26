@@ -26,6 +26,7 @@ use crate::{Decision, PANEL_PATH, PANEL_TRIES, PANEL_WRONG_PER_MINUTE, Server, S
 /// The label of a right on the pages.
 pub(crate) fn scope_label(scope: &str, german: bool) -> &'static str {
     let (de, en) = match scope {
+        "social" => ("Gruppen und Operationen", "Groups and operations"),
         "stock:read" => ("Orga-Bestand lesen", "Read the org's stock"),
         "stock:write" => ("Eigenen Bestand teilen", "Share your own stock"),
         "blueprints:read" => ("Baupläne der Orga lesen", "Read the org's blueprints"),

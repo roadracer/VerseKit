@@ -238,10 +238,14 @@ impl Panel {
     }
 
     pub fn close(&mut self) {
+        self.close_with(&ForegroundKeys::new(""));
+    }
+
+    fn close_with(&mut self, sink: &dyn KeySink) {
         if !self.open && !self.on_tab {
             return;
         }
-        self.control.lock(&ForegroundKeys::new(""));
+        self.control.lock(sink);
         // Closing the window cannot establish that the keys were released.
         let control = Control { release_failed: self.control.release_failed, ..Control::default() };
         *self = Self { control, group: self.group, ..Self::default() };
@@ -855,8 +859,7 @@ mod tests {
                 }
                 2 => {
                     let mut panel = Panel { on_tab: true, control, ..Panel::default() };
-                    panel.control.lock(&sink);
-                    panel.close();
+                    panel.close_with(&sink);
                     control = std::mem::take(&mut panel.control);
                 }
                 3 => control.watch(&sink, now + HELD_MOST),

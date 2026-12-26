@@ -127,7 +127,7 @@ fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk
                 let room = ui.ctx().content_rect();
                 let mut whole = ui.new_child(egui::UiBuilder::new().max_rect(room));
                 whole.set_clip_rect(room);
-                desk.show(&mut whole, &feed);
+                desk.show(&mut whole, &feed, &mut |_, _, _| {});
             },
             desk,
         )
