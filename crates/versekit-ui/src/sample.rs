@@ -777,6 +777,7 @@ pub struct SamplePage {
     overlay_tabs: bool,
     overlay_enabled: bool,
     overlay_main_visible: bool,
+    overlay_action_panel: bool,
     overlay_sticky: bool,
     overlay_standard: [bool; 4],
     overlay_dashboard: bool,
@@ -1885,6 +1886,7 @@ impl SamplePage {
             overlay_tabs: versekit_core::overlay_tabs::TABS_FROM_THE_START,
             overlay_enabled: true,
             overlay_main_visible: true,
+            overlay_action_panel: true,
             overlay_sticky: false,
             overlay_standard: [true; 4],
             overlay_dashboard: false,
@@ -2289,6 +2291,8 @@ impl SamplePage {
                         ("h_ov_info", &mut self.overlay_info_bar),
                         ("h_ov_scan", &mut self.mining.scanner.on),
                         ("h_ov_notes", &mut self.overlay_sticky),
+                        #[cfg(windows)]
+                        ("ov_ga_title", &mut self.overlay_action_panel),
                     ]
                 } else {
                     let [blueprints, contracts, log, other] = &mut self.overlay_standard;
@@ -4479,6 +4483,7 @@ impl SamplePage {
         self.overlay_tabs = paths
             .setting_bool(versekit_core::overlay_tabs::keys::TABS, versekit_core::overlay_tabs::TABS_FROM_THE_START);
         self.overlay_enabled = paths.setting_bool(versekit_core::overlay::keys::ENABLED, true);
+        self.overlay_action_panel = paths.setting_bool(versekit_core::overlay::keys::ACTION_PANEL, true);
         self.overlay_main_visible = paths.setting_bool(versekit_core::overlay::keys::MAIN_VISIBLE, true);
         self.overlay_sticky = versekit_core::overlay::sticky_shown(paths);
         self.overlay_standard =
@@ -4753,6 +4758,7 @@ impl SamplePage {
         }
         values.push((versekit_core::overlay_tabs::keys::TABS, Value::Bool(self.overlay_tabs)));
         values.push((versekit_core::overlay::keys::ENABLED, Value::Bool(self.overlay_enabled)));
+        values.push((versekit_core::overlay::keys::ACTION_PANEL, Value::Bool(self.overlay_action_panel)));
         values.push((versekit_core::overlay::keys::MAIN_VISIBLE, Value::Bool(self.overlay_main_visible)));
         values.push((versekit_core::overlay::keys::STICKY_SHOWN, Value::Bool(self.overlay_sticky)));
         values.extend(

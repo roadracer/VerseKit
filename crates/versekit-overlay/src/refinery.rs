@@ -143,12 +143,12 @@ impl<T> KeyJob<T> {
 
     /// The presses since the last look start a job, one at a time; `start` runs it in a thread of its own (for the
     /// refinery: [`read_screen`]). Gives what came of a job that ended since.
-    pub fn poll(&mut self, start: impl FnOnce(Sender<T>)) -> Option<T> {
+    pub fn poll(&mut self, enabled: bool, start: impl FnOnce(Sender<T>)) -> Option<T> {
         let mut pressed = false;
         while self.presses.try_recv().is_ok() {
             pressed = true;
         }
-        if pressed && !self.running {
+        if enabled && pressed && !self.running {
             self.running = true;
             start(self.done.0.clone());
         }
@@ -156,7 +156,7 @@ impl<T> KeyJob<T> {
         if outcome.is_some() {
             self.running = false;
         }
-        outcome
+        outcome.filter(|_| enabled)
     }
 
     /// Whether a job started by this key has not ended yet.
@@ -218,20 +218,20 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut key = RefineryKey::new(Hotkey::parse("Strg+Alt+R"), rx);
         let mut started = Vec::new();
-        assert_eq!(key.poll(|done| started.push(done)), None, "no press, no reading");
+        assert_eq!(key.poll(true, |done| started.push(done)), None, "no press, no reading");
         assert!(started.is_empty());
         tx.send(()).unwrap();
         tx.send(()).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), None);
+        assert_eq!(key.poll(true, |done| started.push(done)), None);
         assert_eq!(started.len(), 1, "two quick presses are one reading");
         tx.send(()).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), None);
+        assert_eq!(key.poll(true, |done| started.push(done)), None);
         assert_eq!(started.len(), 1, "a press while it reads starts no second one");
         assert!(key.running());
         started[0].send(Outcome::NoGame).unwrap();
-        assert_eq!(key.poll(|done| started.push(done)), Some(Outcome::NoGame));
+        assert_eq!(key.poll(true, |done| started.push(done)), Some(Outcome::NoGame));
         assert!(!key.running());
-        assert_eq!(key.poll(|done| started.push(done)), None, "told once");
+        assert_eq!(key.poll(true, |done| started.push(done)), None, "told once");
     }
 
     fn job(materials: &[&str], unsure: &[&str]) -> ScannedJob {

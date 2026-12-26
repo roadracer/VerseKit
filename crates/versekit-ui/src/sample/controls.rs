@@ -3304,6 +3304,8 @@ pub(in crate::sample) mod tests {
         let _ = bench.settle();
         bench.click(&t("h_ov_log"));
         bench.click(&t("h_ov_notes"));
+        #[cfg(windows)]
+        bench.click(&t("ov_ga_title"));
         bench.click(&t("h_ov_all"));
         let _ = bench.settle();
         let off = versekit_core::overlay::Settings::read(&files());
@@ -3316,6 +3318,8 @@ pub(in crate::sample) mod tests {
         let _ = again.settle();
         let on = versekit_core::overlay::Settings::read(&files());
         assert!(on.enabled && on.sticky_shown && on.main_visible);
+        #[cfg(windows)]
+        assert!(!off.action_panel && !on.action_panel);
         assert_eq!(on.panes, off.panes);
     }
 

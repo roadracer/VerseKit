@@ -313,8 +313,10 @@ fn apply_overrides(settings: &mut Settings, args: &Args) {
         settings.stock_hotkey = None;
         settings.unit_stock_hotkey = None;
         settings.scanner_hotkey = None;
-        settings.learn_hotkey = None;
         settings.sticky_hotkey = None;
+    }
+    if !settings.enabled || !settings.scanner {
+        settings.learn_hotkey = None;
     }
     if !settings.enabled || !settings.main_visible {
         settings.hotkey = None;
@@ -1147,11 +1149,13 @@ impl OverlayApp {
             if (!fresh.enabled || !fresh.main_visible) && self.settings.enabled && self.settings.main_visible {
                 self.drag = None;
                 self.scan_notices = Default::default();
-                self.pane_windows.clear();
-                self.group_windows.clear();
             }
             if (self.settings.enabled && !fresh.enabled) || (self.settings.scanner && !fresh.scanner) {
                 self.scanner.hide_frame();
+            }
+            #[cfg(windows)]
+            if (self.settings.enabled && !fresh.enabled) || (self.settings.action_panel && !fresh.action_panel) {
+                self.game_actions.close();
             }
             #[cfg(windows)]
             if self.settings.panes.dashboard && !fresh.panes.dashboard {
@@ -1427,7 +1431,7 @@ impl OverlayApp {
         let paths = self.paths.as_ref().map(|p| Paths::new(p.host.clone()));
         let mut pressed = false;
         let grabbed = self.refinery_grabbed.clone();
-        let read = self.refinery.poll(|done| match paths {
+        let read = self.refinery.poll(self.settings.enabled, |done| match paths {
             Some(paths) => {
                 pressed = true;
                 grabbed.store(false, Ordering::SeqCst);
@@ -1447,7 +1451,8 @@ impl OverlayApp {
         // The reading of the whole screen takes seconds: the player sees that it runs, but only once the picture is
         // taken; shown before, the notice stood in the picture over the terminal (Levski, 22.11.2026).
         let taken = self.refinery_grabbed.swap(false, Ordering::SeqCst);
-        if taken
+        if self.settings.enabled
+            && taken
             && read.is_none()
             && self.refinery.running()
             && self.args.probe.is_none()
@@ -1465,7 +1470,7 @@ impl OverlayApp {
         // came of it.
         let paths = self.paths.as_ref().map(|p| Paths::new(p.host.clone()));
         let mut pressed = false;
-        let taken = self.picture.poll(|done| match paths {
+        let taken = self.picture.poll(self.settings.enabled, |done| match paths {
             Some(paths) => {
                 pressed = true;
                 let wake = || {
@@ -1488,7 +1493,7 @@ impl OverlayApp {
         // one scan at a time; its notice over the game says what came of it.
         let paths = self.paths.as_ref().map(|p| Paths::new(p.host.clone()));
         let mut pressed = false;
-        let scanned = self.blueprint.poll(|done| match paths {
+        let scanned = self.blueprint.poll(self.settings.enabled, |done| match paths {
             Some(paths) => {
                 pressed = true;
                 let pointer = os::pointer().map(|p| (p.x, p.y));
@@ -1520,28 +1525,22 @@ impl OverlayApp {
             };
             let mut pressed = false;
             let paths = self.paths.as_ref().map(|p| Paths::new(p.host.clone()));
-            let outcome = if other_busy {
-                // Presses that come while the other key's scan runs are dropped.
-                while key.presses.try_recv().is_ok() {}
-                key.poll(|_| {})
-            } else {
-                key.poll(|done| match paths {
-                    Some(paths) => {
-                        pressed = true;
-                        let pointer = os::pointer().map(|p| (p.x, p.y));
-                        let wake = || {
-                            if let Some(ctx) = crate::CONTEXT.get() {
-                                ctx.request_repaint();
-                            }
-                        };
-                        crate::stock_keys::start(paths, target, pointer, writeguard::state(), done, wake);
-                    }
-                    None => {
-                        pressed = true;
-                        let _ = done.send(versekit_core::stock_scan_book::Outcome::NoGame(target));
-                    }
-                })
-            };
+            let outcome = key.poll(self.settings.enabled && !other_busy, |done| match paths {
+                Some(paths) => {
+                    pressed = true;
+                    let pointer = os::pointer().map(|p| (p.x, p.y));
+                    let wake = || {
+                        if let Some(ctx) = crate::CONTEXT.get() {
+                            ctx.request_repaint();
+                        }
+                    };
+                    crate::stock_keys::start(paths, target, pointer, writeguard::state(), done, wake);
+                }
+                None => {
+                    pressed = true;
+                    let _ = done.send(versekit_core::stock_scan_book::Outcome::NoGame(target));
+                }
+            });
             self.key_pressed(pressed);
             if let Some(outcome) = outcome {
                 let notice = outcome.notice_in(versekit_core::language::current());
@@ -1554,7 +1553,7 @@ impl OverlayApp {
         while self.search_presses.try_recv().is_ok() {
             search_asked = true;
         }
-        if search_asked && self.args.probe.is_some() {
+        if search_asked && self.settings.enabled && self.args.probe.is_some() {
             if self.info_bar_on() {
                 self.info.type_by_key();
             } else {
@@ -1594,7 +1593,7 @@ impl OverlayApp {
         while self.learn_presses.try_recv().is_ok() {
             learn_asked = true;
         }
-        if learn_asked && self.settings.enabled {
+        if learn_asked && self.settings.enabled && self.settings.scanner {
             self.learn_by_key();
         }
         // The hotkey of the memos over the game: the same as a click on their button in the bar. Several presses in one frame
@@ -2232,7 +2231,9 @@ impl OverlayApp {
             Action::Extra(scanner::LEARN) => self.learn_scanner(),
             Action::Extra(STICKY) => self.toggle_sticky(),
             #[cfg(windows)]
-            Action::Extra(game_actions::ID) => self.game_actions.toggle(),
+            Action::Extra(game_actions::ID) if self.settings.enabled && self.settings.action_panel => {
+                self.game_actions.toggle();
+            }
             // An extra without a task does nothing (the placeholders of the self-check).
             Action::Extra(_) => {}
             Action::Rescan => match &self.asks {
@@ -2372,7 +2373,8 @@ impl OverlayApp {
         let mut shared = self.deck_snapshot.lock().unwrap_or_else(|e| e.into_inner());
         // What the watch of the log said last stays; the rest is what the overlay shows now.
         *shared = crate::streamdeck_host::Snapshot {
-            overlay_open: self.vis.shown(now) == Shown::Open,
+            overlay_disabled: !self.settings.enabled,
+            overlay_open: self.settings.enabled && self.settings.main_visible && self.vis.shown(now) == Shown::Open,
             mining_scanner: self.settings.scanner,
             click_through: self.settings.click_through,
             sounds: self.settings.sound,
@@ -2840,12 +2842,11 @@ impl OverlayApp {
         self.tell(Scanner::said(on));
     }
 
-    /// The teaching: the scanner goes on with it (without a running watch there is no picture to teach from), and
-    /// a small window opens above the game (the program with `--anlernen`; where that cannot be started, the page
-    /// Mining of the main window takes it over). A second click while it is open starts no second one.
+    /// Opens the teaching window while the scanner is running. The Mining page takes over if the window
+    /// cannot start. A second click while the window is open starts no second one.
     fn learn_scanner(&mut self) {
-        if !self.settings.scanner {
-            self.toggle_scanner();
+        if !self.settings.enabled || !self.settings.scanner {
+            return;
         }
         if self.learn_child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None))) {
             return;
@@ -2885,7 +2886,8 @@ impl OverlayApp {
         extras.push(sticky_extra(self.settings.sticky_shown));
         extras.push(bell(self.update.as_deref()));
         #[cfg(windows)]
-        if self.args.probe.is_none()
+        if self.settings.action_panel
+            && self.args.probe.is_none()
             && self.args.archive.is_none()
             && self.paths.as_ref().is_some_and(|paths| paths.host.copy.is_none())
         {
@@ -2946,13 +2948,25 @@ impl OverlayApp {
         }
         self.follow_front(&ctx);
         #[cfg(windows)]
-        if !self.settings.enabled || !self.settings.main_visible || self.settings.click_through || self.closed {
+        if !self.settings.enabled || self.settings.click_through || self.closed {
             self.game_actions.close();
         } else if let Some(paths) = self.paths.as_ref().filter(|paths| paths.host.copy.is_none()) {
             let board = &self.settings.telemetry_board;
             let tab = board.presets.get(board.overlay_choice(self.settings.telemetry_tab));
-            let on_tab = self.settings.panes.dashboard
-                && tab.is_some_and(|preset| preset.shown_tiles().any(|tile| tile.control().is_some()));
+            let panes = &self.settings.panes;
+            let board_visible =
+                self.settings.main_visible || panes.is_out(versekit_core::overlay_tabs::Pane::Dashboard);
+            let on_tab = panes.dashboard
+                && tab.is_some_and(|preset| {
+                    preset.shown_tiles().any(|tile| {
+                        tile.control().is_some()
+                            && (board_visible
+                                || preset
+                                    .group_of(&tile.id())
+                                    .and_then(|group| panes.group(group.window))
+                                    .is_some_and(|window| window.out))
+                    })
+                });
             if self.game_actions.is_open() {
                 let told = self.telemetry.as_ref().map(|reader| reader.snapshot());
                 let read = told.filter(|(_, link)| *link == versekit_core::telemetry::Link::Reading);
@@ -3008,7 +3022,7 @@ impl OverlayApp {
         // The compass shows only while the telemetry sends a heading (in a vehicle), its window too.
         self.sync_pane_windows(&panes, heading.is_some());
         let windows_shown =
-            !(self.pane_windows.is_empty() && self.group_windows.is_empty()) && !self.waits_hidden() && !self.closed;
+            !(self.pane_windows.is_empty() && self.group_windows.is_empty()) && !self.game_hidden() && !self.closed;
         let inside = panes.inside();
         let tab = panes.shown_tab().unwrap_or(versekit_core::overlay_tabs::Pane::Blueprints);
         let parts = if panes.tabs && !inside.is_empty() { view::Parts::only(tab) } else { view::Parts::of(&inside) };
@@ -3322,7 +3336,7 @@ impl OverlayApp {
     /// One window for each part standing out of the overlay; the others go, and so does the compass while no heading
     /// comes (`heading`).
     fn sync_pane_windows(&mut self, panes: &versekit_core::overlay_tabs::Panes, heading: bool) {
-        if !self.settings.enabled || !self.settings.main_visible {
+        if !self.settings.enabled {
             self.pane_windows.clear();
             return;
         }
@@ -3339,7 +3353,7 @@ impl OverlayApp {
     /// The groups of the dashboard that stand in windows of their own, taken out of it, and a window for each. They go
     /// with the preset: another tab shows its own.
     fn take_group_windows(&mut self, dashboard: Option<&mut view::Dashboard>) -> Vec<view::GroupBoard> {
-        if !self.settings.enabled || !self.settings.main_visible || !self.settings.panes.dashboard {
+        if !self.settings.enabled || !self.settings.panes.dashboard {
             self.group_windows.clear();
             return Vec::new();
         }
@@ -5492,12 +5506,30 @@ mod tests {
         let before = (b.app.settings.scanner, b.app.settings.sticky_shown);
         b.scanner_key.send(()).unwrap();
         b.sticky_key.send(()).unwrap();
+        b.picture_key.send(()).unwrap();
+        b.blueprint_key.send(()).unwrap();
+        b.stock_own_key.send(()).unwrap();
+        b.app.settings.sound = true;
         b.app.take_news();
+        assert!(b.app.played.is_empty(), "disabled jobs ignored queued presses");
         assert_eq!((b.app.settings.scanner, b.app.settings.sticky_shown), before);
         b.app.adopt_settings();
         assert!(!b.app.waits_hidden() && b.app.info_bar_on());
         b.app.settings.main_visible = false;
         assert!(b.app.waits_hidden() && b.app.info_bar_on());
+        use versekit_core::overlay_tabs::{Pane, Window};
+        let mut panes = b.app.settings.panes.clone();
+        panes.set_window(Pane::Blueprints, Window { rect: Rect::default(), out: true });
+        b.app.sync_pane_windows(&panes, true);
+        assert_eq!(b.app.pane_windows.len(), 1);
+        #[cfg(windows)]
+        {
+            b.app.game_actions.toggle();
+            let mut fresh = b.app.settings.clone();
+            fresh.action_panel = false;
+            b.app.adopt(fresh);
+            assert!(!b.app.game_actions.is_open(), "switching off the panel closes it");
+        }
     }
 
     /// Sitting down shows the flight preset, getting up the one on foot; the switch off, or a kind of preset deleted,
@@ -7691,7 +7723,11 @@ mod tests {
         bench.learn_key.send(()).unwrap();
         bench.learn_key.send(()).unwrap();
         bench.app.take_news();
-        assert!(bench.app.settings.scanner, "the scanner goes on with it");
+        assert!(!bench.app.settings.scanner && bench.app.launched.is_none() && bench.app.played.is_empty());
+        bench.app.settings.scanner = true;
+        bench.learn_key.send(()).unwrap();
+        bench.learn_key.send(()).unwrap();
+        bench.app.take_news();
         assert_eq!(
             bench.app.launched,
             Some((
@@ -7766,6 +7802,7 @@ mod tests {
             ..Args::default()
         };
         let mut bench = bench(args, false, None);
+        bench.app.settings.scanner = true;
         bench.app.learn_scanner();
         assert_eq!(
             bench.app.launched,
