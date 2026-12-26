@@ -123,6 +123,10 @@ fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> Stri
         "На турели".into()
     } else if let Some(class) = m.and_then(|m| m["ship"].as_str()).or(class) {
         model_name(class)
+    } else if seat == Some("vehicle") {
+        "Техника".into()
+    } else if seat == Some("ship") {
+        "Корабль".into()
     } else if !flag(member, "online") {
         "Нет связи".into()
     } else {
@@ -518,6 +522,15 @@ mod tests {
         assert_eq!(place("member:Rook"), "Lorville");
         assert_eq!(place("member:Vale"), "");
         assert!(scene_objects(&vessels(&room, &live, false), &room, &live, false).iter().all(|o| o.place.is_empty()));
+    }
+
+    #[test]
+    fn member_status_uses_the_reported_seat_without_a_known_class() {
+        let member = json!({"online":true});
+        assert_eq!(member_status(&member, Some(&json!({"seat":"vehicle"})), None), "Техника");
+        assert_eq!(member_status(&member, Some(&json!({"seat":"ship"})), None), "Корабль");
+        assert_eq!(member_status(&member, None, None), "—");
+        assert_eq!(member_status(&json!({"online":false}), None, None), "Нет связи");
     }
 
     #[test]

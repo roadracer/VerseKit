@@ -75,7 +75,7 @@ impl Live {
         }
         let mut body = match (permission, self.grant.as_ref()) {
             (Some(location), Some(grant)) if self.granted_location == location => {
-                let since = self.alerts_since.replace(instant).unwrap_or(instant);
+                let since = self.alerts_since.get_or_insert(instant);
                 json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, location, since)})
             }
             (Some(location), _) => json!({"op":"enable","location":location}),
@@ -99,7 +99,7 @@ mod tests {
     fn sample_readers_never_supply_group_metrics_even_when_location_is_requested() {
         let ctx = egui::Context::default();
         for mut board in [TelemetryBoard::sample(), TelemetryBoard::sample_waiting()] {
-            assert!(board.party_metrics(&ctx, true, Instant::now()).is_null());
+            assert!(board.party_metrics(&ctx, true, &mut Instant::now()).is_null());
         }
         assert_eq!(crate::social::Operations::default().permission(true), Some(true));
     }

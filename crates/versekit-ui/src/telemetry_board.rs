@@ -292,7 +292,7 @@ impl TelemetryBoard {
     }
 
     /// Only the real SDK reader can supply values for a voluntary group share.
-    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool, since: Instant) -> serde_json::Value {
+    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool, since: &mut Instant) -> serde_json::Value {
         use serde_json::{Value as Json, json};
         if !self.saves || !self.desk.party_live_allowed() {
             return Json::Null;
@@ -329,8 +329,9 @@ impl TelemetryBoard {
             "shields":aboard.then(||percent("schilde")).flatten(),
             "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
             "place":if place {text("ort")} else {None}});
+        let alerts = state.take_party_vehicle_alerts(since, now);
         if aboard {
-            for (key, active) in ["hit", "missile", "radar"].into_iter().zip(state.party_vehicle_alerts(since, now)) {
+            for (key, active) in ["hit", "missile", "radar"].into_iter().zip(alerts) {
                 if active {
                     metrics[key] = Json::Bool(true);
                 }

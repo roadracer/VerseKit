@@ -920,10 +920,18 @@ fn party_vehicle_alerts_capture_brief_independent_incoming_lamps() {
     let start = Instant::now();
     let tick = |millis| start + Duration::from_millis(millis);
     let mut state = State::default();
-    state.take(&packet("A", 3, 5, 1), start);
+    state.take(&packet("A", 3, 5, 1), tick(10));
     state.take(&packet("A", 1, 2, 4), tick(100));
     assert_eq!(state.party_vehicle_alerts(start, tick(200)), [true, true, true]);
     assert_eq!(state.party_vehicle_alerts(tick(50), tick(200)), [false, false, true]);
+    let mut since = tick(50);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(200)), [false, false, true]);
+    assert_eq!(since, tick(100));
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(210)), [false; 3]);
+    // A grant newer than the snapshot must keep its own boundary.
+    let mut grant = tick(150);
+    assert_eq!(state.take_party_vehicle_alerts(&mut grant, tick(210)), [false; 3]);
+    assert_eq!(grant, tick(150));
     assert_eq!(state.party_vehicle_alerts(start, tick(2000)), [false; 3]);
     state.take(&packet("B", 2, 1, 6), tick(2200));
     assert_eq!(state.party_vehicle_alerts(start, tick(2200)), [false, false, true]);
@@ -936,14 +944,19 @@ fn party_vehicle_alerts_capture_brief_independent_incoming_lamps() {
     for elapsed in (2300..=5300).step_by(100) {
         state.take(&packet("C", 1, 1, 1), tick(elapsed));
     }
-    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(5350)), [false, true, false]);
+    since = tick(2250);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(5350)), [false, true, false]);
+    assert_eq!(since, tick(5300));
+    // The next SDK frame can arrive between cloning the snapshot and publishing it.
+    state.take(&packet("C", 3, 1, 1), tick(5320));
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, tick(5360)), [true, false, false]);
     // A new membership, or the next publish in this membership, excludes that flash.
-    assert_eq!(state.party_vehicle_alerts(tick(2300), tick(5350)), [false; 3]);
+    assert_eq!(state.party_vehicle_alerts(tick(2300), tick(5350)), [true, false, false]);
     assert_eq!(state.party_vehicle_alerts(tick(5350), tick(5400)), [false; 3]);
-    for elapsed in (5400..=10500).step_by(100) {
+    for elapsed in (5400..=14000).step_by(100) {
         state.take(&packet("C", 1, 1, 1), tick(elapsed));
     }
-    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(10500)), [false; 3]);
+    assert_eq!(state.party_vehicle_alerts(tick(2250), tick(14000)), [false; 3]);
 }
 
 #[test]

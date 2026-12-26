@@ -183,8 +183,17 @@ impl State {
     pub fn party_vehicle_alerts(&self, since: Instant, now: Instant) -> [bool; 3] {
         self.vehicle_alerts.lit.map(|last| {
             self.has_group(3, now)
-                && last.is_some_and(|at| at >= since && now.saturating_duration_since(at) < PARTY_ALERT_TTL)
+                && last.is_some_and(|at| at > since && now.saturating_duration_since(at) < PARTY_ALERT_TTL)
         })
+    }
+
+    /// Advances the publication boundary only through the vehicle frame in this snapshot.
+    pub fn take_party_vehicle_alerts(&self, since: &mut Instant, now: Instant) -> [bool; 3] {
+        let alerts = self.party_vehicle_alerts(*since, now);
+        if let Some(frame) = self.group_received_at(3) {
+            *since = (*since).max(frame);
+        }
+        alerts
     }
 
     /// Remembers the contract details of an actor frame: new details replace the old ones, the same revision without
