@@ -1576,3 +1576,62 @@ fn picked_tiles_change_together_and_every_change_goes_back() {
     assert_eq!(board.board.presets, removed);
     set_thread_language(Choice::De);
 }
+
+/// Every look of a value in small and large tiles, and buttons beside switches, on the board and in the overlay.
+#[test]
+fn the_looks_of_values_and_buttons_in_pictures() {
+    use crate::test_picture::{dark_and_light, frame, keep};
+    use versekit_core::telemetry::board::Tile;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let usual = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    board.board.presets.truncate(1);
+    let mut tiles = Vec::new();
+    for (row, cells) in [(1, 1), (2, 1), (2, 2)].into_iter().enumerate() {
+        for (at, form) in [Form::Usual, Form::Number, Form::Bar, Form::Ring].into_iter().enumerate() {
+            let copy = (row * 4 + at) as u16;
+            tiles.push(Tile { copy, cells, form, ..Tile::new("schilde") });
+        }
+    }
+    for (copy, form) in [(0, Form::Usual), (1, Form::Switch)] {
+        for key in ["@v_lights", "@v_toggle_landing_system", "@v_atc_request"] {
+            tiles.push(Tile { copy, cells: (2, 1), form, ..Tile::new(key) });
+        }
+    }
+    board.board.presets[0].tiles = tiles;
+    for scheme in [usual, dark_and_light()[1]] {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        let image = frame(&ctx, scheme, egui::vec2(1180.0, 900.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+        assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)), "{}: drawn", scheme.id);
+        keep(&image, &format!("formen-{}.png", scheme.id));
+    }
+    // The overlay draws the same looks on its small tiles and in its rows.
+    board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+    let (state, link) = board.snapshot();
+    let mut shown = dashboard_of(&board.board, 0, &state, link, Instant::now(), &Limits::default(), true);
+    for rows in [false, true] {
+        shown.rows = rows;
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, usual);
+        let image = frame(&ctx, usual, egui::vec2(460.0, 420.0), 2.0, |ui| {
+            crate::overlay::dashboard_alone(ui, usual, &shown);
+        });
+        keep(&image, &format!("formen-overlay-{rows}.png"));
+    }
+    set_thread_language(Choice::De);
+}

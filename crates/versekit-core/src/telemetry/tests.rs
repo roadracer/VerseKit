@@ -1626,3 +1626,42 @@ fn tiles_go_to_another_preset_moved_or_copied() {
     board.replace(before.presets.clone());
     assert_eq!(Board::of_value(Some(&board.to_value())).presets, before.presets);
 }
+
+/// The look of a tile changes nothing else about it, is saved with it, and is only one the tile can have.
+#[test]
+fn the_look_of_a_tile_leaves_its_place_size_and_label() {
+    use super::board::{Board, Form, Kind, Tile};
+    let mut board = Board::shipped();
+    let at = board.presets.iter().position(|preset| preset.kind == Kind::Flight).expect("shipped");
+    assert!(board.presets[at].show("@v_lights"));
+    let tile = board.presets[at].tile_mut("schilde").expect("a tile");
+    (tile.cells, tile.label) = ((3, 2), "Щит".into());
+    let before = board.presets[at].clone();
+    let forms = |key: &str| Tile::new(key).forms();
+    assert_eq!(forms("schilde"), [Form::Usual, Form::Number, Form::Bar, Form::Ring]);
+    assert_eq!(forms("@v_lights"), [Form::Usual, Form::Switch]);
+    assert_eq!(
+        (forms("ort"), forms("kompass"), forms("+gruppe")),
+        (&[Form::Usual][..], &[Form::Usual][..], &[Form::Usual][..])
+    );
+    for (id, form) in
+        [("schilde", Form::Number), ("schilde", Form::Bar), ("schilde", Form::Ring), ("@v_lights", Form::Switch)]
+    {
+        board.presets[at].tile_mut(id).expect("a tile").form = form;
+        let read = Board::of_value(Some(&board.to_value()));
+        assert_eq!(read.presets, board.presets);
+        let mut plain = read.presets[at].clone();
+        plain.tile_mut(id).expect("a tile").form = Form::Usual;
+        board.presets[at].tile_mut(id).expect("a tile").form = Form::Usual;
+        assert_eq!(plain, before);
+    }
+    // One of a later version, or of another tile, is the usual one.
+    for (id, form) in [("ort", Form::Ring), ("schilde", Form::Switch)] {
+        let mut odd = board.clone();
+        assert!(odd.presets[at].show(id) || odd.presets[at].contains(id));
+        odd.presets[at].tile_mut(id).expect("a tile").form = form;
+        let read = Board::of_value(Some(&odd.to_value()));
+        assert_eq!(read.presets[at].tile(id).expect("a tile").form, Form::Usual);
+    }
+    assert_eq!(Form::of("spaeter"), Form::Usual);
+}

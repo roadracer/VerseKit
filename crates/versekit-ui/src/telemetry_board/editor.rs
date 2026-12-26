@@ -27,7 +27,7 @@ use versekit_core::overlay::{GRID, Rect};
 use versekit_core::overlay_tabs::{MIN_SIZE, Panes, Window, group_key};
 use versekit_core::paths::Paths;
 use versekit_core::telemetry::State;
-use versekit_core::telemetry::board::{self, CELLS, LABEL_MOST, Preset, Tile};
+use versekit_core::telemetry::board::{self, CELLS, Form, LABEL_MOST, Preset, Tile};
 use versekit_core::telemetry::controls::Guard;
 use versekit_core::telemetry::warnings::Limits;
 use versekit_core::telemetry::when::When;
@@ -149,10 +149,17 @@ impl Drawing<'_> {
             if !self.live {
                 ui.set_opacity(DIMMED);
             }
-            value_tile_named(ui, self.scheme, entry, tile.own_label(), self.state, self.now, &self.limits);
+            let named = (tile.own_label(), tile.form);
+            value_tile_named(ui, self.scheme, entry, named, self.state, self.now, &self.limits);
         } else if let Some(control) = tile.control() {
             let status = control.status(self.state, self.now);
-            let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere, guard: tile.guard };
+            let shown = control_tile::Shown {
+                control,
+                status,
+                reach: Reach::Elsewhere,
+                guard: tile.guard,
+                switch: tile.form == Form::Switch,
+            };
             let usual = control.name();
             control_tile::tile(ui, self.scheme, &shown, tile.own_label().unwrap_or(&usual), &tile.id());
         }
@@ -362,6 +369,7 @@ pub(super) fn window(
                 ui.add_space(4.0);
                 label_row(ui, scheme, &tile, &mut edited);
                 size_row(ui, scheme, &mut edited);
+                form_row(ui, scheme, &mut edited);
                 if tile.control().is_some() {
                     guard_row(ui, scheme, &mut edited);
                 }
@@ -472,6 +480,22 @@ fn guard_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
     });
     let meaning = t(&format!("{}_h", edited.guard.text_key()));
     ui.label(RichText::new(meaning).small().color(color(scheme.sub)));
+    ui.add_space(4.0);
+}
+
+/// What the tile looks like, where there is a choice.
+fn form_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
+    let forms = edited.forms();
+    if forms.len() < 2 {
+        return;
+    }
+    let control = edited.control().is_some();
+    ui.horizontal_wrapped(|row| {
+        row.label(RichText::new(t("tm_form")).color(color(scheme.sub)));
+        for form in forms {
+            row.selectable_value(&mut edited.form, *form, t(form.text_key(control)));
+        }
+    });
     ui.add_space(4.0);
 }
 

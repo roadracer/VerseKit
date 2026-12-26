@@ -39,7 +39,7 @@ use versekit_core::telemetry;
 #[cfg(not(test))]
 use versekit_core::telemetry::biometrics::Tail;
 use versekit_core::telemetry::biometrics::{self, Body, Card};
-use versekit_core::telemetry::board::{self, Board, Kind};
+use versekit_core::telemetry::board::{self, Board, Form, Kind};
 use versekit_core::telemetry::catalog::{self, Entry, Group, Reading};
 use versekit_core::telemetry::controls::{self, Control};
 use versekit_core::telemetry::look::{self, Gauge, Tone};
@@ -728,6 +728,9 @@ impl TelemetryBoard {
     }
 }
 
+/// The least room of a ring the player chose, smaller than one the tile takes by itself.
+const RING_SMALL: f32 = 20.0;
+
 /// The most letters the name of a preset has.
 const NAME_MOST: usize = 40;
 
@@ -1143,7 +1146,7 @@ pub(crate) fn gauge_bar(ui: &Ui, scheme: &Scheme, rect: egui::Rect, gauge: Gauge
 /// leaves its good range tints the tile.
 #[cfg(test)]
 pub(crate) fn value_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, state: &State, now: Instant, limits: &Limits) {
-    value_tile_named(ui, scheme, entry, None, state, now, limits);
+    value_tile_named(ui, scheme, entry, (None, Form::Usual), state, now, limits);
 }
 
 /// [`value_tile`] with the label of the player in place of the name, an empty one for none.
@@ -1151,14 +1154,14 @@ fn value_tile_named(
     ui: &mut Ui,
     scheme: &Scheme,
     entry: &Entry,
-    label: Option<&str>,
+    named: (Option<&str>, Form),
     state: &State,
     now: Instant,
     limits: &Limits,
 ) {
     let reading = state.read(entry, now);
     note_trail(ui, entry, reading.as_ref());
-    reading_tile_named(ui, scheme, entry, label, reading, limits);
+    reading_tile_named(ui, scheme, entry, named, reading, limits);
 }
 
 /// The name said of a tile: the label of the player, or the usual one also where none is shown.
@@ -1427,14 +1430,14 @@ fn value_galley(
 
 /// A tile of [`value_tile`] for `reading` itself, `None` while the game sends nothing.
 pub fn reading_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, reading: Option<Reading>, limits: &Limits) {
-    reading_tile_named(ui, scheme, entry, None, reading, limits);
+    reading_tile_named(ui, scheme, entry, (None, Form::Usual), reading, limits);
 }
 
 fn reading_tile_named(
     ui: &mut Ui,
     scheme: &Scheme,
     entry: &Entry,
-    label: Option<&str>,
+    (label, form): (Option<&str>, Form),
     reading: Option<Reading>,
     limits: &Limits,
 ) {
@@ -1454,12 +1457,15 @@ fn reading_tile_named(
     let gauge = gauge_of(entry, reading.as_ref(), limits);
     let compass = entry.key == "kompass";
     alert_ground(ui, scheme, rect.expand(TILE_GAP), gauge);
+    // A number alone still warns by its ground.
+    let gauge = gauge.filter(|_| form != Form::Number);
     let room = rect.shrink2(vec2((rect.width() * 0.04).min(5.0), 1.0));
     let unchecked = (!entry.checked).then(|| icons::image("circle-question-mark", scheme.sub, 12.0)).flatten();
     let mark_room = if unchecked.is_some() { 16.0 } else { 0.0 };
     let named = head(ui, scheme, entry, label, room.width() - HEAD_ICON - HEAD_GAP - mark_room);
     let mut head = named.as_ref().map_or(HEAD_ICON, |g| g.size().y.max(HEAD_ICON)) + TILE_GAP;
-    let mut foot = if gauge.is_some() && !compass { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
+    let barred = gauge.is_some() && !compass && form != Form::Ring;
+    let mut foot = if barred { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
     let value_in = |tall: f32, most: f32| {
         let forms = (whole_main.as_str(), short_main.as_str());
         value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)), most)
@@ -1490,8 +1496,13 @@ fn reading_tile_named(
         }
     }
     let ring_room = (room.height() - head - value.size().y - TILE_GAP * 2.0).min(room.width()).min(RING_MOST);
-    let ring_least = if compass { ROSE_LEAST } else { RING_LEAST };
-    if head > 0.0 && ring_room >= ring_least && (compass || gauge.is_some()) {
+    let ring_least = match form {
+        _ if compass => ROSE_LEAST,
+        Form::Ring => RING_SMALL,
+        _ => RING_LEAST,
+    };
+    let ringed = head > 0.0 || form == Form::Ring;
+    if ringed && form != Form::Bar && ring_room >= ring_least && (compass || gauge.is_some()) {
         // Tall: the ring in the middle, the value below it.
         let block = ring_room + TILE_GAP + value.size().y;
         let top = room.top() + head + ((room.height() - head - block) / 2.0).max(0.0);
@@ -1782,10 +1793,16 @@ pub fn dashboard_of(
         .into_iter()
         .filter_map(|(tile, group)| {
             let own = !tile.label.trim().is_empty();
-            let decor = crate::overlay::Decor { group, own, unlabelled: tile.unlabelled };
+            let decor = crate::overlay::Decor { group, own, unlabelled: tile.unlabelled, form: tile.form };
             if let Some(control) = tile.control() {
                 let status = if waiting.is_some() { None } else { control.status(state, now) };
-                let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere, guard: tile.guard };
+                let shown = control_tile::Shown {
+                    control,
+                    status,
+                    reach: Reach::Elsewhere,
+                    guard: tile.guard,
+                    switch: tile.form == Form::Switch,
+                };
                 return Some(crate::overlay::DashTile {
                     icon: control.icon(),
                     name: tile.title(),

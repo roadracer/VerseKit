@@ -176,6 +176,11 @@ impl Gauge {
     }
 }
 
+/// Whether `entry` has a ring or a bar at all.
+pub fn has_gauge(entry: &Entry) -> bool {
+    gauge(entry, &Reading::Number(0.5), &Limits::default()).is_some()
+}
+
 /// The ring of `entry` with `reading`; `None` for a value without one.
 pub fn gauge(entry: &Entry, reading: &Reading, limits: &Limits) -> Option<Gauge> {
     let value = match reading {
