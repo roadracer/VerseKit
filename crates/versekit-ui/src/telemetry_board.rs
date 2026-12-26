@@ -560,6 +560,7 @@ impl TelemetryBoard {
             chosen: self.chosen,
             settings_open: self.settings_open,
             missing: &self.board.missing(),
+            consoles: &self.board.consoles(),
             can_add: titles.len() < board::MOST,
         };
         match row.show(ui, scheme) {
