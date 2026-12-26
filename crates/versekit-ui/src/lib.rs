@@ -51,6 +51,7 @@ pub mod crafting_shop;
 pub mod data_folder;
 pub mod deck_numbers;
 pub mod demand_page;
+pub mod desk;
 pub mod detection_page;
 pub mod diagnose_page;
 pub mod dismantle_view;

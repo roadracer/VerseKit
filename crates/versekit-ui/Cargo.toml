@@ -1,6 +1,6 @@
 [package]
 name = "versekit-ui"
-description = "VerseKit: Oberfläche (egui) — Farbschemata"
+description = "VerseKit: Oberfl??che (egui) ??? Farbschemata"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,10 @@ image.workspace = true
 ab_glyph = "0.2.32"
 raw-window-handle.workspace = true
 rfd.workspace = true
+# The pictures of the desk: SVG in the size of each element (the versions the workspace already brings in), and how wide a word is.
+resvg = { version = "0.51", default-features = false, features = ["fontdb"] }
+harfrust = "0.16"
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 versekit-core.workspace = true
 versekit-gamedata.workspace = true
