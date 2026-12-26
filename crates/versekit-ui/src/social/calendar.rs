@@ -66,16 +66,11 @@ impl Calendar {
         let mut events: Vec<_> = list(d, "calendar").iter().collect();
         events.sort_by_key(|op| op["starts"].as_i64());
         for op in &events {
-            if flag(op, "reminder") || flag(&op["mine"], "promoted") {
-                ui.strong(format!(
-                    "{} · {}",
-                    txt(op, "title"),
-                    if flag(op, "reminder") {
-                        "Скоро начало"
-                    } else {
-                        "Вы переведены из резерва"
-                    }
-                ));
+            if flag(op, "reminder") {
+                ui.strong(format!("{} · Скоро начало", txt(op, "title")));
+            }
+            if flag(&op["mine"], "promoted") {
+                ui.strong(format!("{} · Вы переведены из резерва", txt(op, "title")));
             }
         }
         ui.columns(2,|cols|{
@@ -93,7 +88,7 @@ impl Calendar {
             }});
             let todays:Vec<_>=events.iter().copied().filter(|op|local_day(op)==self.day).collect();
             if !todays.iter().any(|op|txt(op,"id")==self.id) && let Some(op)=todays.first(){self.select(op);}
-            if todays.is_empty(){left.label("На этот день операций нет");}
+            if todays.is_empty(){self.id.clear();left.label("На этот день операций нет");}
             for op in todays {let at=msk(op["starts"].as_i64().unwrap_or_default());if left.selectable_label(self.id==txt(op,"id"),format!("{}  {}",&at[11..],txt(op,"title"))).clicked(){self.select(op);}}
             if let Some(op)=events.iter().find(|op|!flag(op,"started")) && left.button("Ближайшая операция").clicked(){self.select(op);}
             left.separator();
@@ -112,8 +107,11 @@ impl Calendar {
             let id=&op["id"];right.small(format!("{} МСК",msk(op["starts"].as_i64().unwrap_or_default())));right.heading(txt(op,"title"));right.label(format!("Организатор · {}",txt(op,"owner")));right.separator();
             right.strong("Выберите роль");
             for (name,max) in op["roles"].as_object().into_iter().flatten(){let n=max.as_u64().unwrap_or_default();let free=op["openings"][name].as_u64().unwrap_or_default();right.selectable_value(&mut self.role,name.clone(),format!("{name}    {} / {n}",n.saturating_sub(free)));}
-            if flag(op,"started"){right.label("Операция началась");return;}
-            let full=op["openings"][&self.role].as_u64().unwrap_or_default()==0;
+            if flag(op,"started"){right.label("Операция началась");
+                for p in list(op,"roster"){right.label(format!("{} · {} · {}",txt(p,"user"),txt(p,"role"),reply(txt(p,"reply"))));}
+                return;
+            }
+            let full=op["openings"][&self.role].as_u64().unwrap_or_default()==0 && !(txt(&op["mine"],"role")==self.role && txt(&op["mine"],"reply")=="going");
             right.horizontal_wrapped(|ui|{for (label,value) in [(if full{"В резерв"}else{"Иду"},if full{"reserve"}else{"going"}),("Возможно","maybe"),("Не иду","no")]{action(ui,label,cmd,json!({"action":"calendar","command":{"kind":"respond","id":id,"role":self.role,"reply":value}}));}});
             if !op["mine"].is_null(){right.label(format!("Ваш ответ · {} · {}",reply(txt(&op["mine"],"reply")),txt(&op["mine"],"role")));if let Some(n)=op["queue_position"].as_u64(){right.small(format!("Очередь · № {n}"));}action(right,"Снять ответ",cmd,json!({"action":"calendar","command":{"kind":"withdraw","id":id}}));}
             if op["owner"]==d["me"] {right.collapsing("Управление операцией",|ui|{

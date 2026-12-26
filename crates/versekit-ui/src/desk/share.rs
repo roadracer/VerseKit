@@ -185,12 +185,17 @@ impl Desk {
                 if let Some((tab, _)) = share.details.and_then(|i| share.tabs.get(i)) {
                     ui.strong(&tab.name);
                     for (name, items) in std::iter::once(("Основная раскладка", &tab.items))
-                        .chain(tab.sit.iter().map(|(name, items)| (name.as_str(), items)))
+                        .chain(tab.sit.iter().map(|(name, items)| (super::state::sit_name(name), items)))
                     {
                         ui.separator();
                         ui.label(format!("{name} · {}", items.len()));
                         for item in items {
-                            ui.label(item.label());
+                            let name = &item.def().name;
+                            if item.label() == name {
+                                ui.label(name.as_str());
+                            } else {
+                                ui.label(format!("{} · {}", item.label(), name));
+                            }
                         }
                     }
                     return;

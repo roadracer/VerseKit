@@ -55,6 +55,8 @@ struct Room {
     members: BTreeMap<String, Seat>,
     ships: BTreeMap<String, String>,
     invite: Option<(String, u64)>,
+    #[serde(default)]
+    invite_revision: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -178,7 +180,7 @@ impl Social {
                 })
                 .collect();
             Some(json!({"id":id, "title":room.title, "leader":room.leader, "members":seats,
-                "open_invites":room.open_invites,"ships":room.ships}))
+                "invite_revision":room.invite.as_ref().map(|_|room.invite_revision),"open_invites":room.open_invites,"ships":room.ships}))
         });
         let hobosec = server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space";
         let friends: Vec<_> = self.friends.iter().filter(|f| !hobosec && (f.from == user || f.to == user)).collect();
@@ -322,6 +324,7 @@ impl Social {
                         members: BTreeMap::from([(user.into(), Seat::new(now))]),
                         ships: BTreeMap::new(),
                         invite: None,
+                        invite_revision: 0,
                     },
                 );
             }
@@ -351,11 +354,21 @@ impl Social {
                     Command::Invite if leader || room.open_invites => {
                         let code = server.random_hex(16);
                         let expires = now + INVITE_SECONDS;
+                        room.invite_revision = room.invite_revision.wrapping_add(1);
                         room.invite = Some((hash(&code), expires));
                         return Ok(json!({"code":code,"expires":expires}));
                     }
                     Command::InvitePolicy { everyone } if leader => {
                         room.open_invites = everyone;
+                        if !everyone {
+                            self.openings.retain(|member, opening| {
+                                let remove = opening.room == id && member != user;
+                                if remove {
+                                    self.listings.remove(member);
+                                }
+                                !remove
+                            });
+                        }
                         room.invite = None;
                         room.invited.clear();
                     }
@@ -433,7 +446,41 @@ impl Social {
                 }
             }
         }
+        for room in self.rooms.values_mut() {
+            room.ships.retain(|ship, _| room.members.values().any(|s| s.ship.as_ref() == Some(ship)));
+        }
         Ok(Value::Null)
+    }
+
+    pub(super) fn reconcile(&mut self, config: &super::Config) {
+        let active = |id: &str| config.member(id).is_some();
+        self.rooms.retain(|_, room| {
+            room.members.retain(|id, _| active(id));
+            room.invited.retain(|id, _| active(id));
+            if !room.members.contains_key(&room.leader) {
+                let Some((id, _)) = room.members.iter().min_by_key(|(_, seat)| seat.joined) else {
+                    return false;
+                };
+                room.leader = id.clone();
+                room.invite = None;
+                room.invited.clear();
+            }
+            room.ships.retain(|ship, _| room.members.values().any(|s| s.ship.as_ref() == Some(ship)));
+            true
+        });
+        self.openings.retain(|id, ad| {
+            let valid = self
+                .rooms
+                .get(&ad.room)
+                .is_some_and(|r| r.members.contains_key(id) && (r.leader == *id || r.open_invites));
+            if !valid {
+                self.listings.remove(id);
+            }
+            valid
+        });
+        self.listings.retain(|id, _| active(id));
+        self.friends.retain(|f| active(&f.from) && active(&f.to));
+        calendar::reconcile(self, config);
     }
 }
 
@@ -449,7 +496,14 @@ pub(super) fn tick(server: &Server, state: &mut State, now: u64) {
 pub(super) fn handle(server: &Server, state: &mut State, caller: &Caller, request: &Request, now: u64) -> Response {
     tick(server, state, now);
     let extra = if request.method == "POST" {
-        let Ok(cmd) = serde_json::from_slice(&request.body) else { return invalid() };
+        let Ok(mut body) = serde_json::from_slice::<Value>(&request.body) else { return invalid() };
+        let Some(expected_room) = body.as_object_mut().and_then(|v| v.remove("expected_room")) else {
+            return invalid();
+        };
+        if expected_room != json!(state.social.room_id(&caller.member)) {
+            return conflict();
+        }
+        let Ok(cmd) = serde_json::from_value(body) else { return invalid() };
         let previous = state.social.clone();
         match state.social.change(server, &caller.member, cmd, now) {
             Ok(value) => {
@@ -489,7 +543,10 @@ mod tests {
         }
         server
     }
-    fn call(s: &Server, user: &str, cmd: Value, now: u64) -> (u16, Value) {
+    fn call(s: &Server, user: &str, mut cmd: Value, now: u64) -> (u16, Value) {
+        if let Some(fields) = cmd.as_object_mut() {
+            fields.entry("expected_room").or_insert_with(|| json!(s.lock().social.room_id(user)));
+        }
         let verb = if cmd.is_null() { "GET" } else { "POST" };
         let req = Request::new(
             verb,
@@ -500,6 +557,22 @@ mod tests {
         let res = s.handle_at(&req, now);
         (res.status, serde_json::from_slice(&res.body).unwrap())
     }
+    #[test]
+    fn commands_from_an_old_room_cannot_change_its_replacement() {
+        let s = server();
+        let a = call(&s, "a", json!({"action":"create","title":"A"}), 10).1["room"]["id"].clone();
+        assert_eq!(call(&s, "a", json!({"action":"close"}), 11).0, 200);
+        let b = call(&s, "a", json!({"action":"create","title":"B"}), 12).1["room"]["id"].clone();
+        for cmd in
+            [json!({"action":"place","place":"Area18","expected_room":a}), json!({"action":"close","expected_room":a})]
+        {
+            assert_eq!(call(&s, "a", cmd, 13).0, 409);
+        }
+        let current = call(&s, "a", Value::Null, 14).1;
+        assert_eq!(current["room"]["id"], b);
+        assert!(current["room"]["members"][0]["place"].is_null());
+    }
+
     #[test]
     fn rooms_reconnect_and_delete_on_last_leave() {
         let s = server();
@@ -591,11 +664,82 @@ mod tests {
         assert!(snapshot("a")["room"]["members"][1]["place"].is_null());
         post("c", json!({"action":"create","title":"C"}));
         assert_eq!(post("c", json!({"action":"squad","member":"b","squad":"other"})).0, 403);
+        assert_eq!(snapshot("b")["room"]["ships"].as_object().unwrap().len(), 1);
+        post("a", json!({"action":"invite_policy","everyone":true}));
+        post("b", json!({"action":"list","text":"Crew wanted"}));
+        post("a", json!({"action":"invite_policy","everyone":false}));
+        assert!(snapshot("c")["listings"]["b"].is_null());
         post("a", json!({"action":"invite_policy","everyone":true}));
         assert_eq!(post("b", json!({"action":"invite"})).0, 200);
         assert_eq!(post("b", json!({"action":"kick","member":"a"})).0, 403);
         assert_eq!(post("a", json!({"action":"kick","member":"b"})).0, 200);
         assert!(snapshot("b")["room"].is_null());
+    }
+
+    #[test]
+    fn removing_an_account_transfers_leadership_and_releases_its_calendar_seat() {
+        let s = server();
+        let post = |user, body| call(&s, user, body, 10).1;
+        post("a", json!({"action":"create","title":"Cargo"}));
+        let code = post("a", json!({"action":"invite"}))["invite"]["code"].clone();
+        post("b", json!({"action":"join","code":code}));
+        let plan = post(
+            "c",
+            json!({"action":"calendar","command":{"kind":"plan","title":"Patrol","starts":15,"roles":{"pilot":1},"advertise":true}}),
+        );
+        let id = &plan["calendar"][0]["id"];
+        for (user, reply) in [("a", "going"), ("c", "reserve")] {
+            post(user, json!({"action":"calendar","command":{"kind":"respond","id":id,"role":"pilot","reply":reply}}));
+        }
+        let mut config = s.config.clone();
+        config.members.retain(|member| member.id != "a");
+        s.lock().social.reconcile(&config);
+        let room = post("b", Value::Null)["room"].clone();
+        assert_eq!(room["leader"], "b");
+        assert_eq!(room["members"].as_array().unwrap().len(), 1);
+        assert_eq!(post("c", Value::Null)["calendar"][0]["mine"]["reply"], "going");
+        s.tick_social(20);
+        assert_eq!(call(&s, "c", Value::Null, 21).1["room"]["leader"], "c");
+    }
+
+    #[test]
+    fn completed_entries_leave_capacity_and_overdue_groups_start_in_time_order() {
+        let s = server();
+        let plan = |start| json!({"action":"calendar","command":{"kind":"plan","title":"Training","starts":start,"roles":{"pilot":1},"advertise":true}});
+        for index in 0..64 {
+            let at = 2 * index + 10;
+            assert_eq!(call(&s, "a", plan(at + 1), at).0, 200);
+            s.tick_social(at + 1);
+        }
+        for (id, starts) in [("z-early", 1000), ("a-late", 1100)] {
+            let response = call(&s, "a", plan(starts), 200);
+            assert_eq!(response.0, 200);
+            let old =
+                response.1["calendar"].as_array().unwrap().iter().find(|op| op["starts"] == starts).unwrap()["id"]
+                    .as_str()
+                    .unwrap();
+            let mut state = s.lock();
+            let op = state.social.calendar.remove(old).unwrap();
+            state.social.calendar.insert(id.into(), op);
+            drop(state);
+            assert_eq!(
+                call(
+                    &s,
+                    "c",
+                    json!({"action":"calendar","command":{"kind":"respond","id":id,"role":"pilot","reply":"going"}}),
+                    201
+                )
+                .0,
+                200
+            );
+        }
+        s.tick_social(2000);
+        let history = call(&s, "a", Value::Null, 2001).1;
+        let earlier = history["calendar"].as_array().unwrap().iter().find(|op| op["id"] == "z-early").unwrap();
+        assert_eq!(earlier["roster"][0]["user"], "c");
+        let state = s.lock();
+        assert!(serde_json::to_value(&state.social.calendar["z-early"]).unwrap()["group"].is_string());
+        assert!(serde_json::to_value(&state.social.calendar["a-late"]).unwrap()["group"].is_null());
     }
 
     #[test]
@@ -634,7 +778,10 @@ mod tests {
         s.tick_social(120);
         s.tick_social(122);
         assert_eq!(s.lock().social.rooms.len(), 1);
-        assert_eq!(call(&s, reserve, Value::Null, 123).1["room"]["members"][0]["id"], reserve);
+        let started = call(&s, reserve, Value::Null, 123).1;
+        assert_eq!(started["room"]["members"][0]["id"], reserve);
+        assert_eq!(started["room"]["members"][0]["role"], "pilot");
+        assert_eq!(started["calendar"][0]["mine"]["promoted"], false);
         assert!(call(&s, winner, Value::Null, 123).1["room"].is_null());
     }
 }

@@ -351,7 +351,12 @@ impl Hub {
             let previous = self.view().connections.into_iter().find(|c| c.id == SOCIAL_ORIGIN);
             discovery.scopes.retain(|s| s == "social" || previous.as_ref().is_some_and(|c| c.scopes.contains(s)));
         } else {
-            discovery.scopes.retain(|s| s != "social");
+            let keep_social = self
+                .view()
+                .connections
+                .iter()
+                .any(|c| c.id == discovery.origin.url() && c.scopes.iter().any(|s| s == "social"));
+            discovery.scopes.retain(|s| s != "social" || keep_social);
         }
         let code = client.start_login(&discovery)?;
         let started = (self.inner.clock)();

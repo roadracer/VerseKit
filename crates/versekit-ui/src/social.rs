@@ -23,6 +23,8 @@ pub struct Operations {
     next: Option<Instant>,
     data: Value,
     error: Option<String>,
+    login_required: bool,
+    posting: bool,
     invite: Value,
     notice: String,
     pub(crate) notification: Option<String>,
@@ -66,7 +68,8 @@ fn role(key: &str) -> &str {
         "pilot" => "Пилот",
         "gunner" => "Стрелок",
         "passenger" => "Пассажир",
-        _ => "Роль не указана",
+        "" => "Роль не указана",
+        other => other,
     }
 }
 fn privacy(ui: &mut Ui) {
@@ -83,32 +86,34 @@ impl Operations {
         if account != self.account {
             *self = Self { account, ..Self::default() };
         }
-        if self.account.is_none() {
+        if self.account.is_none() || self.login_required {
             return;
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(data)) => {
-                    if !data["invite"].is_null() {
-                        self.invite = data["invite"].clone();
+                    if self.data["room"]["invite_revision"] != data["room"]["invite_revision"] {
+                        self.invite = Value::Null;
                     }
                     if self.data["room"]["id"] != data["room"]["id"] {
                         self.invite = Value::Null;
                         self.place.clear();
                     }
+                    if !data["invite"].is_null() {
+                        self.invite = data["invite"].clone();
+                    }
+                    let mut notices = Vec::new();
                     for op in list(&data, "calendar") {
                         let older = list(&self.data, "calendar").iter().find(|old| old["id"] == op["id"]);
-                        let message = if flag(op, "reminder") && !older.is_some_and(|o| flag(o, "reminder")) {
-                            Some("Скоро начало")
-                        } else if flag(&op["mine"], "promoted") && !older.is_some_and(|o| flag(&o["mine"], "promoted"))
-                        {
-                            Some("Вы переведены из резерва")
-                        } else {
-                            None
-                        };
-                        if let Some(message) = message {
-                            self.notification = Some(format!("{} · {message}", txt(op, "title")));
+                        if flag(op, "reminder") && !older.is_some_and(|o| flag(o, "reminder")) {
+                            notices.push(format!("{} · Скоро начало", txt(op, "title")));
                         }
+                        if flag(&op["mine"], "promoted") && !older.is_some_and(|o| flag(&o["mine"], "promoted")) {
+                            notices.push(format!("{} · Вы переведены из резерва", txt(op, "title")));
+                        }
+                    }
+                    if !notices.is_empty() {
+                        self.notification = Some(notices.join("\n"));
                     }
                     self.data = data;
                     self.error = None;
@@ -120,7 +125,16 @@ impl Operations {
                         400 => "Проверьте введённые данные.".into(),
                         _ => crate::org_connect_page::error_text(e),
                     };
-                    if matches!(e.status, 400 | 403 | 409) {
+                    if e.status == 401
+                        || (!self.posting && e.status == 403)
+                        || matches!(e.code, versekit_core::orgstd::E_RELOGIN | versekit_core::orgstd::E_GONE)
+                        || (!self.posting && e.code == versekit_core::orgstd::E_SCOPE)
+                    {
+                        self.data = Value::Null;
+                        self.invite = Value::Null;
+                        self.login_required = true;
+                        self.error = Some(message);
+                    } else if self.posting && matches!(e.status, 400 | 403 | 409) {
                         self.notice = message;
                     } else {
                         self.error = Some(message);
@@ -133,7 +147,11 @@ impl Operations {
                 }
             }
             self.pending = None;
-            self.next = Some(Instant::now() + Duration::from_secs(15));
+            self.next = Some(if self.posting { Instant::now() } else { Instant::now() + Duration::from_secs(15) });
+            self.posting = false;
+            if self.login_required {
+                return;
+            }
         }
         {
             if self.next.is_none_or(|t| t <= Instant::now()) {
@@ -160,7 +178,10 @@ impl Operations {
                 self.selected = "Nova".into();
             }
         }
-        if !demo && self.account.is_none() {
+        if !demo && (self.account.is_none() || self.login_required) {
+            if let Some(error) = &self.error {
+                ui.label(error);
+            }
             ui.heading(TABS[self.tab]);
             privacy(ui);
             let login = hub.view().login;
@@ -217,12 +238,14 @@ impl Operations {
         if !self.notice.is_empty() {
             ui.label(&self.notice);
         }
-        if let Some(command) = cmd {
+        if let Some(mut command) = cmd {
+            command["expected_room"] = self.data["room"]["id"].clone();
             if demo {
                 self.notice = "Учебный пример · изменения доступны после входа в основном окне.".into();
                 return;
             }
             self.notice.clear();
+            self.posting = true;
             self.pending = Some(hub.social_request(Some(command)));
             ui.ctx().request_repaint();
         }
@@ -420,7 +443,7 @@ impl Operations {
                 entry(left,"Нужная роль",&mut self.filter);
                 for (id,text) in listings.iter().filter(|(id,_)|txt(&d["openings"][*id],"role").to_lowercase().contains(&self.filter.trim().to_lowercase())) {left.selectable_value(&mut self.selected,id.clone(),text.as_str().unwrap_or(id));}
             }
-            for op in list(d,"calendar").iter().filter(|op|flag(op,"in_lfg")){
+            for op in list(d,"calendar").iter().filter(|op|flag(op,"in_lfg") && op["openings"].as_object().is_some_and(|roles| roles.keys().any(|r|r.to_lowercase().contains(&self.filter.trim().to_lowercase())))){
                 if left.button(format!("{} · свободные роли",txt(op,"title"))).clicked(){self.calendar.select(op);self.tab=3;}
             }
             left.separator();

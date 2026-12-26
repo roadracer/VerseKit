@@ -679,10 +679,13 @@ impl Server {
             }
         };
         let moved = stored.as_ref().is_some_and(|(_, moved)| *moved);
-        let state = stored.map(|(state, _)| state).unwrap_or_else(|| State {
+        let mut state = stored.map(|(state, _)| state).unwrap_or_else(|| State {
             orders: config.orders.iter().filter_map(order_from_seed).collect(),
             ..State::default()
         });
+        let before = serde_json::to_value(&state.social).map_err(|e| e.to_string())?;
+        state.social.reconcile(&config);
+        let reconciled = before != serde_json::to_value(&state.social).map_err(|e| e.to_string())?;
         let server = Server {
             config,
             state: Mutex::new(state),
@@ -695,7 +698,7 @@ impl Server {
             admin_gate: Mutex::new(()),
             outbound: Mutex::new(None),
         };
-        if moved {
+        if moved || reconciled {
             server.save(&server.lock());
         }
         Ok(server)

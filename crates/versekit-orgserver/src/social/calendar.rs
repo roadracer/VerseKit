@@ -104,7 +104,7 @@ pub(super) fn change(
             {
                 return Err(invalid());
             }
-            if social.calendar.values().filter(|op| op.owner == user).count() >= 64 {
+            if social.calendar.values().filter(|op| op.owner == user && !op.started).count() >= 64 {
                 return Err(conflict());
             }
             let id = server.random_hex(16);
@@ -163,21 +163,47 @@ pub(super) fn view(social: &Social, user: &str, now: u64) -> Vec<Value> {
     }).collect()
 }
 
+pub(super) fn reconcile(social: &mut Social, config: &super::super::Config) {
+    social.calendar.retain(|_, op| {
+        if config.member(&op.owner).is_none() {
+            return false;
+        }
+        op.roster.retain(|entry| config.member(&entry.user).is_some());
+        if !op.started {
+            let roles: Vec<_> = op.roles.keys().cloned().collect();
+            for role in roles {
+                while op.free(&role) > 0 && op.roster.iter().any(|e| e.role == role && e.reply == Reply::Reserve) {
+                    op.promote(&role);
+                }
+            }
+        }
+        true
+    });
+}
+
 pub(super) fn advance(social: &mut Social, server: &Server, now: u64) -> bool {
-    let due: Vec<_> =
-        social.calendar.iter().filter(|(_, op)| !op.started && op.starts <= now).map(|(id, _)| id.clone()).collect();
+    let mut due: Vec<_> = social
+        .calendar
+        .iter()
+        .filter(|(_, op)| !op.started && op.starts <= now)
+        .map(|(id, op)| (op.starts, id.clone()))
+        .collect();
+    due.sort();
     let changed = !due.is_empty();
-    for id in due {
+    for (_, id) in due {
         let op = &social.calendar[&id];
         let members: BTreeMap<String, Seat> = op
             .roster
             .iter()
             .filter(|e| e.reply == Reply::Going && social.room_id(&e.user).is_none())
-            .map(|e| (e.user.clone(), Seat { joined: now, updated: now, ..Seat::default() }))
+            .map(|e| (e.user.clone(), Seat { role: e.role.clone(), joined: now, updated: now, ..Seat::default() }))
             .collect();
         let leader = members.get_key_value(&op.owner).or_else(|| members.first_key_value()).map(|(id, _)| id.clone());
         let op = social.calendar.get_mut(&id).unwrap();
         op.started = true;
+        for entry in &mut op.roster {
+            entry.promoted = false;
+        }
         if let Some(leader) = leader {
             let group = server.random_hex(16);
             social.rooms.insert(
@@ -190,6 +216,7 @@ pub(super) fn advance(social: &mut Social, server: &Server, now: u64) -> bool {
                     members,
                     ships: BTreeMap::new(),
                     invite: None,
+                    invite_revision: 0,
                 },
             );
             op.group = Some(group);
