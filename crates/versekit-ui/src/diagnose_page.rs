@@ -477,6 +477,22 @@ impl DiagnoseState {
         }
     }
 
+    /// Puts the details for a public issue together in a thread of its own: without the name of the player.
+    pub(crate) fn public_details(&self, ctx: &egui::Context) -> Receiver<String> {
+        let (paths, env, guard) = (Arc::clone(&self.paths), self.environment(ctx), self.guard.clone());
+        let inputs = Inputs { reporter: String::new(), message: String::new(), wish: false, lang: language::current() };
+        let (sender, receiver) = channel();
+        let repaint = ctx.clone();
+        // Without a thread the sender is gone, and the page says that there are no details.
+        let _ = std::thread::Builder::new().name("bericht-bauen".into()).spawn_with_language(move || {
+            writeguard::adopt(&guard);
+            let text = Self::make(&paths, &env, inputs).text;
+            let _ = sender.send(format!("HoboKit {}\n{text}", versekit_core::edition::hobokit_version()));
+            repaint.request_repaint();
+        });
+        receiver
+    }
+
     /// The text an action works with: the box, or a fresh report when the box
     /// is out of date. The second value says the box was out of date.
     fn fresh_text(&mut self, ctx: &egui::Context) -> (String, bool) {

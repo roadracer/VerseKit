@@ -19,6 +19,11 @@ REPORT = {
 }
 
 
+FULL = REPORT | {
+    "title": "# Title", "expected": "It works", "details": "HoboKit 5.13.3 r9\n## System", "platform": "Linux x64",
+}
+
+
 class MockPublisher:
     def __init__(self):
         self.bodies = []
@@ -27,9 +32,10 @@ class MockPublisher:
     def installation_token(self):
         return "mock"
 
-    def create_issue(self, token, body):
+    def create_issue(self, token, title, body):
         assert token == "mock"
         self.bodies.append(body)
+        self.title = title
         if self.uncertain:
             raise TimeoutError
         return 40 + len(self.bodies)
@@ -61,6 +67,20 @@ class TestRelay(unittest.TestCase):
                 relay.validate(relay.json_bytes(item))
         with self.assertRaises(ValueError):
             relay.validate(relay.json_bytes(REPORT).replace(b'"public_consent":', b'"public_consent":false,"public_consent":'))
+
+    def test_full_report_fills_title_and_sections(self):
+        self.assertEqual(relay.validate(relay.json_bytes(FULL)), FULL)
+        self.assertEqual(self.relay.submit("127.0.0.1", FULL)[0], 201)
+        self.assertEqual(self.publisher.title, "# Title")
+        body = self.publisher.bodies[0]
+        self.assertIn("### Expected\n\n    It works", body)
+        self.assertIn("\n    ## System", body)
+        for bad in ({"title": ""}, {"title": "a\nb"}, {"details": "x" * 32_001}, {"expected": "@org"}, {"details": 1}):
+            with self.subTest(bad=str(bad)[:40]), self.assertRaises(ValueError):
+                relay.validate(relay.json_bytes(FULL | bad))
+        del (partial := dict(FULL))["details"]
+        with self.assertRaises(ValueError):
+            relay.validate(relay.json_bytes(partial))
 
     def test_publication_response_duplicates_and_rate_limit(self):
         self.assertEqual(self.relay.submit("127.0.0.1", REPORT), (201, {"issue": 41}))

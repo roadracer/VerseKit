@@ -575,7 +575,8 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
         page.use_reading_updates(crate::updates::reading_env(versekit_core::edition::VERSION));
     }
     page.enable_public_reports(
-        own && cfg!(all(windows, target_arch = "x86_64")) && !versekit_core::edition::IS_TEST_BUILD,
+        own && cfg!(all(any(windows, target_os = "linux"), target_arch = "x86_64"))
+            && !versekit_core::edition::IS_TEST_BUILD,
     );
     #[cfg(all(windows, target_arch = "x86_64"))]
     if own && !versekit_core::edition::IS_TEST_BUILD && crate::hobokit_install::available() {

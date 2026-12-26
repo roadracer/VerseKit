@@ -7308,7 +7308,12 @@ impl SamplePage {
                         "hf_danke" => thanks_page::show(page, scheme, &mut self.thanks),
                         "hf_diagnose" if self.hobosec => {
                             self.mark_errors_seen();
-                            crate::public_report_page::show(page, scheme, &mut self.public_report);
+                            crate::public_report_page::show(
+                                page,
+                                scheme,
+                                &mut self.public_report,
+                                self.diagnose.as_ref(),
+                            );
                         }
                         "hf_diagnose" if self.real() => {
                             self.mark_errors_seen();
