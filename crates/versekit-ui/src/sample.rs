@@ -537,6 +537,7 @@ pub struct SamplePage {
     /// The page "Connect org": the orgs of the open org standard.
     orgs: crate::org_connect_page::OrgConnectState,
     operations: crate::social::Operations,
+    demo_party: crate::social::Operations,
     /// The page of the Stream Deck plugin.
     streamdeck: crate::streamdeck_page::StreamDeckState,
     /// The notice of the self-test after a patch.
@@ -1728,6 +1729,7 @@ impl SamplePage {
             connection: basetool_page::ConnectionState::new(None),
             orgs: crate::org_connect_page::OrgConnectState::sample(),
             operations: Default::default(),
+            demo_party: Default::default(),
             streamdeck: crate::streamdeck_page::StreamDeckState::default(),
             selftest: crate::selftest_bar::State::default(),
             org_lots: crate::org_data_stock_page::OrgLotsState::default(),
@@ -2218,7 +2220,6 @@ impl SamplePage {
             ("hf_bank", Some(wire)) => !wire.sync.area_visible(SETTING_BANK),
             ("hf_bank", None) => self.real(),
             // The pages of an org's data: there with a connection, the right and the switch of the area.
-            (crate::social::PAGE, _) => !self.hobosec,
             (ORG_STOCK_PAGE, _) => !self.orgs.link().visible(versekit_core::orgstd::hub::Kind::Stock),
             (ORG_ORDERS_PAGE, _) => !self.orgs.link().visible(versekit_core::orgstd::hub::Kind::Orders),
             _ => false,
@@ -7174,10 +7175,6 @@ impl SamplePage {
                         TOUCH_PORTAL_PART => {
                             crate::streamdeck_page::show_touch_portal_page(page, scheme, &mut self.streamdeck);
                         }
-                        crate::social::PAGE => {
-                            let demo = !self.real();
-                            self.operations.show(page, self.orgs.hub(), demo, scheme.id);
-                        }
                         ORG_STOCK_PAGE => {
                             let link = self.orgs.link();
                             crate::org_data_stock_page::show_page(page, scheme, &mut self.org_lots, &link)
@@ -7641,7 +7638,18 @@ impl SamplePage {
         // Close to the line of the menu, as nothing else stands on the page.
         let room = egui::Rect::from_min_max(egui::pos2(line_x + 1.0, left.top()), left.max);
         let mut inner = page.new_child(egui::UiBuilder::new().max_rect(room));
-        if let Some(target) = self.telemetry.show_desk(&mut inner, scheme) {
+        let preview = !self.real();
+        let hub = self.orgs.hub();
+        let mut party = |ui: &mut egui::Ui, panel: &str, simulated: bool| {
+            let demo = preview || simulated;
+            if demo || self.hobosec {
+                let social = if demo { &mut self.demo_party } else { &mut self.operations };
+                social.panel(ui, panel, hub, demo, scheme.id);
+            } else {
+                ui.label("Пати доступна в HoboSec");
+            }
+        };
+        if let Some(target) = self.telemetry.show_desk(&mut inner, scheme, &mut party) {
             self.page = target.to_string();
             self.usage_route = Some("sprung");
         }
@@ -8095,7 +8103,6 @@ const NAV: [(&str, &[(&str, &str)]); 9] = [
             ("hf_hangar", "plane"),
             ("hf_meinlager", "package"),
             ("hf_staffellager", "boxes"),
-            (crate::social::PAGE, "users"),
             (ORG_STOCK_PAGE, "warehouse"),
         ],
     ),

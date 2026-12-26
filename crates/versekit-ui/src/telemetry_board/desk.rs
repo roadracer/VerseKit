@@ -22,7 +22,12 @@ use crate::desk::{Asked, Feed};
 
 impl TelemetryBoard {
     /// Draws the desk over the whole room of `ui`; tells which page a button of it opens.
-    pub fn show_desk(&mut self, ui: &mut Ui, scheme: &Scheme) -> Option<&'static str> {
+    pub fn show_desk(
+        &mut self,
+        ui: &mut Ui,
+        scheme: &Scheme,
+        party: &mut dyn FnMut(&mut Ui, &str, bool),
+    ) -> Option<&'static str> {
         self.start(ui.ctx());
         let (state, link) = self.snapshot();
         let now = Instant::now();
@@ -47,7 +52,7 @@ impl TelemetryBoard {
             paths: self.paths.as_ref().filter(|_| self.saves),
             scheme: scheme.id,
         };
-        let asked = self.desk.show(ui, &feed);
+        let asked = self.desk.show(ui, &feed, party);
         if asked == Some(Asked::Connect) {
             self.connect_open = true;
         }

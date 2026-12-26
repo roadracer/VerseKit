@@ -18,7 +18,13 @@ pub(super) struct Live {
 }
 impl Live {
     pub(super) fn controls(&mut self, ui: &mut Ui) {
-        if ui.checkbox(&mut self.sharing, "Делиться телеметрией").changed() {
+        if ui
+            .checkbox(&mut self.sharing, "Делиться телеметрией")
+            .on_hover_text(
+                "Игровое имя, здоровье, статус, корабль и его показания видны участникам пати во время передачи.",
+            )
+            .changed()
+        {
             if !self.sharing {
                 self.location = false;
                 self.members.clear();

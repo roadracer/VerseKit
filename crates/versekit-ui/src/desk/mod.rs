@@ -44,28 +44,33 @@ pub use solid::{forget, remember};
 pub use tabs::SETTING;
 
 /// Draw one stationary, identified ship using the same mesh and projection as the desk.
-pub(crate) fn fleet_picture(ui: &mut egui::Ui, name: &str, theme: &str) {
-    let key = format!("fleet:{name}");
-    let width = ui.available_width();
-    let size = egui::vec2((width * 0.58).min(174.0), (width * 0.35).min(96.0));
-    let (row, _) = ui.allocate_exact_size(egui::vec2(width, size.y), egui::Sense::hover());
-    let rect = egui::Rect::from_center_size(row.center(), size);
+pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, name: Option<&str>, theme: &str) {
+    let size = rect.size();
     let ctx = ui.ctx();
-    let model = solid::fleet_ship(ctx, &key, name);
+    let key = format!("fleet:{}", name.unwrap_or("fps"));
+    let pilot = name.is_none();
+    let model = match name {
+        Some(name) => solid::fleet_ship(ctx, &key, name),
+        None => solid::pilot(ctx, &Default::default()),
+    };
     if let draw::Model::Ready(half) = model {
-        let rot = holo::home(draw::HOLO);
-        let tilt = [0.94, 0.36];
+        let rot = if pilot {
+            holo::mul(&holo::home(draw::FIGURE), &holo::yaw(std::f64::consts::PI))
+        } else {
+            holo::home(draw::HOLO)
+        };
+        let tilt = if pilot { [1.0, 0.16] } else { [0.94, 0.36] };
         // Project the bounding box through the same view as the fleet mesh.
         let half_width: f64 = (0..3).map(|i| half[i] * rot[i].abs()).sum();
         let half_height: f64 = (0..3).map(|i| half[i] * (rot[6 + i] * tilt[1] - rot[3 + i] * tilt[0]).abs()).sum();
         let fit = (f64::from(size.x) / half_width.max(0.01)).min(f64::from(size.y) / half_height.max(0.01));
         let mesh = draw::Solid {
-            pilot: false,
+            pilot,
             cx: f64::from(size.x) * 0.5,
-            cy: f64::from(size.y) * 0.5,
-            k: fit * 0.48,
+            cy: f64::from(size.y) * if pilot { 0.94 } else { 0.5 },
+            k: if pilot { (f64::from(size.y) / 21.5).min(f64::from(size.x) / 9.0) } else { fit * 0.48 },
             rot,
-            pivot: 0.0,
+            pivot: if pilot { 9.15 } else { 0.0 },
             tilt,
             sides: 1,
             gear: 0.0,

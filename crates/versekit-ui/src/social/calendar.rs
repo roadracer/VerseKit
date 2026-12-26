@@ -73,9 +73,9 @@ impl Calendar {
                 ui.strong(format!("{} · Вы переведены из резерва", txt(op, "title")));
             }
         }
-        ui.columns(2,|cols|{
-            let left=&mut cols[0];
-            left.horizontal(|ui|{
+        ui.vertical(|ui|{
+            let left=&mut *ui;
+            left.horizontal_wrapped(|ui|{
                 if ui.button("‹").clicked(){self.day=(self.day-7).max(4);self.id.clear();}
                 ui.strong(&msk(self.day*DAY)[..10]);
                 if ui.button("›").clicked(){self.day+=7;self.id.clear();}
@@ -103,7 +103,7 @@ impl Calendar {
                     action(ui,"Запланировать",cmd,json!({"action":"calendar","command":{"kind":"plan","title":self.title.trim(),"starts":starts,"roles":roles,"advertise":self.advertise}}));
                 }else{ui.small("Укажите будущее время, название и разные роли.");}
             });
-            let right=&mut cols[1];let Some(op)=events.iter().find(|op|txt(op,"id")==self.id) else{right.heading("Свободный день");return;};
+            let right=&mut *ui;let Some(op)=events.iter().find(|op|txt(op,"id")==self.id) else{right.heading("Свободный день");return;};
             let id=&op["id"];right.small(format!("{} МСК",msk(op["starts"].as_i64().unwrap_or_default())));right.heading(txt(op,"title"));right.label(format!("Организатор · {}",txt(op,"owner")));right.separator();
             right.strong("Выберите роль");
             for (name,max) in op["roles"].as_object().into_iter().flatten(){let n=max.as_u64().unwrap_or_default();let free=op["openings"][name].as_u64().unwrap_or_default();right.selectable_value(&mut self.role,name.clone(),format!("{name}    {} / {n}",n.saturating_sub(free)));}

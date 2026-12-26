@@ -27,6 +27,9 @@ impl std::fmt::Debug for Channel {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Metrics {
+    character: Option<String>,
+    health: Option<u8>,
+    seat: Option<String>,
     ship: Option<String>,
     role: Option<String>,
     shields: Option<u8>,
@@ -39,8 +42,17 @@ impl Metrics {
         self.ship
             .iter()
             .chain(self.place.iter())
+            .chain(self.character.iter())
             .all(|s| !s.is_empty() && s.chars().count() <= 120 && !s.chars().any(char::is_control))
             && self.role.as_deref().is_none_or(|r| matches!(r, "pilot" | "gunner" | "crew"))
+            && self.seat.as_deref().is_none_or(|v| matches!(v, "foot" | "ship" | "vehicle" | "turret"))
+            && self.health.is_none_or(|n| n <= 100)
+            && (self.seat.as_deref() != Some("foot")
+                || (self.ship.is_none()
+                    && self.hull.is_none()
+                    && self.shields.is_none()
+                    && self.role.is_none()
+                    && self.speed.is_none()))
             && self.shields.is_none_or(|n| n <= 100)
             && self.hull.is_none_or(|n| n <= 100)
     }
@@ -129,4 +141,23 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
         })
         .collect();
     Response::json(200, &json!({"grant":grant,"location":location,"members":members}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn party_metrics_validate_health_context_and_name() {
+        let valid = |v| serde_json::from_value::<Metrics>(v).is_ok_and(|m| m.valid());
+        assert!(valid(json!({"seat":"foot","health":0,"character":"Mira"})));
+        assert!(valid(json!({"ship":"Cutter","hull":0})));
+        for data in [
+            json!({"health":101}),
+            json!({"seat":"foot","hull":100}),
+            json!({"seat":"maybe"}),
+            json!({"character":"a\nb"}),
+        ] {
+            assert!(!valid(data));
+        }
+    }
 }

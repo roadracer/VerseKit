@@ -628,3 +628,8 @@ MedPen: травмы остались = MedPen: injuries remain
 Не удалось сохранить файл = Could not save the file
 Не удалось открыть окно выбора файла = Could not open the file dialog
 В этом файле нет пресетов HoboKit = This file has no HoboKit presets
+
+Пати = Party
+Состав = Roster
+Голограмма пати = Party hologram
+Управление пати = Party controls

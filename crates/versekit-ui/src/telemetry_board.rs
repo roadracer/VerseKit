@@ -300,8 +300,20 @@ impl TelemetryBoard {
             Some(Reading::Choice("tm_c_besatzung")) => Some("crew"),
             _ => None,
         };
-        let metrics = json!({"ship":text("schiff_klasse"),"role":role,"shields":percent("schilde"),
-            "hull":percent("zustand"),"speed":number("tempo").filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
+        let motion = state.read_key("fortbewegung", now);
+        let foot = matches!(motion, Some(Reading::Choice("tm_c_zu_fuss" | "tm_c_eva")));
+        let seat = match (foot, versekit_core::streamdeck::Seat::of(&state, now)) {
+            (true, _) => Some("foot"),
+            (_, Some(versekit_core::streamdeck::Seat::Gunner)) => Some("turret"),
+            (_, Some(versekit_core::streamdeck::Seat::Ground)) => Some("vehicle"),
+            (_, Some(versekit_core::streamdeck::Seat::Ship)) => Some("ship"),
+            _ => None,
+        };
+        let aboard = seat.is_some() && !foot;
+        let metrics = json!({"character":text("spielername"),"health":percent("gesundheit"),"seat":seat,
+            "ship":aboard.then(||text("schiff_klasse")).flatten(),"role":aboard.then_some(role).flatten(),
+            "shields":aboard.then(||percent("schilde")).flatten(),
+            "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
             "place":if place {text("ort")} else {None}});
         if metrics.as_object().is_some_and(|v| v.values().any(|n| !n.is_null())) { metrics } else { Json::Null }
     }
