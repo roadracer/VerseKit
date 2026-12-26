@@ -2448,7 +2448,7 @@ impl SamplePage {
                     (0, 1) => {
                         row.add(widgets::Toggle::new(main_at_start, scheme));
                     }
-                    // The page the window starts with: the overview or any page of the menu.
+                    // The page the window starts with: the telemetry, the overview or any page of the menu.
                     (0, 2) => {
                         let shown = start_choices
                             .iter()
@@ -4086,7 +4086,8 @@ impl SamplePage {
     /// What the choice of the start page offers: (page key, words), the overview first, then every page of the menu
     /// that is shown, each with its group in front.
     fn start_choices(&self) -> Vec<(String, String)> {
-        let mut choices = vec![(String::new(), t("hf_uebersicht"))];
+        let overview = "hf_uebersicht";
+        let mut choices = vec![(String::new(), t("hf_telemetrie")), (overview.to_string(), t(overview))];
         for (group, pages) in NAV {
             for (page, _) in pages.iter().filter(|(page, _)| !self.page_hidden(page)) {
                 choices.push((page.to_string(), format!("{} › {}", t(group), t(page))));
@@ -4096,13 +4097,14 @@ impl SamplePage {
     }
 
     /// The window starts on the page chosen in the settings while that page is in the menu and shown, else on the
-    /// overview.
+    /// telemetry; the overview is a choice of its own.
     fn apply_start_page(&mut self) {
         // A start page taken out of the menu is its successor.
         if let Some(successor) = Self::successor_of(&self.start_page) {
             let old = std::mem::replace(&mut self.start_page, successor.to_string());
             self.show_view_of(&old);
         }
+        self.overview_tiles |= self.start_page == "hf_uebersicht";
         let known = NAV.iter().any(|(_, pages)| pages.iter().any(|(page, _)| *page == self.start_page));
         if known && !self.page_hidden(&self.start_page) {
             self.page.clone_from(&self.start_page);
