@@ -2764,8 +2764,10 @@ fn arrow_button(ui: &mut Ui, scheme: &Scheme, icon: &str, hint: &str, enabled: b
     response.on_hover_cursor(CursorIcon::NotAllowed).on_hover_text(hint)
 }
 
-/// Height of the head and the foot bar of the window.
+/// Height of the title bar.
 pub const BAR_HEIGHT: f32 = 30.0;
+/// The footer leaves the full button height available for clicks.
+pub const FOOT_HEIGHT: f32 = 22.0;
 /// Size of the symbol in a [`bar_action`].
 const BAR_ICON: f32 = 14.0;
 
@@ -2806,7 +2808,7 @@ pub fn bar_action(
     let alarm = alarm.into();
     let font = TextStyle::Small.resolve(ui.style());
     let word = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size();
-    let size = vec2(6.0 + BAR_ICON + 5.0 + word.x + 6.0, BAR_HEIGHT - 8.0);
+    let size = vec2(6.0 + BAR_ICON + 5.0 + word.x + 6.0, FOOT_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let tone = if alarm == Alarm::Loud {
@@ -2862,7 +2864,8 @@ pub fn foot_bar(
     activity: Option<&Activity>,
     actions: impl FnOnce(&mut Ui),
 ) -> (Response, Rect) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), BAR_HEIGHT), Sense::hover());
+    let height = FOOT_HEIGHT.max(ui.text_style_height(&TextStyle::Small) + 4.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, color(scheme.bar));
     let inner = rect.shrink2(vec2(8.0, 0.0));
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
@@ -4328,49 +4331,6 @@ pub fn folder_field_events(ui: &mut Ui, scheme: &Scheme, path: &mut String, word
     events
 }
 
-/// Heights the community mark is prepared in
-/// (`assets/community/<n>.png`, white on clear, from the CIG fan kit).
-pub const COMMUNITY_SIZES: [u32; 7] = [64, 80, 96, 112, 128, 160, 200];
-
-/// The biggest prepared size in screen pixels that is not taller than
-/// `pixels` (the smallest when none fits): the mark is never scaled up.
-pub fn community_size(pixels: f32) -> u32 {
-    COMMUNITY_SIZES.iter().rev().copied().find(|&s| s as f32 <= pixels).unwrap_or(COMMUNITY_SIZES[0])
-}
-
-/// Height in points the mark takes for at most `height` points: chosen in
-/// screen pixels, so with Windows scaling above 100 % it stays sharp.
-pub fn community_height(height: f32, pixels_per_point: f32) -> f32 {
-    community_size(height * pixels_per_point) as f32 / pixels_per_point
-}
-
-/// The community mark: white, a picture and no link, at most `height` points
-/// tall. It is drawn pixel for pixel on the pixel grid; a prepared size is
-/// never stretched, else it blurs at high resolutions.
-pub fn community_mark(ui: &mut Ui, _scheme: &Scheme, height: f32) -> Response {
-    use egui::emath::GuiRounding as _;
-    let pixels_per_point = ui.ctx().pixels_per_point();
-    let size = community_size(height * pixels_per_point);
-    let bytes: &'static [u8] = match size {
-        64 => include_bytes!("../../../assets/community/64.png"),
-        80 => include_bytes!("../../../assets/community/80.png"),
-        96 => include_bytes!("../../../assets/community/96.png"),
-        112 => include_bytes!("../../../assets/community/112.png"),
-        128 => include_bytes!("../../../assets/community/128.png"),
-        160 => include_bytes!("../../../assets/community/160.png"),
-        _ => include_bytes!("../../../assets/community/200.png"),
-    };
-    let points = Vec2::splat(size as f32 / pixels_per_point);
-    let (rect, response) = ui.allocate_exact_size(points, Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let exact = Rect::from_min_size(rect.min.round_to_pixels(pixels_per_point), points);
-        egui::Image::from_bytes(format!("bytes://community/{size}.png"), bytes)
-            .tint(Color32::WHITE)
-            .paint_at(ui, exact);
-    }
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4793,6 +4753,7 @@ mod tests {
         frame(&ctx, sized(egui::RawInput::default()), &mut draw);
         frame(&ctx, sized(egui::RawInput::default()), &mut draw);
         let (bar, report, news, _, status) = *state.borrow();
+        assert!(bar.height() < BAR_HEIGHT && report.height() >= FOOT_HEIGHT, "compact bar with full click targets");
         assert!(bar.contains_rect(report) && bar.contains_rect(news), "actions inside the bar");
         assert!(status.right() < news.left(), "the long text at the left runs under the actions: {status:?} {news:?}");
         assert!(bar.right() - report.right() <= 10.0, "„Fehler melden“ at the right edge");

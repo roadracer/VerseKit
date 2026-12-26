@@ -1643,7 +1643,7 @@ impl SamplePage {
             history: widgets::History::new(""),
             tile_overflow: 0.0,
             frame_overflow: 0.0,
-            frame_extra: 2.0 * widgets::BAR_HEIGHT + 16.0,
+            frame_extra: widgets::BAR_HEIGHT + widgets::FOOT_HEIGHT + 16.0,
             frame_overflow_y: 0.0,
             gpu: true,
             gpu_started: true,
@@ -5759,14 +5759,6 @@ impl SamplePage {
     fn window_frame(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
         use versekit_core::language::t;
         let height = self.frame_height;
-        // The foot of the navigation: three rows of buttons and the community
-        // mark, about four and a half lines tall like in 4.12. In a low window
-        // the third button stands beside the mark instead of above it.
-        let line = ui.text_style_height(&egui::TextStyle::Body);
-        let mark_wanted = line * 4.5;
-        let mark_height = widgets::community_height(mark_wanted, ui.ctx().pixels_per_point());
-        let button_height = line.max(widgets::BUTTON_ICON_SIZE) + 16.0;
-        let discord = t("hf_discord");
         let filter = self.nav_filter.clone();
         let filtering = !filter.trim().is_empty();
         // A search is counted once when a word comes into the empty filter, never the word; emptied, the next
@@ -5811,8 +5803,6 @@ impl SamplePage {
             self.channel_strip(ui, scheme);
             let folded = self.telemetry.desk.menu_folded();
             let side = if folded { 56.0 } else { 220.0_f32.min(ui.available_width() * 0.45) };
-            let tall_foot = 3.0 * button_height + mark_height + 28.0;
-            let low_foot = 2.0 * button_height + mark_height + 24.0;
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
@@ -5880,8 +5870,21 @@ impl SamplePage {
                         }
                     }
                 }
-                let low = nav.available_height() - tall_foot < 60.0;
-                let rest = (nav.available_height() - if low { low_foot } else { tall_foot }).max(60.0);
+                // Keep the links at the bottom, even when the launcher is unavailable.
+                let found = self.store.as_ref().map(|store| self.start_look.poll(&store.paths, false));
+                if found.as_ref().is_some_and(|f| !f.looked) {
+                    nav.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                let now = nav.input(|i| i.time);
+                if self.starting.is_some_and(|(since, handed)| handed && now - since >= START_SHOWN) {
+                    self.starting = None;
+                }
+                let launch = self.starting.is_some() || found.as_ref().is_none_or(|f| f.starter);
+                let row_height = nav.text_style_height(&egui::TextStyle::Button).max(widgets::BUTTON_ICON_SIZE) + 16.0;
+                let gap = 4.0;
+                let foot = row_height + if launch { row_height + gap } else { 0.0 };
+                let bottom = nav.max_rect().bottom();
+                let rest = (nav.available_height() - foot - gap - nav.spacing().item_spacing.y).max(0.0);
                 let area =
                     egui::ScrollArea::vertical().id_salt("navigation").max_height(rest).auto_shrink([false, false]);
                 let real = self.real();
@@ -6025,24 +6028,16 @@ impl SamplePage {
                         }
                     }
                 });
-                nav.add_space(4.0);
-                // On every page, in the accent: the launcher, below it Discord and
-                // GitHub over the whole width, then the community mark.
-                // On real data only while a way to start the game is known (looked up in a thread of its own):
-                // a button that does nothing is worse than none. The sample page shows it as an example.
-                let found = self.store.as_ref().map(|store| self.start_look.poll(&store.paths, false));
-                if found.as_ref().is_some_and(|f| !f.looked) {
-                    nav.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                }
-                // A start handed over keeps the spinner a few seconds: the launcher takes that long to show its window.
-                let now = nav.input(|i| i.time);
-                if self.starting.is_some_and(|(since, handed)| handed && now - since >= START_SHOWN) {
-                    self.starting = None;
-                }
+                let foot_rect = egui::Rect::from_min_size(egui::pos2(top.x, bottom - foot), egui::vec2(side, foot));
+                let mut nav = nav.new_child(egui::UiBuilder::new().max_rect(foot_rect));
+                nav.spacing_mut().item_spacing = egui::Vec2::splat(gap);
                 if self.starting.is_some() {
-                    widgets::loading(&mut nav, scheme, &t("s_sp_start_lauft"));
+                    nav.allocate_ui(egui::vec2(side, row_height), |row| {
+                        row.set_min_height(row_height);
+                        widgets::loading(row, scheme, &t("s_sp_start_lauft"));
+                    });
                     nav.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                } else if found.as_ref().is_none_or(|f| f.starter) {
+                } else if launch {
                     let start = t("s_sp_start_knopf");
                     let launch = widgets::Button::new(&start, ButtonKind::Strong, scheme).icon("rocket").wide();
                     if nav.add(launch).clicked() && self.loading.is_none() {
@@ -6064,38 +6059,20 @@ impl SamplePage {
                         }
                     }
                 }
-                nav.add_space(4.0);
-                // The links: the notice that the browser opens, then the address.
-                let discord = widgets::Button::new(&discord, ButtonKind::Normal, scheme).icon("discord");
-                let discord_clicked = nav.add(discord.wide().wrapping()).clicked();
-                nav.add_space(4.0);
-                // The page of the project, where a star can be given: three in a row would be cut off.
-                let github_word = t("hf_github");
-                let github =
-                    widgets::Button::new(&github_word, ButtonKind::Normal, scheme).icon("star").wide().wrapping();
-                // The community mark below or beside it: a picture, no link.
-                let (github_clicked, mark) = if low {
-                    nav.horizontal(|row| {
-                        let width = side - mark_height - row.spacing().item_spacing.x;
-                        let layout = egui::Layout::left_to_right(egui::Align::Center);
-                        let clicked = row
-                            .allocate_ui_with_layout(egui::vec2(width, mark_height), layout, |cell| {
-                                cell.set_width(width);
-                                cell.add_sized([width, button_height], github)
-                                    .on_hover_text(t("hf_github_tipp"))
-                                    .clicked()
-                            })
-                            .inner;
-                        (clicked, widgets::community_mark(row, scheme, mark_wanted))
-                    })
-                    .inner
-                } else {
-                    let clicked = nav.add(github).on_hover_text(t("hf_github_tipp")).clicked();
-                    nav.add_space(6.0);
-                    (clicked, nav.vertical_centered(|nav| widgets::community_mark(nav, scheme, mark_wanted)).inner)
-                };
-                let _ = mark;
-                let now = nav.input(|i| i.time);
+                let (discord_clicked, github_clicked) = nav.columns(2, |cols| {
+                    let link = |col: &mut egui::Ui, icon, key| {
+                        let label = t(key);
+                        let mut button = widgets::Button::new(&label, ButtonKind::Normal, scheme).wide();
+                        if widgets::icon_button_size(col, scheme, ButtonKind::Normal, &label).x <= col.available_width()
+                        {
+                            button = button.icon(icon);
+                        }
+                        col.add(button)
+                    };
+                    let discord = link(&mut cols[0], "discord", "hf_discord");
+                    let github = link(&mut cols[1], "star", "hf_github").on_hover_text(t("hf_github_tipp"));
+                    (discord.clicked(), github.clicked())
+                });
                 if github_clicked {
                     self.follow_link(now, versekit_core::hobosec::REPOSITORY, "hf_github_auf");
                 }
@@ -13069,24 +13046,6 @@ mod tests {
         let texts = shown(&ctx, &mut page);
         assert!(texts.iter().any(|x| *x == t("kein_katalog")), "{texts:?}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The community mark is chosen in screen pixels: with Windows scaling it
-    /// takes a bigger prepared size and stays the same size on screen, never
-    /// stretched.
-    #[test]
-    fn community_mark_stays_sharp_when_scaled() {
-        assert_eq!(widgets::community_size(72.0), 64);
-        assert_eq!(widgets::community_size(144.0), 128);
-        assert_eq!(widgets::community_height(72.0, 1.0), 64.0);
-        assert_eq!(widgets::community_height(72.0, 2.0), 64.0);
-        assert_eq!(widgets::community_height(72.0, 1.5), 96.0 / 1.5);
-        for pixels_per_point in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
-            let points = widgets::community_height(72.0, pixels_per_point);
-            let pixels = points * pixels_per_point;
-            assert!(widgets::COMMUNITY_SIZES.contains(&(pixels.round() as u32)), "{pixels_per_point}: {pixels}");
-            assert!(points <= 72.0 + 0.01, "{pixels_per_point}: {points}");
-        }
     }
 
     /// Every page that waits for a reading of the game archive shows its data, so it marks those of a test channel.
