@@ -1512,3 +1512,67 @@ fn a_condition_hides_its_tile_while_the_game_says_otherwise() {
     assert_eq!((names.len(), told), (1, 0), "old words neither show a tile nor tell a state: {names:?}");
     set_thread_language(Choice::De);
 }
+
+/// Several tiles are picked from the window of the first one with plain clicks; what is done to them, and any other
+/// change, goes back and on with the buttons and the keys, down to how it was when the window opened.
+#[test]
+fn picked_tiles_change_together_and_every_change_goes_back() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    for key in ["tempo", "@v_lights", "schilde"] {
+        assert!(board.board.presets[at].show(key));
+    }
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        (0..4).for_each(|_| drop(frame(&ctx, board, Vec::new())));
+        // Changes this close to each other would count as one.
+        std::thread::sleep(std::time::Duration::from_millis(420));
+        frame(&ctx, board, Vec::new())
+    };
+    let place = |nodes: &[(Role, String, egui::Pos2)], label: &str| {
+        find(nodes, Role::Button, label).unwrap_or_else(|| panic!("{label} in {nodes:?}"))
+    };
+    let title = |board: &TelemetryBoard, id: &str| {
+        let tile = board.board.presets[at].tile(id).expect("a tile");
+        format!("{}, {} × {}", tile.title(), tile.cells.0, tile.cells.1)
+    };
+    let nodes = show(&mut board, Vec::new());
+    let first = board.board.presets.clone();
+    assert!(find(&nodes, Role::Button, &t("tm_rueckgaengig")).is_none(), "nothing to take back yet");
+    let (tempo, lights) = (title(&board, "tempo"), title(&board, "@v_lights"));
+    let nodes = show(&mut board, click(place(&nodes, &tempo)));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_aw_mehr"))));
+    assert_eq!((board.editing.clone(), board.picked.ids.len()), (None, 1));
+    show(&mut board, click(place(&nodes, &lights)));
+    let nodes = show(&mut board, Vec::new());
+    assert_eq!((board.editing.clone(), board.picked.ids.len()), (None, 2));
+
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_ed_in_neue"))));
+    let grouped = board.board.presets.clone();
+    assert_eq!(grouped[at].tiles[0].inside.len(), 2);
+    show(&mut board, click(place(&nodes, &t("tm_ed_weg"))));
+    let removed = board.board.presets.clone();
+    assert_eq!(removed[at].tiles.len(), 1);
+
+    let ctrl = egui::Modifiers::COMMAND;
+    show(&mut board, press_key(egui::Key::Z, ctrl));
+    assert_eq!(board.board.presets, grouped);
+    show(&mut board, press_key(egui::Key::Y, ctrl));
+    assert_eq!(board.board.presets, removed);
+    let nodes = show(&mut board, press_key(egui::Key::Z, ctrl));
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_rueckgaengig"))));
+    assert_eq!(board.board.presets, first);
+    show(&mut board, click(place(&nodes, &t("tm_wiederholen"))));
+    let nodes = show(&mut board, press_key(egui::Key::Z, ctrl | egui::Modifiers::SHIFT));
+    assert_eq!(board.board.presets, removed);
+    let nodes = show(&mut board, click(place(&nodes, &t("tm_alles_zurueck"))));
+    assert_eq!(board.board.presets, first);
+    show(&mut board, click(place(&nodes, &t("tm_rueckgaengig"))));
+    assert_eq!(board.board.presets, removed);
+    set_thread_language(Choice::De);
+}

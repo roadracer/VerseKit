@@ -48,7 +48,9 @@ use versekit_core::telemetry::{Link, Reader, State};
 use versekit_core::theme::{Color, Scheme};
 
 mod editor;
+mod history;
 mod passphrase_card;
+mod selection;
 mod tabs;
 
 use crate::control_tile::{self, Reach};
@@ -100,6 +102,10 @@ pub struct TelemetryBoard {
     name_wanted: bool,
     /// The tile whose window is open.
     editing: Option<String>,
+    /// The tiles picked, for what is done to several at once.
+    picked: selection::Picked,
+    /// What was changed on the presets, to take it back.
+    history: history::History,
     /// The windows of the groups on the sample, which keeps its changes to itself.
     sample_windows: Panes,
     /// The tab of the overlay in the settings, moved along when the presets changed their places, and the frame it
@@ -153,6 +159,8 @@ impl TelemetryBoard {
             settings_open: false,
             name_wanted: false,
             editing: None,
+            picked: Default::default(),
+            history: Default::default(),
             sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
@@ -196,6 +204,8 @@ impl TelemetryBoard {
             settings_open: false,
             name_wanted: false,
             editing: None,
+            picked: Default::default(),
+            history: Default::default(),
             sample_windows: Panes::default(),
             overlay_tab: None,
             last_overlay_tab: None,
@@ -339,6 +349,7 @@ impl TelemetryBoard {
         crate::projection::wear(ui.ctx(), &self.outfit.lock().unwrap_or_else(PoisonError::into_inner));
         // One card for the whole board: its tiles stand apart from the tiles of the overview below. The cells of the
         // board are room the tiles are dragged into and grown over, so the card is noted as a board.
+        self.edit_row(ui, scheme);
         let shown = widgets::card(ui, scheme, |ui| {
             ui.set_width(ui.available_width());
             self.body(ui, scheme, texts, &state, &body, now, live);
@@ -375,7 +386,9 @@ impl TelemetryBoard {
         let free_window = if self.editing.is_some() { self.board.free_window() } else { 0 };
         let Some(preset) = self.board.presets.get_mut(chosen) else { return };
         // A value the game does not send shows no tile while the switch leaves those out; it stays on the preset.
-        let drawing = editor::Drawing { scheme, texts, state, now, live, hide_empty, limits: self.limits };
+        let picked = &self.picked.ids;
+        let drawing = editor::Drawing { scheme, texts, state, now, live, hide_empty, picked, limits: self.limits };
+        let mut placed = Vec::new();
         let empty = if preset.tiles.is_empty() {
             Some("tm_leer")
         } else if !preset.tiles.iter().any(|tile| drawing.shows(tile)) {
@@ -388,8 +401,13 @@ impl TelemetryBoard {
             // What the board changed: order, sizes, hidden values, the groups.
             let drawn = drawing.board(ui, &salt, &preset.tiles, texts, card_size, editor::BOARD_CELL);
             preset.tiles = drawn.tiles;
-            if drawn.asked.is_some() {
-                self.editing = drawn.asked;
+            if let Some(id) = drawn.asked {
+                // With one picked, or with Ctrl, a click picks; else it opens the window of the tile.
+                if !self.picked.ids.is_empty() || ui.input(|input| input.modifiers.command) {
+                    self.picked.toggle(id);
+                } else {
+                    self.editing = Some(id);
+                }
             }
         }
         if let Some(key) = empty {
@@ -397,9 +415,14 @@ impl TelemetryBoard {
         }
         if let Some(id) = self.editing.take() {
             let paths = self.paths.as_ref().filter(|_| self.saves);
-            let mut places = editor::Places { paths, sample: &mut self.sample_windows, free: free_window };
+            let mut places = editor::Places::new(paths, &mut self.sample_windows, free_window);
             self.editing = editor::window(ui.ctx(), scheme, preset, &id, &mut places);
+            if places.pick {
+                self.picked.toggle(id);
+            }
+            placed = places.changed;
         }
+        self.history.look(&self.board.presets, chosen, placed, now);
         if let Some(size) = card_size {
             let limits = self.limits;
             let rect = egui::Rect::from_min_size(origin, size);

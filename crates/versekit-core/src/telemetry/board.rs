@@ -491,6 +491,24 @@ fn known(key: &str) -> bool {
     catalog::entry(key).is_some() || controls::of_key(key).is_some()
 }
 
+/// What several tiles are made alike in ([`Preset::make_alike`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alike {
+    Width,
+    Height,
+    /// They stand side by side.
+    Together,
+}
+
+/// Where the preset at `place` of `before` stands in `after`; the nearest place where it is gone.
+pub fn place_kept(before: &[Preset], after: &[Preset], place: usize) -> usize {
+    let same = before.get(place).and_then(|preset| {
+        // Unchanged in its place it is that one, although another looks the same.
+        if after.get(place) == Some(preset) { Some(place) } else { after.iter().position(|other| other == preset) }
+    });
+    same.unwrap_or(place).min(after.len().saturating_sub(1))
+}
+
 /// One tab: a name and the values it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
@@ -682,6 +700,41 @@ impl Preset {
         Some(tile)
     }
 
+    /// Makes the tiles `ids` like the first of them, or puts them side by side after it. Tiles of another group than
+    /// the first stay where they are; a pinned one stays as it is.
+    pub fn make_alike(&mut self, ids: &[String], what: Alike) {
+        let Some((first, rest)) = ids.split_first() else { return };
+        let Some(cells) = self.tile(first).map(|tile| tile.cells) else { return };
+        let mut beside = 0;
+        for id in rest {
+            if self.tile(id).is_none_or(|tile| tile.pinned) {
+                continue;
+            }
+            match what {
+                Alike::Width | Alike::Height => {
+                    if let Some(tile) = self.tile_mut(id) {
+                        tile.cells =
+                            if what == Alike::Width { (cells.0, tile.cells.1) } else { (tile.cells.0, cells.1) };
+                    }
+                }
+                Alike::Together => {
+                    let (Some((home, _)), Some((group, _))) = (self.place(first), self.place(id)) else { continue };
+                    if home != group {
+                        continue;
+                    }
+                    let Some(tile) = self.take(id) else { continue };
+                    let Some((group, place)) = self.place(first) else { continue };
+                    let list = match group.and_then(|group| self.tiles.get_mut(group)) {
+                        Some(group) => &mut group.inside,
+                        None => &mut self.tiles,
+                    };
+                    beside += 1;
+                    list.insert((place + beside).min(list.len()), tile);
+                }
+            }
+        }
+    }
+
     /// Adds a value or a button at the end; `false` when it is already there or not known.
     pub fn show(&mut self, key: &str) -> bool {
         if self.contains(key) || !known(key) || !self.has_room(1) {
@@ -830,6 +883,39 @@ impl Board {
             }
         }
         Board::with(presets, removed)
+    }
+
+    /// Moves the tiles `ids` of the preset at `from` to the end of the one at `to`, or copies them (`keep`), each group
+    /// with all it holds; the ids they have there. One without room there stays.
+    pub fn send(&mut self, from: usize, ids: &[String], to: usize, keep: bool) -> Vec<String> {
+        let mut new = Vec::new();
+        if from == to || to >= self.presets.len() {
+            return new;
+        }
+        for id in ids {
+            let Some(tile) = self.presets.get(from).and_then(|preset| preset.tile(id)).cloned() else { continue };
+            let window = tile.window;
+            let Some(mut copy) = self.presets[to].numbered(tile) else { continue };
+            if !keep {
+                copy.window = window;
+                self.presets[from].hide(id);
+            }
+            new.push(copy.id());
+            self.presets[to].tiles.push(copy);
+        }
+        new
+    }
+
+    /// Takes over other presets of the same player, as a step back has them; a shipped one gone with it is removed.
+    pub fn replace(&mut self, presets: Vec<Preset>) {
+        let before = std::mem::replace(&mut self.presets, presets);
+        for kind in before.into_iter().map(|preset| preset.kind).filter(|kind| *kind != Kind::Own) {
+            if !self.removed.contains(&kind) && !self.presets.iter().any(|preset| preset.kind == kind) {
+                self.removed.push(kind);
+            }
+        }
+        let presets = &self.presets;
+        self.removed.retain(|kind| !presets.iter().any(|preset| preset.kind == *kind));
     }
 
     /// The first number no group has for its window.

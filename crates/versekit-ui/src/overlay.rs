@@ -507,6 +507,8 @@ pub struct Output {
     pub put_back: bool,
     /// The window of a group: the player begins or ends placing the windows of the groups.
     pub edit_groups: bool,
+    /// The window of a group goes back to where it stood before the last move.
+    pub undo_place: bool,
 }
 
 impl Output {
@@ -2306,7 +2308,8 @@ pub fn show_group(ui: &mut Ui, view: &View, frame: &GroupFrame) -> Output {
             if frame.editing { ("check", t("ov_gruppe_fertig")) } else { ("pencil", t("ov_gruppe_ordnen")) };
         out.edit_groups = button(ui, spot(0.0), icon, &meaning, &mut out);
         if frame.editing {
-            out.put_back = button(ui, spot(1.0), "undo-2", &t("ov_gruppe_zurueck"), &mut out);
+            out.put_back = button(ui, spot(1.0), "log-in", &t("ov_gruppe_zurueck"), &mut out);
+            out.undo_place = button(ui, spot(2.0), "undo-2", &t("ov_gruppe_platz"), &mut out);
         }
     }
     if moves {

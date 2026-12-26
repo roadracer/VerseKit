@@ -20,6 +20,7 @@
 
 use std::time::Instant;
 
+use super::history::Placed;
 use egui::{RichText, Sense, Ui, Vec2, pos2, vec2};
 use versekit_core::language::{Arg, t, tf};
 use versekit_core::overlay::{GRID, Rect};
@@ -54,6 +55,8 @@ pub(super) struct Drawing<'a> {
     pub live: bool,
     /// A value the game does not send shows no tile.
     pub hide_empty: bool,
+    /// The tiles picked, framed.
+    pub picked: &'a std::collections::BTreeSet<String>,
     pub limits: Limits,
 }
 
@@ -89,6 +92,12 @@ impl Drawing<'_> {
         let mut asked = None;
         let mut add = |ui: &mut Ui, id: &str| {
             let Some(tile) = find(id) else { return };
+            if self.picked.contains(id) {
+                let line = egui::Stroke::new(3.0, color(self.scheme.accent));
+                let frame = ui.max_rect().expand(5.0);
+                let painter = ui.painter().with_clip_rect(ui.clip_rect().expand(8.0));
+                painter.rect_stroke(frame, crate::control_radius(self.scheme), line, egui::StrokeKind::Inside);
+            }
             if tile.is_group() {
                 let (fold, drawn) = self.group(ui, salt, tile);
                 let tiles = drawn.map(|drawn| {
@@ -230,9 +239,30 @@ pub(super) struct Places<'a> {
     pub sample: &'a mut Panes,
     /// A number no group has yet.
     pub free: u16,
+    /// What was changed: the number, the place before and the one after.
+    pub changed: Vec<Placed>,
+    /// The player wants to pick several tiles, this one first.
+    pub pick: bool,
 }
 
-impl Places<'_> {
+impl<'a> Places<'a> {
+    pub fn new(paths: Option<&'a Paths>, sample: &'a mut Panes, free: u16) -> Places<'a> {
+        Places { paths, sample, free, changed: Vec::new(), pick: false }
+    }
+
+    /// Puts a window back where it was; one that had no place goes into the overlay.
+    pub fn set_back(&mut self, number: u16, window: Option<Window>) {
+        let window = window.or_else(|| self.get(number).map(|now| Window { out: false, ..now }));
+        if let Some(window) = window {
+            self.write(number, window);
+        }
+    }
+
+    fn put(&mut self, number: u16, window: Window) {
+        self.changed.push((number, self.get(number), window));
+        self.write(number, window);
+    }
+
     fn get(&self, number: u16) -> Option<Window> {
         match self.paths {
             Some(paths) => Panes::read(paths).group(number),
@@ -240,7 +270,7 @@ impl Places<'_> {
         }
     }
 
-    fn put(&mut self, number: u16, window: Window) {
+    fn write(&mut self, number: u16, window: Window) {
         match self.paths {
             Some(paths) => {
                 paths.set_setting(&group_key(number), window.value());
@@ -300,6 +330,7 @@ enum Act {
     Into(String),
     Out,
     Apart,
+    Pick,
     Hide,
     Remove,
 }
@@ -365,6 +396,7 @@ pub(super) fn window(
                             button("log-out", t("tm_ed_heraus"), Act::Out);
                         }
                     }
+                    button("list-checks", t("tm_aw_mehr"), Act::Pick);
                     button("eye-off", t("tm_ed_verstecken"), Act::Hide);
                     button("trash-2", t("tm_ed_weg"), Act::Remove);
                 });
@@ -391,6 +423,10 @@ pub(super) fn window(
         }
         Some(Act::Apart) => {
             preset.ungroup(id);
+            None
+        }
+        Some(Act::Pick) => {
+            places.pick = true;
             None
         }
         Some(Act::Hide) => {

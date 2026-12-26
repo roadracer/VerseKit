@@ -49,6 +49,8 @@ pub struct Step {
     pub held: Option<&'static str>,
     /// The player begins or ends placing the windows of the groups.
     pub edit: bool,
+    /// Back to where the window stood before the last move.
+    pub undo: bool,
 }
 
 /// What the window holds while a drag runs.
@@ -191,7 +193,7 @@ impl PaneWindow {
             (drawn, ui.input(|i| i.pointer.primary_down()))
         });
         out.put_back = drawn.put_back;
-        out.edit = drawn.edit_groups;
+        (out.edit, out.undo) = (drawn.edit_groups, drawn.undo_place);
         out.preset = drawn.preset;
         (out.control, out.unlock, out.lock, out.held) = (drawn.control, drawn.unlock, drawn.lock_on, drawn.held);
         if let Some(p) = pointer {
