@@ -934,6 +934,7 @@ fn the_overview_says_how_the_update_stands_and_leads_to_the_update_page() {
     // No list of versions read yet: no row and no button.
     let (mut bench, dir) = offline_window("uebersicht-update", Vec::new());
     bench.page.open_overview();
+    bench.page.overview_tiles = true;
     bench.time = Some(1.0);
     let texts = bench.settle();
     assert!(!shows(&texts, &offered) && !shows(&texts, &button), "no row without a list: {texts:?}");

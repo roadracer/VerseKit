@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! How a press on the desk reaches the game: once, only by the hand of the player, and never for a button without a
 //! way. First through the telemetry, where the game takes the action itself; else with the key of the player, after

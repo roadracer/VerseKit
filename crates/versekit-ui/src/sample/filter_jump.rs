@@ -332,6 +332,7 @@ fn the_blueprint_tile_leads_to_the_own_account_while_blueprints_of_another_accou
     let title = t("s_uv_bauplaene");
     let click_tile = |window: &mut Window| {
         window.page.go_to("");
+        window.page.overview_tiles = true;
         let shapes = window.frames(8);
         let rect = text_rect(&shapes, &title, PAGE_LEFT).unwrap_or_else(|| panic!("{title} is not drawn"));
         let at = rect.center();

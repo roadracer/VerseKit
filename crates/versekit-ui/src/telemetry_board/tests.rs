@@ -1012,7 +1012,8 @@ fn with_the_telemetry_off_nothing_is_drawn_and_the_presets_are_saved_from_real_d
     }
     assert!(has_text(&nodes, &general), "with telemetry the tabs show");
     let values = board.setting_values();
-    assert_eq!(values.len(), 5);
+    assert_eq!(values.len(), 6);
+    assert_eq!(values[5].0, crate::desk::SETTING);
     assert_eq!(values[3], (board::SETTING_HIDE_EMPTY, Value::Bool(true)), "empty tiles hidden as shipped");
     assert_eq!(values[4], (board::SETTING_FOLLOW_SEAT, Value::Bool(true)), "the preset follows the seat as shipped");
     assert_eq!(values[0].0, board::SETTING);

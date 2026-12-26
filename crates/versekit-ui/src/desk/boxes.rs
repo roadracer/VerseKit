@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! What opens over the desk: menus, the window of elements, the settings of one element, the simulator and the short
 //! notes below.
@@ -19,6 +33,7 @@ use super::paint::{self, Push, Tints, Tool, faint, medium, semi, symbol, tint, w
 use super::raster::Wanted;
 use super::state::{Answer, BODY, Def, Item, data, def, defs, face_keys, known};
 use super::tabs::{AUTO, BASE, Room, min_of, rot_step};
+use super::words::{russian, tr};
 
 pub(super) enum Pop {
     None,
@@ -190,7 +205,7 @@ impl Desk {
             Do::Copy(at) => self.tabs.copy_tab(at),
             Do::Default(at) => {
                 let name = self.tabs.saved.tabs[at].name.clone();
-                self.tabs.to_default(at);
+                self.tabs.restore(at);
                 self.say_below(format!("Вкладка «{name}» возвращена по умолчанию"), true, env.now);
             }
             Do::Remove(at) => {
@@ -238,7 +253,7 @@ impl Desk {
         painter.add(shadow(rect, 8, 10, 30, 0xaa));
         paint::frame(&painter, rect, 8.0, t.text, Stroke::NONE);
         painter.galley(pos2(rect.left() + 16.0, rect.center().y - written.size().y / 2.0), written, ink);
-        ctx.accesskit_node_builder(Id::unique("desk-toast"), |node| node.set_label(text.as_str()));
+        ctx.accesskit_node_builder(Id::unique("desk-toast"), |node| node.set_label(&*tr(&text)));
         if undo {
             let place =
                 Rect::from_min_max(pos2(rect.right() - 16.0 - button + 12.0, rect.top()), rect.max - vec2(16.0, 0.0));
@@ -389,7 +404,7 @@ impl Desk {
             let edit = TextEdit::singleline(&mut picker.words)
                 .font(medium(14.0))
                 .text_color(t.text)
-                .hint_text(egui::RichText::new("Поиск").font(medium(14.0)).color(t.mute));
+                .hint_text(egui::RichText::new(tr("Поиск")).font(medium(14.0)).color(t.mute));
             let search = written(ui, field, edit, "Поиск элемента", t);
             if std::mem::take(&mut picker.first) {
                 search.request_focus();
@@ -433,7 +448,7 @@ impl Desk {
             let list = if words.is_empty() {
                 in_cat(&picker.cat)
             } else {
-                let hit = |d: &&Def| format!("{} {}", d.name, cat_name(d)).to_lowercase().contains(&words);
+                let hit = |d: &&Def| format!("{} {}", tr(&d.name), tr(cat_name(d))).to_lowercase().contains(&words);
                 defs().iter().filter(|d| !d.cat.is_empty()).filter(hit).collect()
             };
             let grouped = words.is_empty() && picker.cat == "decor";
@@ -481,7 +496,7 @@ impl Desk {
                     let id = ui.scope_id().with(("card", &d.id));
                     let response =
                         ui.interact(place, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, d.name.as_str()));
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(&d.name)));
                     let edge = if response.hovered() { t.acc } else { t.line };
                     let dim = if room.is_some() { 1.0 } else { 0.45 };
                     paint::frame(
@@ -816,7 +831,7 @@ impl Desk {
         }
         x += 42.0;
         for rate in [0.25, 0.5, 1.0, 2.0, 4.0] {
-            let text = format!("{rate}×").replace('.', ",");
+            let text = format!("{rate}×").replace('.', if russian() { "," } else { "." });
             let (response, width) = chip(ui, t, pos2(x, middle - 14.0), &text, self.sim.rate == rate);
             if response.clicked() {
                 self.sim.rate = rate;
@@ -1030,7 +1045,7 @@ fn written(ui: &mut Ui, rect: Rect, field: TextEdit, name: &str, t: &Tints) -> R
     let inner = Rect::from_center_size(rect.center(), vec2(rect.width() - 20.0, rect.height() - 4.0));
     let field = field.frame(egui::Frame::NONE).margin(egui::Margin::ZERO).align(egui::Align2::LEFT_CENTER);
     let response = ui.put(inner, field.desired_width(inner.width()).min_size(inner.size()));
-    let spoken = name.to_string();
+    let spoken = tr(name).to_string();
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(spoken));
     if response.has_focus() {
         let stroke = Stroke::new(2.0, t.acc);
@@ -1174,7 +1189,7 @@ impl Sheet<'_> {
                 let edge = Stroke::new(2.0, Color32::WHITE);
                 ui.painter().rect_stroke(rect, CornerRadius::same(4), edge, StrokeKind::Outside);
             }
-            if response.on_hover_text(word).clicked() {
+            if response.on_hover_text(tr(word)).clicked() {
                 self.set(key, color.map(Value::from));
             }
             x += 24.0;
@@ -1185,7 +1200,7 @@ impl Sheet<'_> {
         let response = paint::area(ui, ui.scope_id().with((name, "own")), rect, &format!("{name}: свой цвет"), t);
         let ring = Stroke::new(1.0, Color32::from_white_alpha(0x55));
         paint::frame(ui.painter(), rect.shrink(2.0), 2.0, own, ring);
-        if response.on_hover_text("Свой цвет").clicked() {
+        if response.on_hover_text(tr("Свой цвет")).clicked() {
             *self.open = if *self.open == Some(name) { None } else { Some(name) };
         }
         if *self.open == Some(name) {
@@ -1226,7 +1241,7 @@ impl Sheet<'_> {
         let place = self.row(ui, name, 30.0);
         let track = Rect::from_min_size(place.min, vec2(FIELD - 66.0, 30.0));
         let response = ui.interact(track, ui.scope_id().with(name), Sense::click_and_drag());
-        response.widget_info(|| WidgetInfo::slider(true, v, name));
+        response.widget_info(|| WidgetInfo::slider(true, v, tr(name)));
         let (from, to) = (track.left() + 8.0, track.right() - 8.0);
         let mut next = v;
         if (response.is_pointer_button_down_on() || response.clicked())
@@ -1256,7 +1271,7 @@ impl Sheet<'_> {
         paint::frame(ui.painter(), done, 4.0, t.acc, Stroke::NONE);
         ui.painter().circle_filled(knob, 8.0, if response.hovered() || response.dragged() { t.acc2 } else { t.acc });
         paint::focus_frame(ui, &response, t);
-        let text = format!("{next} {unit}").replace('.', ",");
+        let text = format!("{next} {unit}").replace('.', if russian() { "," } else { "." });
         write(ui.painter(), pos2(place.right(), middle), Align2::RIGHT_CENTER, &text, medium(13.0), t.text);
     }
 
@@ -1265,7 +1280,7 @@ impl Sheet<'_> {
         let place = Rect::from_min_size(pos2(self.left, self.y), vec2(314.0, 19.0));
         let response =
             ui.interact(place, ui.scope_id().with(name), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, name));
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, tr(name)));
         paint::focus_frame(ui, &response, t);
         let square = Rect::from_min_size(pos2(place.left() + 3.0, place.center().y - 6.5), vec2(13.0, 13.0));
         let (fill, edge) = if on { (t.acc, t.acc) } else { (t.field, t.line2) };
@@ -1387,7 +1402,7 @@ impl Sheet<'_> {
         if d.kind != "strip" {
             let place = self.row(ui, "Подпись", 32.0);
             paint::frame(ui.painter(), place, 6.0, t.field, Stroke::new(1.0, t.line2));
-            let hint = egui::RichText::new("Без подписи").font(medium(14.0)).color(t.mute);
+            let hint = egui::RichText::new(tr("Без подписи")).font(medium(14.0)).color(t.mute);
             let field =
                 TextEdit::singleline(label).char_limit(40).font(medium(14.0)).text_color(t.text).hint_text(hint);
             if written(ui, place, field, "Подпись", self.t).changed() {

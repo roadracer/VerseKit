@@ -164,7 +164,7 @@ pub fn read(file: &[u8]) -> Option<Model> {
 pub fn folders() -> Vec<PathBuf> {
     let named = crate::envvars::process_var(crate::envvars::ENV_HOLO).filter(|folder| !folder.is_empty());
     let beside = std::env::current_exe().ok().and_then(|program| Some(program.parent()?.join("holo")));
-    let data = PathBuf::from(crate::paths::global().app_folder()).join("holo");
+    let data = PathBuf::from(crate::paths::global().app_folder()).join(crate::hobokit_models::FOLDER);
     named.map(PathBuf::from).into_iter().chain(beside).chain([data]).collect()
 }
 

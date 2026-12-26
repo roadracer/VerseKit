@@ -30,6 +30,8 @@ use crate::{contract_log, widgets};
 
 /// The share of the sidebar's height the pages of an extension may take before they scroll.
 const SUB_LIST_SHARE: f32 = 0.4;
+/// Less room than this for the rest of the sidebar counts as a low window (points).
+const LOW_SIDEBAR: f32 = 240.0;
 
 impl SamplePage {
     /// Adds the pages of an extension: one fixed entry under the overview.
@@ -182,7 +184,10 @@ impl SamplePage {
         }
         if open {
             // The list never grows past a share of the sidebar: more pages scroll inside it.
-            let room = (nav.available_height() * SUB_LIST_SHARE).max(widgets::NAV_ROW_HEIGHT * 3.0);
+            // In a low window one row is left, or the buttons at the foot would be pushed out.
+            let least = if nav.available_height() < LOW_SIDEBAR { 1.0 } else { 3.0 };
+            let share = if least > 1.0 { nav.available_height() * SUB_LIST_SHARE } else { 0.0 };
+            let room = share.max(widgets::NAV_ROW_HEIGHT * least);
             let area =
                 egui::ScrollArea::vertical().id_salt("extension-pages").max_height(room).auto_shrink([false, true]);
             widgets::scroll_area(nav, scheme, area, |nav| {
@@ -781,6 +786,7 @@ pub(crate) mod tests {
         // The progress of a catalogue build is one for the whole process: a test of another page that builds one
         // would show its step in the foot bar of this window. This window is given "no build".
         page.catalog_watch.set(None);
+        page.overview_tiles = true;
         // A machine where the game is not in the process list: the log alone tells it then.
         page.game_process = |_| Some(false);
         let (width, height) = font_size::BASE_MIN_SIZE;

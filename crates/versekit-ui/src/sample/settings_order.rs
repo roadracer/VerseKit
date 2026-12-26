@@ -333,7 +333,7 @@ fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
         }
         assert!(bench.page.public_report.report().is_some(), "nothing is missing for sending");
         let details = bench.page.public_report.details().expect("the details");
-        assert!(details.starts_with("HoboKit ") && details.contains(&t("bf_h_system")), "{details}");
+        assert!(details.starts_with("HoboKit") && details.contains(&t("bf_h_system")), "{details}");
         bench.page.go_to("hf_verbindungen");
         let connection = bench.settle();
         assert!(shows(&connection, hobosec::NAME) && shows(&connection, hobosec::ORG), "{connection:?}");

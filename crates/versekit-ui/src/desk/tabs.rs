@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The tabs of the desk: what lies where, for which situation, and every change the player makes to it. Places and
 //! sizes are counted in steps of 10 mm; nothing here draws or reaches the game.
@@ -384,7 +398,7 @@ impl Tabs {
     }
 
     /// The whole tab with the layouts of its situations as it was shipped. Other tabs stay.
-    pub fn to_default(&mut self, at: usize) {
+    pub fn restore(&mut self, at: usize) {
         if !self.is_shipped(at) {
             return;
         }
@@ -777,7 +791,7 @@ mod tests {
         tabs.remove(&gone);
         let other = tabs.tab().items.len();
         tabs.choose(0);
-        tabs.to_default(0);
+        tabs.restore(0);
         assert_eq!(tabs.tab().items.len(), data().presets["flight"].items.len());
         assert_eq!(tabs.saved.tabs[2].items.len(), other);
         tabs.undo();

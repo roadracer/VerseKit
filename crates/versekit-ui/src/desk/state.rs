@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! What the desk shows: the elements it knows (`data.json`), the readings of one moment, how the sides of the shield
 //! are followed, and the simulator that plays its scenes instead of the game.
@@ -241,16 +255,16 @@ impl S {
         self.b(key) == Some(true)
     }
 
-    pub fn t(&self, key: &str) -> &str {
+    pub fn said(&self, key: &str) -> &str {
         self.t.get(key).map_or("", String::as_str)
     }
 
     pub fn in_ship(&self) -> bool {
-        matches!(self.t("seat"), "ship" | "turret" | "vehicle")
+        matches!(self.said("seat"), "ship" | "turret" | "vehicle")
     }
 
     pub fn vehicle(&self) -> bool {
-        self.t("seat") == "vehicle"
+        self.said("seat") == "vehicle"
     }
 
     pub fn put(&mut self, key: &str, value: &Value) {
@@ -320,7 +334,7 @@ pub fn shield_avg(s: &S, faces: usize) -> f64 {
 }
 
 pub fn shields_up(s: &S) -> bool {
-    s.on("pwS") && s.t("mode") != "NAV" && s.t("qt") != "в пути"
+    s.on("pwS") && s.said("mode") != "NAV" && s.said("qt") != "в пути"
 }
 
 /// Follows the shield: which side was charged, which one was just hit and what it held before.
@@ -394,10 +408,10 @@ pub fn situation(s: &S, on: bool) -> &'static str {
         "base"
     } else if s.on("lock") || s.on("missile") || s.on("hit") {
         "combat"
-    } else if matches!(s.t("qt"), "в пути" | "наведение" | "охлаждение") || s.t("mode") == "NAV"
+    } else if matches!(s.said("qt"), "в пути" | "наведение" | "охлаждение") || s.said("mode") == "NAV"
     {
         "nav"
-    } else if s.t("seat") == "ship" && s.n("alt") > 5.0 && (s.n("gear") > 0.0 || s.n("radarAlt") < 300.0) {
+    } else if s.said("seat") == "ship" && s.n("alt") > 5.0 && (s.n("gear") > 0.0 || s.n("radarAlt") < 300.0) {
         "landing"
     } else {
         "base"
@@ -517,9 +531,7 @@ impl Sim {
     /// A hit: first the shield of that side, then the hull.
     pub fn strike(&mut self, side: &str, damage: f64, watch: &mut Watch) {
         let keys = face_keys(self.faces());
-        for k in 0..keys.len() {
-            watch.on[k] = true;
-        }
+        watch.on[..keys.len()].fill(true);
         let side = if keys.contains(&side) { side } else { "sf" };
         let value = self.to.get(side).copied().unwrap_or_else(|| self.s.n(side));
         if value > 0.5 && shields_up(&self.s) {
@@ -589,7 +601,7 @@ impl Sim {
             self.s.n.insert(key.clone(), if off.abs() < 0.02 { *to } else { now + off * share });
         }
         // As in the game: how far is left comes only during the jump.
-        let left = if self.s.t("qt") == "в пути" { (1.0 - self.t / self.now().dur).max(0.0) } else { 0.0 };
+        let left = if self.s.said("qt") == "в пути" { (1.0 - self.t / self.now().dur).max(0.0) } else { 0.0 };
         self.s.n.insert("qtEta".into(), left * 54.0);
         self.s.n.insert("qtDist".into(), left * 28.4);
         if self.hit_left > 0.0 {
@@ -652,7 +664,7 @@ impl Sim {
                 }
             }
             "mode" => {
-                let nav = s.t("mode") == "SCM";
+                let nav = s.said("mode") == "SCM";
                 s.t.insert("mode".into(), if nav { "NAV" } else { "SCM" }.into());
                 for key in ["sf", "sb", "sl", "sr"] {
                     self.to.insert(key.into(), if nav { 0.0 } else { 100.0 });

@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Editing a layout: picking, moving, sizing and turning elements, and the free places. Nothing here reaches the game.
 
@@ -16,6 +30,7 @@ use super::paint::{self, faint, symbol};
 use super::raster::picture;
 use super::state::{Item, def};
 use super::tabs::{Room, min_of, rot_step};
+use super::words::tr;
 
 /// What the pointer drags while the layout is edited.
 pub(super) enum Drag {
@@ -329,7 +344,7 @@ impl Desk {
             };
             paint::frame(ui.painter(), place, 5.0, ground, Stroke::new(1.0, t.line2));
             symbol(ui.painter(), place.center(), icon, 15.0, t.text);
-            if response.on_hover_text(name).clicked() {
+            if response.on_hover_text(tr(name)).clicked() {
                 match at {
                     0 => self.rotate(&it.id, env.now),
                     1 => self.settings_of(&it.id),
@@ -566,7 +581,7 @@ impl Desk {
                 paint::frame(ui.painter(), place, 8.0, t.sel, Stroke::new(1.0, t.acc));
             }
             symbol(ui.painter(), place.center(), paint::PLUS, 24.0, t.acc);
-            if response.on_hover_text("Добавить элемент").clicked() {
+            if response.on_hover_text(tr("Добавить элемент")).clicked() {
                 self.pick(Some(zone), rect);
             }
         }

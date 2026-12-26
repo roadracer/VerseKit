@@ -1660,6 +1660,7 @@ mod tests {
         let _language = crate::language_lock();
         let (page, folder, _data, _game) = controls_page("sicherung-kachel", "a", 7200);
         let mut bench = Bench::new(page);
+        bench.page.overview_tiles = true;
         let link = language::t("s_uv_sicherung_jetzt");
         let never = language::t("s_uv_sicherung_nie");
         // The counts of the overview are taken on the first frames.
@@ -1713,6 +1714,7 @@ mod tests {
         std::fs::create_dir_all(&automatic).unwrap();
         std::fs::write(automatic.join("auto-2026-12-21-045700-spielende-5.13.0.zip"), "x").unwrap();
         let mut bench = Bench::new(page);
+        bench.page.overview_tiles = true;
         let kind = language::t("s_uv_sicherung_spielende");
         let mut texts = bench.settle();
         crate::wait_for(|| {

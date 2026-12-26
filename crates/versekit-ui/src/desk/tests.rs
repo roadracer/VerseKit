@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The desk under the hand of a player: what a press asks of the game, and what never asks anything.
 
@@ -152,7 +166,7 @@ fn a_button_to_hold_asks_only_after_it_was_held() {
     pass(&mut drill, 1.3);
     down(&mut drill, at);
     pass(&mut drill, 1.0);
-    assert_eq!(sent(&drill), [act.clone()], "held");
+    assert_eq!(sent(&drill), std::slice::from_ref(&act), "held");
     pass(&mut drill, 1.0);
     drill.drop_at(at);
     drill.run_steps(2);

@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The readings of the game as the desk shows them. What the game does not tell stays missing; nothing is guessed from
 //! a press.
@@ -223,7 +237,7 @@ impl Live {
         s.t.extend(choice("arbeitsmodus").map(|word| ("oper".to_string(), oper(word).to_string())));
         s.t.extend(choice("quantum_status").map(|word| ("qt".to_string(), drive(word).to_string())));
         // How far is left comes only while the ship jumps.
-        if s.t("qt") != "в пути" {
+        if s.said("qt") != "в пути" {
             s.n.insert("qtEta".into(), 0.0);
             s.n.insert("qtDist".into(), 0.0);
         }
@@ -235,7 +249,7 @@ impl Live {
                 s.t.insert("place".into(), place.to_string());
             }
         }
-        if let Some((done, all)) = s.t("progress").split_once('/')
+        if let Some((done, all)) = s.said("progress").split_once('/')
             && let (Ok(done), Ok(all)) = (done.trim().parse::<f64>(), all.trim().parse::<f64>())
             && all > 0.0
         {

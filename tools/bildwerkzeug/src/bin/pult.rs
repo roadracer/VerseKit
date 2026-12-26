@@ -8,6 +8,7 @@
 //! `PULT_FENSTER=x:y;…` the whole window after each click; with
 //! `PULT_LISTE=<file>` the pictures the lines of a file name: `name|width|height|scheme|tab|edited|scene|step|clicks`,
 //! the clicks as `l:x:y;…`, no scene for the desk without the game.
+//! `PULT_SPRACHE=en` draws it in English.
 
 use std::time::Duration;
 
@@ -78,7 +79,6 @@ fn listed(dir: &str, lines: &str) {
 fn whole(dir: &str, clicks: &str) {
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
     versekit_ui::desk::remember(&state);
-    versekit_core::language::set_language(versekit_core::language::Choice::Ru);
     let mut harness = Harness::builder()
         .with_size(SIZE)
         .with_accessibility_check(false)
@@ -137,6 +137,8 @@ fn main() {
     let mut words = std::env::args().skip(1);
     let dir = words.next().expect("usage: pult <folder> [scheme]");
     let scheme = words.next().unwrap_or_else(|| "eis".into());
+    use versekit_core::language::{Choice, set_language};
+    set_language(if std::env::var("PULT_SPRACHE").is_ok_and(|word| word == "en") { Choice::En } else { Choice::Ru });
     // Nothing moves, so that two pictures can be laid over each other.
     versekit_core::motion::set_reduced(std::env::var_os("PULT_BEWEGT").is_none());
     let ships: Vec<String> = words.collect();

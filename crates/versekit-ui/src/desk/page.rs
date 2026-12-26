@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The desk itself: the row of tabs above, the elements below, and what a press on them does. While the layout is
 //! edited nothing reaches the game ([`super::edit`]); while the simulator runs, neither.
@@ -29,6 +43,7 @@ use super::raster::{Pictures, Wanted};
 use super::reach::Reach;
 use super::state::{Answer, Item, S, Sim, TRAILS, Trails, Watch, def, note_trail, sit_name, situation};
 use super::tabs::{AUTO, BASE, Room, Tabs, inner_of};
+use super::words::tr;
 use super::{draw, solid};
 use crate::widgets;
 
@@ -466,7 +481,7 @@ impl Desk {
         let s = self.readings();
         let seat = match () {
             () if !self.on() || !s.link => self.seat,
-            () if s.t("seat") == "turret" => "turret",
+            () if s.said("seat") == "turret" => "turret",
             () if s.in_ship() => "flight",
             () => "foot",
         };
@@ -748,7 +763,7 @@ impl Desk {
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, spoken.as_str()));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(&spoken)));
         paint::focus_frame(ui, &response, &env.tints);
         let pointer = ui.ctx().pointer_latest_pos().is_some_and(|at| spot.inside(at));
         let over = response.hovered() && pointer;
@@ -799,7 +814,7 @@ impl Desk {
             ui.ctx().set_cursor_icon(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand });
         }
         if let Some(help) = &d.help {
-            response.on_hover_text(help);
+            response.on_hover_text(tr(help));
         }
     }
 
@@ -809,7 +824,7 @@ impl Desk {
         let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| {
             let name = "Модель. Стрелки — поворот и наклон, Q и E — крен, Home — исходный вид";
-            WidgetInfo::labeled(Role::Canvas, true, name)
+            WidgetInfo::labeled(Role::Canvas, true, tr(name))
         });
         let kind = if it.def().kind == "figure" || !self.readings().in_ship() { draw::FIGURE } else { draw::HOLO };
         let by = |desk: &mut Desk, dx: f64, dy: f64, dz: f64| {
@@ -877,7 +892,7 @@ impl Desk {
                 let ground = if button.hovered() { env.tints.sel2 } else { env.tints.sel };
                 paint::frame(ui.painter(), place, 6.0, ground.gamma_multiply(shown), Stroke::NONE);
                 symbol(ui.painter(), place.center(), icon, 16.0, env.tints.text.gamma_multiply(shown));
-                if button.on_hover_text(name).clicked() {
+                if button.on_hover_text(tr(name)).clicked() {
                     if roll == 0.0 { back(self) } else { by(self, 0.0, 0.0, roll) }
                 }
                 at.x += 34.0;
@@ -1098,7 +1113,7 @@ impl Desk {
         let id = ui.scope_id().with(("tab", i));
         let sense = if edit { Sense::click_and_drag() } else { Sense::click() };
         let response = ui.interact(rect, id, sense).on_hover_cursor(CursorIcon::PointingHand);
-        response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, name.as_str()));
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, tr(&name)));
         paint::focus_frame(ui, &response, t);
         let painter = ui.painter().with_clip_rect(bar);
         if dragged.is_some() {
@@ -1128,7 +1143,7 @@ impl Desk {
             let place =
                 Rect::from_min_size(pos2(rect.left() + 16.0 + words + 8.0, middle - 13.0), vec2(more - 8.0, 26.0));
             if chip_button(ui, ui.scope_id().with("sitchip"), place, &text, &sit, t, None)
-                .on_hover_text("Ситуация")
+                .on_hover_text(tr("Ситуация"))
                 .clicked()
             {
                 self.sit_menu(place);
@@ -1167,7 +1182,7 @@ impl Desk {
                     ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(("tab", to as usize))));
                 }
             }
-            response.on_hover_text("Потяните, чтобы переставить");
+            response.on_hover_text(tr("Потяните, чтобы переставить"));
         }
         place
     }
@@ -1249,7 +1264,7 @@ impl Desk {
             let width = wide(ui.painter(), &text, medium(13.0)) + 20.0 + 26.0;
             let place = Rect::from_min_size(pos2(right - width, middle - 13.0), vec2(width, 26.0));
             let chip = chip_button(ui, id.with("sitedit"), place, &text, &sit, t, Some(paint::DOWN));
-            if chip.on_hover_text("Для какой ситуации раскладка").clicked() {
+            if chip.on_hover_text(tr("Для какой ситуации раскладка")).clicked() {
                 self.sit_menu(place);
             }
             right = place.left() - 8.0;
@@ -1301,7 +1316,7 @@ impl Desk {
                     paint::frame(&painter, place, 5.0, Color32::from_black_alpha(0x22), Stroke::NONE);
                 }
                 let response =
-                    if first { response.on_hover_text("Открыть симулятор") } else { response };
+                    if first { response.on_hover_text(tr("Открыть симулятор")) } else { response };
                 if response.clicked() {
                     match *text {
                         "Симулятор" => self.panel.open = !self.panel.open,

@@ -1,13 +1,28 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The pictures of the desk against those of the approved page: the same words, colours and shapes, and every number
 //! the same but for the last place. `HOBOKIT_DESK_GOLD` names the pictures the page wrote.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use versekit_core::language::{Choice, set_thread_language};
 
 use super::draw::{Alarms, Colors, Cx, Ecg, Model, Pending};
 use super::state::{Item, S, Trails, Watch, data};
@@ -60,6 +75,8 @@ fn every_element_is_drawn_as_on_the_approved_page() {
     let cell = numbers(&gold["cell"]);
     let mut wrong: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut count = 0;
+    let mut russian: BTreeSet<String> = BTreeSet::new();
+    set_thread_language(Choice::Ru);
     let clock = clock_of(&gold);
     let mut before = (usize::MAX, None);
     for case in gold["cases"].as_array().unwrap() {
@@ -105,6 +122,13 @@ fn every_element_is_drawn_as_on_the_approved_page() {
         };
         let (mine, theirs) = (parts(&cx.render(&item, w, h)), parts(case[6].as_str().unwrap()));
         count += 1;
+        set_thread_language(Choice::En);
+        // What the player wrote stays: these are the labels of the page the cases come from.
+        let own = ["Проба", "Своя подпись", "Метка раздела"];
+        let english = cx.render(&item, w, h);
+        set_thread_language(Choice::Ru);
+        let texts = english.split(['<', '>']).filter(|text| text.chars().any(|ch| matches!(ch, 'а'..='я' | 'А'..='Я')));
+        russian.extend(texts.filter(|text| !own.contains(text)).map(|text| format!("{}: {text}", item.t)));
         let same = mine.0 == theirs.0
             && mine.1.len() == theirs.1.len()
             && mine.1.iter().zip(&theirs.1).all(|(a, b)| (a - b).abs() <= 0.11 + b.abs() * 1e-9);
@@ -142,6 +166,7 @@ fn every_element_is_drawn_as_on_the_approved_page() {
             }
         }
     }
+    assert!(russian.is_empty(), "still Russian in English: {russian:#?}");
     let list: Vec<String> = wrong.iter().map(|(t, (n, told))| format!("{t} ×{n}: {told}")).collect();
     assert!(wrong.is_empty(), "{count} pictures, apart:\n{}", list.join("\n"));
     println!("{count} pictures are the same");

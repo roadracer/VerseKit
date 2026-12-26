@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The models of the desk, drawn by the graphics card into a picture of their own that lies between the platform and
 //! the marks before it. The files are those of [`versekit_core::holo`]; they are read in a thread of their own.
@@ -131,9 +145,9 @@ impl Mesh {
     /// Moves every point to `(p - middle) * scale`.
     fn settle(&mut self, middle: [f32; 3], scale: f32) {
         for point in self.points.as_chunks_mut::<STRIDE>().0 {
-            for axis in 0..3 {
+            for (axis, middle) in middle.iter().enumerate() {
                 let at = axis * 4;
-                let moved = (place(point, axis) - middle[axis]) * scale;
+                let moved = (place(point, axis) - middle) * scale;
                 point[at..at + 4].copy_from_slice(&moved.to_le_bytes());
             }
         }

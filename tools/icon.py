@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Makes every icon of the program from the emblem: python3 tools/icon.py [<emblem.png>]
 
-Needs Pillow. With a picture (square, the emblem filling it) the two sources in `assets/` are made anew first: the
-whole emblem, and for small sizes the man in the middle before the moon, lighter and in a ring of his own.
+Needs Pillow. With a picture (square, white on a clear ground) the two sources in `assets/` are made anew first: the
+whole emblem on a dark disc, and for small sizes the hand with the bottle in the middle, in the ring around it.
 """
 import base64
 import io
@@ -10,39 +10,44 @@ import pathlib
 import re
 import sys
 
-from PIL import Image, ImageDraw, ImageEnhance
+from PIL import Image, ImageDraw
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LARGE, SMALL = ROOT / "assets/icon-source.png", ROOT / "assets/icon-source-small.png"
-RING = (214, 178, 134, 255)
+GROUND = (13, 20, 30, 255)
 # Up to this size the small picture is used.
 SMALL_TO = 64
-# The middle and the radius of the small picture in the emblem, as shares of its width.
-CUT = (0.5, 0.435, 0.205)
+# The middle and the radius of the two pictures in the emblem, as shares of its width.
+WHOLE, CUT = (0.5, 0.535, 0.535), (0.5, 0.467, 0.25)
+SIZE = 512
 
 
-def rounded(picture, ring=0.0):
-    """`picture` as a disc on a clear ground, with a ring of the share `ring` of its width."""
-    size = picture.width
-    fine = Image.new("L", (size * 4, size * 4))
-    ImageDraw.Draw(fine).ellipse((4, 4, size * 4 - 5, size * 4 - 5), fill=255)
-    out = picture.convert("RGBA")
-    if ring:
-        line = Image.new("L", fine.size)
-        ImageDraw.Draw(line).ellipse((4, 4, size * 4 - 5, size * 4 - 5), outline=255, width=int(size * 4 * ring))
-        out.paste(RING, (0, 0), line.resize(picture.size, Image.LANCZOS))
-    out.putalpha(fine.resize(picture.size, Image.LANCZOS))
+def crisp(picture):
+    """`picture` eight times as large, its edges drawn sharp again."""
+    size = [side * 8 for side in picture.size]
+    steep = [max(0, min(255, round((v - 128) * 2.2 + 128))) for v in range(256)]
+    light, alpha = (band.resize(size, Image.BICUBIC).point(steep) for band in picture.convert("LA").split())
+    return Image.merge("LA", (light, alpha)).convert("RGBA")
+
+
+def disc(emblem, middle):
+    """The part of `emblem` around `middle` on a dark disc."""
+    x, y, r = (share * emblem.width for share in middle)
+    fine = Image.new("L", (SIZE * 4, SIZE * 4))
+    ImageDraw.Draw(fine).ellipse((4, 4, SIZE * 4 - 5, SIZE * 4 - 5), fill=255)
+    part = emblem.crop([round(v) for v in (x - r, y - r, x + r, y + r)])
+    # Reduced with its cover, or the clear ground would darken the edges.
+    part = part.convert("RGBa").resize((SIZE, SIZE), Image.LANCZOS).convert("RGBA")
+    out = Image.new("RGBA", (SIZE, SIZE), GROUND)
+    out.alpha_composite(part)
+    out.putalpha(fine.resize((SIZE, SIZE), Image.LANCZOS))
     return out
 
 
 def sources(path):
-    emblem = Image.open(path).convert("RGB")
-    size = emblem.width
-    rounded(emblem.resize((512, 512), Image.LANCZOS)).save(LARGE, optimize=True)
-    x, y, r = (share * size for share in CUT)
-    man = emblem.crop([round(v) for v in (x - r, y - r, x + r, y + r)]).resize((512, 512), Image.LANCZOS)
-    man = ImageEnhance.Contrast(man.point(lambda v: min(255, int((v / 255) ** 0.72 * 255 * 1.18)))).enhance(1.15)
-    rounded(man, 0.055).save(SMALL, optimize=True)
+    emblem = crisp(Image.open(path))
+    disc(emblem, WHOLE).save(LARGE, optimize=True)
+    disc(emblem, CUT).save(SMALL, optimize=True)
 
 
 def main():

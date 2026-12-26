@@ -1975,7 +1975,9 @@ pub(in crate::sample) mod tests {
         }
         theme::set_current("original");
         language::set_thread_language(language::Choice::De);
-        (SamplePage::with_settings(Paths::new(host_apart(&dir))), dir)
+        let mut page = SamplePage::with_settings(Paths::new(host_apart(&dir)));
+        page.overview_tiles = true;
+        (page, dir)
     }
 
     /// Real data: the tiles of 4.12 count from the files, a tile without a source in this version

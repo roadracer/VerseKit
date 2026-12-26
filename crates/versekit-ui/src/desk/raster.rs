@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The pictures of the elements as textures. A picture is drawn anew only when it changed, in a thread beside the
 //! window; until the new one is there the one before stays.
@@ -102,17 +116,12 @@ struct Kept {
 
 type Done = (Wanted, Option<ColorImage>);
 
+#[derive(Default)]
 pub struct Pictures {
     kept: HashMap<String, Kept>,
     jobs: Option<Sender<Wanted>>,
     done: Option<Receiver<Done>>,
     frame: u64,
-}
-
-impl Default for Pictures {
-    fn default() -> Pictures {
-        Pictures { kept: HashMap::new(), jobs: None, done: None, frame: 0 }
-    }
 }
 
 /// How many threads draw beside the window.

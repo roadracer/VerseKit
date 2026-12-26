@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The hologram of the ship on its platform and the figure of the player: the sides of the shield, hits, alarms, the
 //! start and the landing, the quantum jump, and the hurt parts of the body.
@@ -89,7 +103,7 @@ impl Cx<'_> {
         }
         if s.on("hit") {
             Some(("ПОПАДАНИЕ".into(), 0.0, false))
-        } else if s.t("qt") == "охлаждение" {
+        } else if s.said("qt") == "охлаждение" {
             Some(("ОХЛАЖДЕНИЕ QT".into(), 0.0, true))
         } else if shields_up(s) && keys.iter().any(|key| !self.watch.on[face(key)] && !s.n(key).is_nan()) {
             Some(("ЩИТЫ ЗАРЯЖАЮТСЯ".into(), 0.0, true))
@@ -221,9 +235,9 @@ impl Cx<'_> {
         let rx = (w * 0.37).min(below * 0.66);
         let (ry, base) = (rx * 0.36, y0 + below * 0.66);
         let fx = self.alarms != Alarms::Lamps && !self.mini;
-        let (jump, aim) = (s.t("qt") == "в пути", s.t("qt") == "наведение");
+        let (jump, aim) = (s.said("qt") == "в пути", s.said("qt") == "наведение");
         let high = s.n("radarAlt");
-        let near = s.t("seat") == "ship" && s.n("alt") > 5.0 && !jump && high < 600.0;
+        let near = s.said("seat") == "ship" && s.n("alt") > 5.0 && !jump && high < 600.0;
         let threat = if fx { self.threat() } else { "" };
         let lift = if near { (high / 260.0).min(1.0) } else { 0.55 };
         let cy =

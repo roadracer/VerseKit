@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! What the page around the elements is made of: its writing, symbols, buttons and fields.
 
@@ -15,6 +29,7 @@ use egui::{
 
 use super::draw::{Colors, rgb};
 use super::raster::picture;
+use super::words::tr;
 
 /// The families of the page as [`crate::fonts`] names them.
 pub const MEDIUM: &str = "exo2-medium";
@@ -103,18 +118,18 @@ pub fn semi(size: f32) -> FontId {
 
 /// `text` in one line of at most `room`, cut off with "…".
 pub fn line(painter: &Painter, text: &str, font: FontId, color: Color32, room: f32) -> Arc<Galley> {
-    let mut job = LayoutJob::single_section(text.into(), TextFormat { font_id: font, color, ..Default::default() });
+    let mut job = LayoutJob::single_section(tr(text).into(), TextFormat { font_id: font, color, ..Default::default() });
     job.wrap = TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     painter.layout_job(job)
 }
 
 /// Writes `text` with its middle at the height of `at`; tells how wide it is.
 pub fn write(painter: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, color: Color32) -> f32 {
-    painter.text(at, align, text, font, color).width()
+    painter.text(at, align, tr(text), font, color).width()
 }
 
 pub fn wide(painter: &Painter, text: &str, font: FontId) -> f32 {
-    painter.layout_no_wrap(text.into(), font, Color32::WHITE).size().x
+    painter.layout_no_wrap(tr(text).into(), font, Color32::WHITE).size().x
 }
 
 thread_local! {
@@ -198,7 +213,7 @@ pub fn frame(painter: &Painter, rect: Rect, radius: f32, fill: Color32, stroke: 
 pub fn area(ui: &Ui, id: Id, rect: Rect, name: &str, tints: &Tints) -> Response {
     // With the drag as well, or the press would also reach what lies below and can be dragged.
     let response = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    let spoken = name.to_string();
+    let spoken = tr(name).to_string();
     response.widget_info(move || WidgetInfo::labeled(Role::Button, true, spoken.as_str()));
     focus_frame(ui, &response, tints);
     response
@@ -259,7 +274,7 @@ impl<'a> Tool<'a> {
         if !self.text.is_empty() {
             write(painter, pos2(x, at.y), Align2::LEFT_CENTER, self.text, semi(14.0), ink);
         }
-        response.on_hover_text(self.name)
+        response.on_hover_text(tr(self.name))
     }
 }
 

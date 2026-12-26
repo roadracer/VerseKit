@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The models of the holograms. The installer brings them; an update from a release without them fetches them once,
 //! from the releases of the fork. Which file it is and its sum stand in the program, whose own release is signed.
@@ -187,6 +201,20 @@ fn plain(name: &str) -> bool {
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+/// The folder of the models in a data folder.
+pub const FOLDER: &str = "holo";
+
+/// Whether the program laid the file `name` into [`FOLDER`].
+pub fn owned(name: &str) -> bool {
+    name == MARK || plain(name)
+}
+
+/// Whether `name` is the rest of a download that did not end, beside [`FOLDER`].
+pub fn unfinished(name: &str) -> bool {
+    let sum = name.strip_prefix(FOLDER).and_then(|rest| rest.strip_prefix('-')?.strip_suffix(".part"));
+    sum.is_some_and(|sum| sum.len() == 12 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Lays the files of the pack into a new folder and puts it in the place of `folder`.
 fn place(part: &Path, pack: &Pack, folder: &Path) -> io::Result<()> {
     let wrong = || io::Error::from(io::ErrorKind::InvalidData);
@@ -237,7 +265,7 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let folder = std::env::temp_dir().join(format!("hobokit-models-{name}-{}", std::process::id()));
+            let folder = std::env::temp_dir().join(format!("hobokit-models-{name}-{}", crate::testdir::run_tag()));
             let _gone = fs::remove_dir_all(&folder);
             fs::create_dir_all(&folder).unwrap();
             Scratch(folder)

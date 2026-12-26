@@ -1,5 +1,19 @@
-// HoboKit — companion for Star Citizen, a fork of VerseKit.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The pictures of the elements as SVG, for the exact size of each: a text is fitted to its room and never cut off.
 
@@ -9,6 +23,7 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use super::state::{self, BODY, Def, FACE, Item, S, Trails, Watch, def, dicon, face, face_keys, shields_up};
+use super::words::{russian, short, tr};
 
 /// The writing of numbers and names, and the one of everything else.
 pub const FN: &str = "Tektur";
@@ -156,6 +171,7 @@ pub fn font_files() -> [&'static [u8]; 3] {
 
 /// How wide `text` is at a size of 1.
 pub fn width(text: &str, font: &str, weight: u16) -> f64 {
+    let text = &*tr(text);
     thread_local! {
         static KNOWN: RefCell<HashMap<(usize, String), f64>> = RefCell::default();
     }
@@ -243,7 +259,7 @@ pub fn text_in(x: f64, y: f64, words: &str, z: f64, color: &str, anchor: &str, f
         n1(x),
         n1(y),
         n1(z),
-        esc(words)
+        esc(&tr(words))
     )
 }
 
@@ -268,7 +284,7 @@ pub fn arc(cx: f64, cy: f64, r: f64, a: f64, b: f64) -> String {
 fn wrap(text: &str, room: f64, z: f64, lines: usize) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut now = String::new();
-    for word in text.split(' ') {
+    for word in tr(text).split(' ') {
         let longer = if now.is_empty() { word.to_string() } else { format!("{now} {word}") };
         if width(&longer, FT, 500) * z > room && !now.is_empty() {
             out.push(std::mem::replace(&mut now, word.to_string()));
@@ -540,21 +556,21 @@ pub fn hurt_of(s: &S) -> Vec<usize> {
 }
 
 fn decimal(v: f64) -> String {
-    format!("{:.1}", js_round(v * 10.0) / 10.0).replace('.', ",")
+    format!("{:.1}", js_round(v * 10.0) / 10.0).replace('.', if russian() { "," } else { "." })
 }
 
 fn whole(v: f64) -> String {
     format!("{}", js_round(v) + 0.0)
 }
 
-/// Groups of three digits, as Russian writes them.
+/// Groups of three digits, as the language writes them.
 fn grouped(v: f64) -> String {
     let digits = whole(v);
     let (sign, digits) = digits.strip_prefix('-').map_or(("", digits.as_str()), |rest| ("-", rest));
     let mut out = String::from(sign);
     for (at, digit) in digits.chars().enumerate() {
         if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push('\u{a0}');
+            out.push(if russian() { '\u{a0}' } else { ',' });
         }
         out.push(digit);
     }
@@ -629,16 +645,16 @@ impl Cx<'_> {
             "shipname" | "qtState" | "weapons" | "wpset" if !s.in_ship() => "Не в корабле".into(),
             "qtState" if s.vehicle() => "Нет привода".into(),
             "qtState" => {
-                let mut chars = s.t("qt").chars();
+                let mut chars = s.said("qt").chars();
                 chars.next().map_or("—".into(), |first| first.to_uppercase().chain(chars).collect())
             }
-            "qtTarget" if matches!(s.t("qt"), "наведение" | "в пути") => known(s.t("qtTarget")),
+            "qtTarget" if matches!(s.said("qt"), "наведение" | "в пути") => known(s.said("qtTarget")),
             "qtTarget" => "—".into(),
             "weapons" if s.b("pwW") == Some(false) => "Нет питания".into(),
             "weapons" if s.n("guns").is_nan() => "—".into(),
             "weapons" => {
                 let all = s.n("gunsAll");
-                let all = if all.is_nan() { if s.t("seat") == "turret" { 4.0 } else { 3.0 } } else { all };
+                let all = if all.is_nan() { if s.said("seat") == "turret" { 4.0 } else { 3.0 } } else { all };
                 format!("{} из {all}", s.n("guns"))
             }
             "wpset" => s.t.get("wpset").map_or("Все орудия".into(), |set| known(set)),
@@ -662,13 +678,13 @@ impl Cx<'_> {
             .into(),
             "uec" if s.n("uec").is_nan() => "—".into(),
             "uec" => format!("{} aUEC", grouped(s.n("uec"))),
-            _ => known(s.t(id)),
+            _ => known(s.said(id)),
         }
     }
 
     /// Whether the drive cools down: its line runs.
     fn busy(&self, id: &str) -> bool {
-        id == "qtState" && self.s.in_ship() && self.s.t("qt") == "охлаждение"
+        id == "qtState" && self.s.in_ship() && self.s.said("qt") == "охлаждение"
     }
 
     fn tone(&self, id: &str) -> &'static str {
@@ -705,7 +721,7 @@ impl Cx<'_> {
             "doors" => named(s.b("doors"), "Открыты", "Закрыты"),
             "locks" => named(s.b("locks"), "Заперты", "Отперты"),
             "gimbal" => named(s.b("gimbal"), "Свободный", "Закреплён"),
-            "mode" => Look { word: s.t("mode").into(), ..Look::default() },
+            "mode" => Look { word: s.said("mode").into(), ..Look::default() },
             "lights" | "power" | "stagger" | "lines" | "onepip" | "fade" | "lag" | "big" | "hud" => switch(s.b(act)),
             "lightamp" => switch(s.b("amp")),
             "eWT" => switch(s.b("pwW")),
@@ -715,7 +731,7 @@ impl Cx<'_> {
                 powered(act)
             }
             _ => match state::oper_of(act) {
-                Some(oper) => switch((!s.t("oper").is_empty()).then(|| s.t("oper") == oper)),
+                Some(oper) => switch((!s.said("oper").is_empty()).then(|| s.said("oper") == oper)),
                 None => Look::default(),
             },
         }
@@ -840,13 +856,14 @@ impl Cx<'_> {
         let (room, two) = (w - pad * 2.0, !q.word.is_empty() && h >= 40.0);
         let word_z = if two { fit_in(&q.word, room, 13.0, 10.0, FT, 500) } else { 0.0 };
         let mut z = if label.is_empty() { 0.0 } else { fit(label, room, (h * 0.5).min(17.0), 10.5) };
+        let letters = short(&d.ab, &d.name);
         let mut shown = label;
         if q.wait && !two && fit(&q.word, room, 13.0, 9.5) > 0.0 {
             shown = &q.word;
             z = fit(&q.word, room, 13.0, 9.5);
         }
         if z == 0.0 && !label.is_empty() {
-            shown = &d.ab;
+            shown = &letters;
             z = fit(shown, w - 6.0, (h * 0.5).min(16.0), 7.0);
         }
         if !shown.is_empty() {
@@ -883,7 +900,7 @@ impl Cx<'_> {
     }
 
     /// The parts of a bar, leaning.
-    fn bricks(&self, x: f64, y: f64, h: f64, count: usize, step: f64, lit: f64, color: &str) -> String {
+    fn bricks(&self, [x, y, h]: [f64; 3], count: usize, step: f64, lit: f64, color: &str) -> String {
         (0..count)
             .map(|i| {
                 format!(
@@ -1054,7 +1071,13 @@ impl Cx<'_> {
                 let by = y + h - bh - 3.0;
                 let n = ((w - 16.0) / 12.0).floor().max(6.0);
                 put(x + 8.0, y + (h - bh - 5.0) / 2.0, w - 16.0, (h - bh - 9.0).min(28.0), false)
-                    + &self.bricks(x + 8.0, by, bh, n as usize, (w - 16.0) / n, if live { f * n } else { -1.0 }, color)
+                    + &self.bricks(
+                        [x + 8.0, by, bh],
+                        n as usize,
+                        (w - 16.0) / n,
+                        if live { f * n } else { -1.0 },
+                        color,
+                    )
             }
             "scale" => {
                 let y0 = y + h - 12.0;
@@ -1175,7 +1198,7 @@ impl Cx<'_> {
             let ink = if level.is_empty() { &c.text } else { color };
             return text(8.0, y0 + vz * 0.82, label, z, label_color.unwrap_or(&c.mute), "start")
                 + &text_in(w - 8.0 - room, y0 + vz * 0.86, &shown, vz, ink, "end", FN, 500)
-                + &self.bricks(8.0, y0 + vz + 6.0, bh, n as usize, (w - 16.0) / n, f * n, color);
+                + &self.bricks([8.0, y0 + vz + 6.0, bh], n as usize, (w - 16.0) / n, f * n, color);
         }
         let below = h - y;
         let away = ship_only && !dead && !s.in_ship();
@@ -1555,7 +1578,7 @@ impl Cx<'_> {
         if dead {
             return self.note(w, h, y0, "—");
         }
-        let title = s.t("contract");
+        let title = s.said("contract");
         if title.is_empty() {
             return self.note(w, h, y0, "Нет контракта");
         }
@@ -1579,7 +1602,7 @@ impl Cx<'_> {
             g += &rect(8.0, y - 6.0, (w - 16.0) * s.n("prog") / 100.0, 5.0, acc, "");
             y += 18.0;
         }
-        if let Some(lines) = wrap(s.t("goal"), w - 16.0, 14.0, 2)
+        if let Some(lines) = wrap(s.said("goal"), w - 16.0, 14.0, 2)
             && h - y > lines.len() as f64 * 17.0 - 14.0
         {
             for line in lines {

@@ -87,11 +87,12 @@ fn a_card_of_the_detection_pinned_long_ago_is_the_card_of_its_page_again() {
 }
 
 #[test]
-fn the_choice_of_the_start_page_offers_the_overview_and_every_page_with_its_group() {
+fn the_choice_of_the_start_page_offers_telemetry_overview_and_every_page_with_its_group() {
     let _language = crate::language_lock();
     let (page, dir) = real_page("start-auswahl", "", &[]);
     let choices = page.start_choices();
-    assert_eq!(choices[0], (String::new(), t("hf_uebersicht")), "the overview first");
+    assert_eq!(choices[0], (String::new(), t("hf_telemetrie")), "the telemetry first");
+    assert_eq!(choices[1].1, t("hf_uebersicht"), "then the overview");
     assert!(choices.iter().any(|(key, _)| key == "hf_spieldaten"), "the page with the detection is offered");
     assert!(choices.iter().all(|(key, _)| key != "hf_erkennung"), "its part is no page to start with");
     let general = choices.iter().find(|(key, _)| key == "hf_allgemein").expect("the general settings are offered");
@@ -110,10 +111,10 @@ fn the_choice_of_the_start_page_is_a_row_of_the_general_page_and_is_written() {
     let texts = bench.settle();
     assert!(shows(&texts, &t("s_fg_startseite")), "{texts:?}");
 
-    // The field shows the overview; a click opens the list, a click on a page in it chooses that page.
+    // The field shows the telemetry; a click opens the list, a click on a page in it chooses that page.
     let menu =
         texts.iter().find(|(text, _)| *text == t("hf_gruppe_industrie").to_uppercase()).expect("the menu").1.x + 100.0;
-    let field = texts.iter().find(|(text, at)| *text == t("hf_uebersicht") && at.x > menu).expect("the field").1;
+    let field = texts.iter().find(|(text, at)| *text == t("hf_telemetrie") && at.x > menu).expect("the field").1;
     bench.click_at(field);
     let wanted = format!("{} › {}", t("hf_gruppe_industrie"), t("hf_auftragslog"));
     let list = bench.settle();
