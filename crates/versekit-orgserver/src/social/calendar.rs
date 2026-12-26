@@ -39,6 +39,7 @@ pub(super) enum Action {
     Plan { title: String, starts: u64, roles: BTreeMap<String, u8>, advertise: bool },
     Reschedule { id: String, starts: u64 },
     Cancel { id: String },
+    Withdraw { id: String },
     Respond { id: String, role: String, reply: Reply },
 }
 
@@ -134,6 +135,13 @@ pub(super) fn change(
             }
             op.starts = starts;
         }
+        Action::Withdraw { id } => {
+            let op = social.calendar.get_mut(&id).filter(|op| !op.started).ok_or_else(denied)?;
+            if let Some(i) = op.roster.iter().position(|e| e.user == user) {
+                let role = op.roster.remove(i).role;
+                op.promote(&role);
+            }
+        }
         Action::Respond { id, role, reply } => {
             let op = social.calendar.get_mut(&id).ok_or_else(denied)?;
             op.respond(user, role, reply)?;
@@ -146,10 +154,12 @@ pub(super) fn view(social: &Social, user: &str, now: u64) -> Vec<Value> {
     social.calendar.iter().map(|(id,op)|{
         let openings:BTreeMap<_,_>=op.roles.keys().map(|r|(r,op.free(r))).filter(|(_,n)|*n>0).collect();
         let mine=op.roster.iter().find(|e|e.user==user);
+        let queue_position=mine.filter(|me|me.reply==Reply::Reserve).and_then(|me|
+            op.roster.iter().filter(|e|e.role==me.role && e.reply==Reply::Reserve).position(|e|e.user==user).map(|p|p+1));
         let roster=if op.owner==user {json!(op.roster)} else {Value::Null};
         let reminder=mine.is_some_and(|e|matches!(e.reply,Reply::Going|Reply::Maybe)) && now<op.starts && op.starts-now<=900;
         json!({"id":id,"owner":op.owner,"title":op.title,"starts":op.starts,"roles":op.roles,"openings":openings,
-            "in_lfg":op.advertise && !op.started && !openings.is_empty(),"mine":mine,"roster":roster,"reminder":reminder,"started":op.started})
+            "in_lfg":op.advertise && !op.started && !openings.is_empty(),"mine":mine,"queue_position":queue_position,"roster":roster,"reminder":reminder,"started":op.started})
     }).collect()
 }
 
@@ -176,6 +186,7 @@ pub(super) fn advance(social: &mut Social, server: &Server, now: u64) -> bool {
                     title: op.title.clone(),
                     leader,
                     open_invites: false,
+                    invited: BTreeMap::new(),
                     members,
                     ships: BTreeMap::new(),
                     invite: None,

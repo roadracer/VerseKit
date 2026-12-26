@@ -196,6 +196,7 @@ pub fn error_text(error: OrgError) -> String {
 /// The text of a right of the standard.
 pub fn scope_text(scope: &str) -> String {
     let key = match scope {
+        "social" => "hk_operations",
         "stock:read" => "s_os_r_bestand_lesen",
         "stock:write" => "s_os_r_bestand_teilen",
         "blueprints:read" => "s_os_r_bp_lesen",

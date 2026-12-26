@@ -102,6 +102,7 @@ pub mod modules_page;
 pub mod news_page;
 pub mod notes_page;
 pub mod org_connect_page;
+mod social;
 pub mod org_data;
 pub mod org_data_orders_page;
 pub mod org_data_stock_page;

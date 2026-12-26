@@ -1,0 +1,439 @@
+// HoboKit — companion for Star Citizen.
+// SPDX-License-Identifier: GPL-3.0-only
+
+use egui::Ui;
+use serde_json::{Value, json};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use versekit_core::orgstd::{
+    OrgError,
+    hub::{Hub, Login, SOCIAL_ORIGIN},
+};
+
+mod calendar;
+mod sample;
+pub const PAGE: &str = "hk_operations";
+const TABS: [&str; 4] = ["Группа", "Друзья", "Поиск группы", "Календарь"];
+
+#[derive(Default)]
+pub struct Operations {
+    tab: usize,
+    account: Option<(String, u64)>,
+    pending: Option<Receiver<Result<Value, OrgError>>>,
+    next: Option<Instant>,
+    data: Value,
+    error: Option<String>,
+    invite: Value,
+    notice: String,
+    pub(crate) notification: Option<String>,
+    title: String,
+    code: String,
+    place: String,
+    ship: String,
+    squad: String,
+    query: String,
+    listing: String,
+    needed: String,
+    vessel: String,
+    assembly: String,
+    filter: String,
+    selected: String,
+    calendar: calendar::Calendar,
+}
+fn txt<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn flag(v: &Value, k: &str) -> bool {
+    v[k] == true
+}
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+fn entry(ui: &mut Ui, label: &str, value: &mut String) {
+    ui.label(label);
+    ui.add(egui::TextEdit::singleline(value).char_limit(80).desired_width(220.0));
+}
+fn action(ui: &mut Ui, label: &str, cmd: &mut Option<Value>, value: Value) {
+    if ui.button(label).clicked() {
+        *cmd = Some(value);
+    }
+}
+fn role(key: &str) -> &str {
+    match key {
+        "pilot" => "Пилот",
+        "gunner" => "Стрелок",
+        "passenger" => "Пассажир",
+        _ => "Роль не указана",
+    }
+}
+fn privacy(ui: &mut Ui) {
+    ui.small("Участники увидят ваш позывной, роль, статус связи и место, если вы его укажете. Корабль и место вы указываете вручную.");
+}
+impl Operations {
+    pub fn tick(&mut self, ctx: &egui::Context, hub: &Hub) {
+        let view = hub.view();
+        let account = view
+            .connections
+            .iter()
+            .find(|c| c.id == SOCIAL_ORIGIN && c.scopes.iter().any(|s| s == "social"))
+            .map(|c| (c.member.clone(), c.connected_at));
+        if account != self.account {
+            *self = Self { account, ..Self::default() };
+        }
+        if self.account.is_none() {
+            return;
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(Ok(data)) => {
+                    if !data["invite"].is_null() {
+                        self.invite = data["invite"].clone();
+                    }
+                    if self.data["room"]["id"] != data["room"]["id"] {
+                        self.invite = Value::Null;
+                        self.place.clear();
+                    }
+                    for op in list(&data, "calendar") {
+                        let older = list(&self.data, "calendar").iter().find(|old| old["id"] == op["id"]);
+                        let message = if flag(op, "reminder") && !older.is_some_and(|o| flag(o, "reminder")) {
+                            Some("Скоро начало")
+                        } else if flag(&op["mine"], "promoted") && !older.is_some_and(|o| flag(&o["mine"], "promoted"))
+                        {
+                            Some("Вы переведены из резерва")
+                        } else {
+                            None
+                        };
+                        if let Some(message) = message {
+                            self.notification = Some(format!("{} · {message}", txt(op, "title")));
+                        }
+                    }
+                    self.data = data;
+                    self.error = None;
+                }
+                Ok(Err(e)) => {
+                    let message = match e.status {
+                        409 => "Состав или свободные места изменились. Проверьте обновлённый список.".into(),
+                        403 => "Действие недоступно. Проверьте права или срок приглашения.".into(),
+                        400 => "Проверьте введённые данные.".into(),
+                        _ => crate::org_connect_page::error_text(e),
+                    };
+                    if matches!(e.status, 400 | 403 | 409) {
+                        self.notice = message;
+                    } else {
+                        self.error = Some(message);
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.error = Some("Связь прервана".into()),
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                    return;
+                }
+            }
+            self.pending = None;
+            self.next = Some(Instant::now() + Duration::from_secs(15));
+        }
+        {
+            if self.next.is_none_or(|t| t <= Instant::now()) {
+                self.pending = Some(hub.social_request(None));
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else if let Some(t) = self.next {
+                ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
+            }
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, hub: &Hub, demo: bool) {
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in TABS.iter().enumerate() {
+                let _ = ui.selectable_value(&mut self.tab, i, *label);
+            }
+        });
+        ui.separator();
+        if demo {
+            ui.small("ДЕМО · учебная группа, без связи с сервером");
+            if self.data.is_null() {
+                self.data = sample::snapshot();
+                self.calendar.select(&self.data["calendar"][0]);
+                self.selected = "Nova".into();
+            }
+        }
+        if !demo && self.account.is_none() {
+            ui.heading(TABS[self.tab]);
+            privacy(ui);
+            let login = hub.view().login;
+            match login {
+                Some(Login::Code { user_code, verification_uri, .. }) => {
+                    ui.label(format!("Код входа · {user_code}"));
+                    if ui.button("Скопировать код").clicked() {
+                        ui.ctx().copy_text(user_code);
+                    }
+                    if verification_uri.starts_with(&format!("{SOCIAL_ORIGIN}/")) {
+                        ui.hyperlink_to("Подтвердить на сервере HoboSec", verification_uri);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        hub.cancel_login();
+                    }
+                }
+                Some(Login::Looking { .. }) => {
+                    ui.spinner();
+                    if ui.button("Отмена").clicked() {
+                        hub.cancel_login();
+                    }
+                }
+                other => {
+                    if let Some(Login::Failed(e)) = other {
+                        ui.label(crate::org_connect_page::error_text(e));
+                    }
+                    if ui.button("Войти через HoboSec").clicked() {
+                        hub.connect_social();
+                    }
+                }
+            }
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        if let Some(err) = &self.error {
+            ui.label(format!("Нет актуальных данных · {err}"));
+        }
+        if self.data.is_null() {
+            if self.error.is_none() {
+                ui.spinner();
+            }
+            return;
+        }
+        let snapshot = std::mem::take(&mut self.data);
+        let data = &snapshot;
+        let mut cmd = None;
+        ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| match self.tab {
+            0 => self.room(ui, data, &mut cmd),
+            1 => self.friends(ui, data, &mut cmd),
+            2 => self.search(ui, data, &mut cmd),
+            _ => self.calendar.show(ui, data, &mut cmd),
+        });
+        self.data = snapshot;
+        if !self.notice.is_empty() {
+            ui.label(&self.notice);
+        }
+        if let Some(command) = cmd {
+            if demo {
+                self.notice = "Учебный пример · изменения доступны после входа в основном окне.".into();
+                return;
+            }
+            self.notice.clear();
+            self.pending = Some(hub.social_request(Some(command)));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn room(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>) {
+        let r = &d["room"];
+        let me = txt(d, "me");
+        for inv in list(d, "invitations") {
+            ui.group(|ui| {
+                ui.strong(format!("Приглашение · {}", txt(inv, "title")));
+                privacy(ui);
+                if !r.is_null() {
+                    ui.small("При вступлении вы покинете текущую группу.");
+                }
+                ui.horizontal(|ui| {
+                    action(ui, "Вступить", cmd, json!({"action":"accept_invite","room":inv["id"]}));
+                    action(ui, "Отклонить", cmd, json!({"action":"decline_invite","room":inv["id"]}));
+                });
+            });
+        }
+        if r.is_null() {
+            ui.columns(2, |cols| {
+                cols[0].heading("Новая группа");
+                entry(&mut cols[0], "Название", &mut self.title);
+                action(&mut cols[0], "Создать группу", cmd, json!({"action":"create","title":self.title.trim()}));
+                cols[1].heading("Приглашение");
+                entry(&mut cols[1], "Код", &mut self.code);
+                privacy(&mut cols[1]);
+                action(&mut cols[1], "Вступить по коду", cmd, json!({"action":"join","code":self.code.trim()}));
+            });
+            return;
+        }
+        ui.heading(txt(r, "title"));
+        let seats = list(r, "members");
+        let leader = txt(r, "leader") == me;
+        ui.small(format!("Участников · {}", seats.len()));
+        ui.columns(2, |cols| {
+            let left = &mut cols[0];
+            let ships = r["ships"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(id, name)| (Some(id.as_str()), name.as_str().unwrap_or("Корабль")));
+            for (id, name) in ships.chain(std::iter::once((None, "Без корабля"))) {
+                let crew: Vec<_> = seats.iter().filter(|s| s["ship"].as_str() == id).collect();
+                if crew.is_empty() && id.is_none() {
+                    continue;
+                }
+                left.separator();
+                let squad = crew.first().map_or("", |s| txt(s, "squad"));
+                left.strong(if squad.is_empty() { name.to_owned() } else { format!("{squad} · {name}") });
+                if let Some(id) = id
+                    && r["ships"]
+                        .as_object()
+                        .is_some_and(|ships| ships.values().filter(|v| v.as_str() == Some(name)).count() > 1)
+                {
+                    left.small(format!("Экипаж · {}", id.chars().take(8).collect::<String>()));
+                }
+                for s in crew {
+                    let member = txt(s, "id");
+                    left.label(format!(
+                        "{} · {}{}",
+                        txt(s, "name"),
+                        role(txt(s, "role")),
+                        if member == txt(r, "leader") { " · лидер" } else { "" }
+                    ));
+                    let ago = now().saturating_sub(
+                        s["last_contact"].as_u64().unwrap_or_else(|| s["updated"].as_u64().unwrap_or(now())),
+                    ) / 60;
+                    left.small(format!(
+                        "{} · {} мин · {}",
+                        if flag(s, "online") { "На связи" } else { "Нет связи" },
+                        ago,
+                        [txt(s, "squad"), txt(s, "place")]
+                            .into_iter()
+                            .filter(|x| !x.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    ));
+                    if leader {
+                        left.push_id(member, |ui| {
+                            ui.collapsing("Отряд и участие", |ui| {
+                                entry(ui, "Отряд", &mut self.squad);
+                                action(
+                                    ui,
+                                    "Назначить",
+                                    cmd,
+                                    json!({"action":"squad","member":member,"squad":self.squad.trim()}),
+                                );
+                                if member != me {
+                                    action(ui, "Исключить", cmd, json!({"action":"kick","member":member}));
+                                }
+                            });
+                        });
+                    }
+                }
+                if let Some(id) = id {
+                    left.push_id(id, |ui| {
+                        ui.menu_button("Занять место", |ui| {
+                            for key in ["pilot", "gunner", "passenger"] {
+                                action(ui, role(key), cmd, json!({"action":"board","ship":id,"role":key}));
+                            }
+                        });
+                    });
+                }
+            }
+            let right = &mut cols[1];
+            right.group(|ui| {
+                if leader {
+                    let mut everyone = flag(r, "open_invites");
+                    if ui.checkbox(&mut everyone, "Приглашают все участники").changed() {
+                        *cmd = Some(json!({"action":"invite_policy","everyone":everyone}));
+                    }
+                }
+                if leader || flag(r, "open_invites") {
+                    if ui.button("Пригласить друзей").clicked() {
+                        self.tab = 1;
+                    }
+                    action(ui, "Получить код", cmd, json!({"action":"invite"}));
+                    if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
+                        let code = txt(&self.invite, "code");
+                        ui.monospace(code);
+                        if ui.button("Копировать код").clicked() {
+                            ui.ctx().copy_text(code.to_string());
+                        }
+                    }
+                }
+            });
+            right.group(|ui| {
+                entry(ui, "Место для группы", &mut self.place);
+                ui.horizontal(|ui| {
+                    action(ui, "Поделиться", cmd, json!({"action":"place","place":self.place.trim()}));
+                    action(ui, "Убрать", cmd, json!({"action":"place","place":null}));
+                });
+            });
+            right.collapsing("Мой корабль", |ui| {
+                entry(ui, "Модель", &mut self.ship);
+                action(ui, "Создать экипаж", cmd, json!({"action":"new_ship","model":self.ship.trim()}));
+                action(ui, "Покинуть корабль", cmd, json!({"action":"board","ship":null,"role":""}));
+            });
+            right.menu_button("Участие в группе", |ui| {
+                action(ui, "Выйти из группы", cmd, json!({"action":"leave"}));
+                if leader {
+                    action(ui, "Закрыть группу для всех", cmd, json!({"action":"close"}));
+                }
+            });
+        });
+    }
+
+    fn friends(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>) {
+        let directory = list(d, "directory");
+        ui.heading("Друзья");
+        ui.columns(2, |cols| {
+            let ui = &mut cols[0];
+            ui.strong(format!("Участники HoboSec · {}", directory.len()));
+            entry(ui, "Найти позывной", &mut self.query);
+            for person in
+                directory.iter().filter(|p| txt(p, "name").to_lowercase().contains(&self.query.trim().to_lowercase()))
+            {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(txt(person, "name"));
+                    ui.small(if flag(person, "online") { "На связи" } else { "Не в сети" });
+                    let r = &d["room"];
+                    let id = &person["id"];
+                    if list(r, "members").iter().any(|s| s["id"] == *id) {
+                        ui.label("В группе");
+                    } else if list(d, "sent").contains(id) {
+                        ui.label("Приглашён");
+                    } else if r["leader"] == d["me"] || flag(r, "open_invites") {
+                        action(ui, "Пригласить", cmd, json!({"action":"invite_member","member":id}));
+                    }
+                });
+            }
+            cols[1].group(|ui| {
+                ui.strong("Приглашения");
+                let sent = list(d, "sent");
+                if sent.is_empty() {
+                    ui.small("Отправленных приглашений нет");
+                }
+                for id in sent {
+                    if let Some(person) = directory.iter().find(|p| p["id"] == *id) {
+                        ui.label(txt(person, "name"));
+                    }
+                }
+            });
+        });
+    }
+
+    fn search(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>) {
+        ui.columns(2,|cols|{
+            let left=&mut cols[0];left.heading("Поиск группы");
+            if let Some(listings)=d["listings"].as_object(){
+                entry(left,"Нужная роль",&mut self.filter);
+                for (id,text) in listings.iter().filter(|(id,_)|txt(&d["openings"][*id],"role").to_lowercase().contains(&self.filter.trim().to_lowercase())) {left.selectable_value(&mut self.selected,id.clone(),text.as_str().unwrap_or(id));}
+            }
+            for op in list(d,"calendar").iter().filter(|op|flag(op,"in_lfg")){
+                if left.button(format!("{} · свободные роли",txt(op,"title"))).clicked(){self.calendar.select(op);self.tab=3;}
+            }
+            left.separator();
+            if !d["listings"][txt(d,"me")].is_null(){action(left,"Снять объявление",cmd,json!({"action":"unlist"}));}
+            else if d["room"]["leader"]==d["me"] || flag(&d["room"],"open_invites"){left.collapsing("Искать участника",|ui|{entry(ui,"Название",&mut self.listing);entry(ui,"Роль",&mut self.needed);entry(ui,"Корабль",&mut self.vessel);entry(ui,"Сбор",&mut self.assembly);action(ui,"Опубликовать",cmd,json!({"action":"list","text":self.listing.trim(),"role":self.needed.trim(),"ship":self.vessel.trim(),"assembly":self.assembly.trim()}));});}
+            let right=&mut cols[1];
+            if let Some(text)=d["listings"][&self.selected].as_str(){
+                right.heading(text);right.label(format!("Организатор · {}",self.selected));
+                let opening=&d["openings"][&self.selected];for (key,label) in [("role","Роль"),("ship","Корабль"),("assembly","Сбор")] {if let Some(value)=opening[key].as_str().filter(|v|!v.is_empty()) {right.label(format!("{label} · {value}"));}}
+                if self.selected!=txt(d,"me") && !opening.is_null(){privacy(right);if !d["room"].is_null(){right.small("При вступлении вы покинете текущую группу.");}
+                    action(right,"Вступить",cmd,json!({"action":"join_listing","member":self.selected}));
+                }
+            }else{right.label("Выберите объявление");}
+        });
+    }
+}

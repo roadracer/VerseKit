@@ -18,12 +18,24 @@ const ONLINE_SECONDS: u64 = 45;
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Social {
     rooms: BTreeMap<String, Room>,
+    #[serde(skip)]
+    contacts: BTreeMap<String, u64>,
     #[serde(default)]
     calendar: BTreeMap<String, calendar::Operation>,
     #[serde(default)]
     friends: Vec<Friendship>,
     #[serde(default)]
     listings: BTreeMap<String, String>,
+    #[serde(default)]
+    openings: BTreeMap<String, Opening>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Opening {
+    room: String,
+    role: String,
+    ship: String,
+    assembly: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +50,8 @@ struct Room {
     title: String,
     leader: String,
     open_invites: bool,
+    #[serde(default)]
+    invited: BTreeMap<String, u64>,
     members: BTreeMap<String, Seat>,
     ships: BTreeMap<String, String>,
     invite: Option<(String, u64)>,
@@ -64,22 +78,68 @@ impl Seat {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
-    Calendar { command: calendar::Action },
-    Create { title: String },
-    Join { code: String },
+    Calendar {
+        command: calendar::Action,
+    },
+    Create {
+        title: String,
+    },
+    Join {
+        code: String,
+    },
     Invite,
-    InvitePolicy { everyone: bool },
+    InviteMember {
+        member: String,
+    },
+    AcceptInvite {
+        room: String,
+    },
+    DeclineInvite {
+        room: String,
+    },
+    JoinListing {
+        member: String,
+    },
+    InvitePolicy {
+        everyone: bool,
+    },
     Leave,
     Close,
-    Kick { member: String },
-    Squad { member: String, squad: String },
-    NewShip { model: String },
-    Board { ship: Option<String>, role: String },
-    Place { place: Option<String> },
-    FriendRequest { member: String },
-    FriendAccept { member: String },
-    FriendRemove { member: String },
-    List { text: String },
+    Kick {
+        member: String,
+    },
+    Squad {
+        member: String,
+        squad: String,
+    },
+    NewShip {
+        model: String,
+    },
+    Board {
+        ship: Option<String>,
+        role: String,
+    },
+    Place {
+        place: Option<String>,
+    },
+    FriendRequest {
+        member: String,
+    },
+    FriendAccept {
+        member: String,
+    },
+    FriendRemove {
+        member: String,
+    },
+    List {
+        text: String,
+        #[serde(default)]
+        role: String,
+        #[serde(default)]
+        ship: String,
+        #[serde(default)]
+        assembly: String,
+    },
     Unlist,
 }
 
@@ -102,6 +162,7 @@ impl Social {
     }
 
     fn view(&mut self, server: &Server, user: &str, now: u64) -> Value {
+        self.contacts.insert(user.to_owned(), now);
         let room = self.room_id(user).and_then(|id| {
             let room = self.rooms.get_mut(&id)?;
             room.members.get_mut(user)?.contact = Some(now);
@@ -119,14 +180,97 @@ impl Social {
             Some(json!({"id":id, "title":room.title, "leader":room.leader, "members":seats,
                 "open_invites":room.open_invites,"ships":room.ships}))
         });
-        let friends: Vec<_> = self.friends.iter().filter(|f| f.from == user || f.to == user).collect();
-        json!({"me":user, "room":room, "friends":friends,"listings":self.listings,"calendar":calendar::view(self,user,now)})
+        let hobosec = server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space";
+        let friends: Vec<_> = self.friends.iter().filter(|f| !hobosec && (f.from == user || f.to == user)).collect();
+        let directory = if hobosec {
+            server.config.members.iter().filter(|m| m.id != user)
+                .map(|m| json!({"id":m.id,"name":m.name,"online":self.contacts.get(&m.id).is_some_and(|at| now.saturating_sub(*at) <= ONLINE_SECONDS)})).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let openings: BTreeMap<_, _> = self
+            .openings
+            .iter()
+            .filter(|(owner, opening)| {
+                self.rooms
+                    .get(&opening.room)
+                    .is_some_and(|r| r.members.contains_key(*owner) && (&r.leader == *owner || r.open_invites))
+            })
+            .collect();
+        let invitations: Vec<_> = self
+            .rooms
+            .iter()
+            .filter(|(_, r)| r.invited.get(user).is_some_and(|end| now < *end))
+            .map(|(id, r)| json!({"id":id,"title":r.title}))
+            .collect();
+        let sent: Vec<_> = self
+            .room_id(user)
+            .and_then(|id| self.rooms.get(&id))
+            .into_iter()
+            .filter(|r| r.leader == user || r.open_invites)
+            .flat_map(|r| r.invited.iter().filter(|(_, end)| now < **end).map(|(id, _)| id))
+            .collect();
+        json!({"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings,"calendar":calendar::view(self,user,now)})
+    }
+
+    fn move_to(&mut self, user: &str, target: String, now: u64) -> Result<(), Response> {
+        if let Some(old) = self.room_id(user) {
+            if old == target {
+                return Ok(());
+            }
+            let r = self.rooms.get_mut(&old).ok_or_else(denied)?;
+            r.members.remove(user);
+            self.openings.remove(user);
+            self.listings.remove(user);
+            if r.members.is_empty() {
+                self.rooms.remove(&old);
+            } else if r.leader == user {
+                r.leader = r.members.iter().min_by_key(|(_, seat)| seat.joined).unwrap().0.clone();
+                r.invited.clear();
+                r.invite = None;
+            }
+        }
+        let r = self.rooms.get_mut(&target).ok_or_else(denied)?;
+        r.invited.remove(user);
+        r.members.insert(user.into(), Seat::new(now));
+        Ok(())
     }
 
     fn change(&mut self, server: &Server, user: &str, command: Command, now: u64) -> Result<Value, Response> {
         let room_id = self.room_id(user);
         match command {
             Command::Calendar { command } => return calendar::change(self, server, user, command, now),
+            Command::AcceptInvite { room } | Command::DeclineInvite { room } if !self.rooms.contains_key(&room) => {
+                return Err(denied());
+            }
+            Command::DeclineInvite { room } => {
+                self.rooms.get_mut(&room).ok_or_else(denied)?.invited.remove(user);
+            }
+            Command::AcceptInvite { room } => {
+                if !self.rooms.get(&room).and_then(|r| r.invited.get(user)).is_some_and(|end| now < *end) {
+                    return Err(denied());
+                }
+                self.move_to(user, room, now)?;
+            }
+            Command::JoinListing { member } => {
+                if !self.listings.contains_key(&member) {
+                    return Err(denied());
+                }
+                let id = self.openings.get(&member).map(|ad| ad.room.clone()).ok_or_else(denied)?;
+                if self.room_id(&member).as_ref() != Some(&id) {
+                    return Err(denied());
+                }
+                let room = &self.rooms[&id];
+                if room.leader != member && !room.open_invites {
+                    return Err(denied());
+                }
+                self.move_to(user, id, now)?;
+            }
+            Command::FriendRequest { .. } | Command::FriendAccept { .. } | Command::FriendRemove { .. }
+                if server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space" =>
+            {
+                return Err(denied());
+            }
             Command::FriendRequest { member } => {
                 if member == user || server.config.member(&member).is_none() {
                     return Err(invalid());
@@ -144,13 +288,21 @@ impl Social {
             Command::FriendRemove { member } => {
                 self.friends.retain(|f| !((f.from == user && f.to == member) || (f.from == member && f.to == user)));
             }
-            Command::List { text } => {
-                if !label(&text) {
+            Command::List { text, role, ship, assembly } => {
+                if !label(&text) || [&role, &ship, &assembly].into_iter().any(|s| !s.is_empty() && !label(s)) {
                     return Err(invalid());
+                }
+                if let Some(id) = room_id {
+                    let room = &self.rooms[&id];
+                    if room.leader != user && !room.open_invites {
+                        return Err(denied());
+                    }
+                    self.openings.insert(user.into(), Opening { room: id, role, ship, assembly });
                 }
                 self.listings.insert(user.into(), text);
             }
             Command::Unlist => {
+                self.openings.remove(user);
                 self.listings.remove(user);
             }
             Command::Create { title } => {
@@ -166,6 +318,7 @@ impl Social {
                         title,
                         leader: user.into(),
                         open_invites: false,
+                        invited: BTreeMap::new(),
                         members: BTreeMap::from([(user.into(), Seat::new(now))]),
                         ships: BTreeMap::new(),
                         invite: None,
@@ -189,6 +342,12 @@ impl Social {
                 let room = self.rooms.get_mut(&id).ok_or_else(denied)?;
                 let leader = room.leader == user;
                 match other {
+                    Command::InviteMember { member } if leader || room.open_invites => {
+                        if server.config.member(&member).is_none() || room.members.contains_key(&member) {
+                            return Err(invalid());
+                        }
+                        room.invited.insert(member, now + INVITE_SECONDS);
+                    }
                     Command::Invite if leader || room.open_invites => {
                         let code = server.random_hex(16);
                         let expires = now + INVITE_SECONDS;
@@ -198,22 +357,33 @@ impl Social {
                     Command::InvitePolicy { everyone } if leader => {
                         room.open_invites = everyone;
                         room.invite = None;
+                        room.invited.clear();
                     }
                     Command::Close if leader => {
+                        for member in room.members.keys() {
+                            self.openings.remove(member);
+                            self.listings.remove(member);
+                        }
                         self.rooms.remove(&id);
                     }
                     Command::Leave => {
+                        self.openings.remove(user);
+                        self.listings.remove(user);
                         room.members.remove(user);
                         if room.members.is_empty() {
                             self.rooms.remove(&id);
                         } else if leader {
                             room.leader = room.members.iter().min_by_key(|(_, s)| s.joined).unwrap().0.clone();
                             room.invite = None;
+                            room.invited.clear();
                         }
                     }
                     Command::Kick { member } if leader && member != user => {
                         room.members.remove(&member).ok_or_else(denied)?;
+                        self.openings.remove(&member);
+                        self.listings.remove(&member);
                         room.invite = None;
+                        room.invited.clear();
                     }
                     Command::Squad { member, squad } if leader => {
                         if !squad.is_empty() && !label(&squad) {
@@ -355,6 +525,41 @@ mod tests {
         let req = Request::new("GET", "/versekit/v1/stock", &[("Authorization", "Bearer b")], &[]);
         assert_eq!(s.handle_at(&req, 918).status, 403);
     }
+    #[test]
+    fn hobosec_directory_uses_the_authorized_account_registry() {
+        let mut s = server();
+        let other = call(&s, "a", Value::Null, 5);
+        assert!(other.1["directory"].as_array().unwrap().is_empty());
+        s.config.public_url = "https://orga.hobosec.space".into();
+        let friends = call(&s, "a", Value::Null, 10).1["directory"].clone();
+        assert_eq!(friends, json!([{"id":"b","name":"b","online":false},{"id":"c","name":"c","online":false}]));
+        assert_eq!(call(&s, "b", Value::Null, 11).1["directory"][0]["online"], true);
+        assert_eq!(call(&s, "b", Value::Null, 56).1["directory"][0]["online"], false);
+        assert_eq!(call(&s, "a", json!({"action":"friend_request","member":"b"}), 60).0, 403);
+        s.config.members.retain(|m| m.id != "c");
+        s.config = s.config.clone().with_member("new", "New pilot", "new-account-test-key");
+        let friends = call(&s, "b", Value::Null, 61).1["directory"].clone();
+        assert_eq!(friends[1], json!({"id":"new","name":"New pilot","online":false}));
+        assert_eq!(call(&s, "c", Value::Null, 62).0, 401);
+    }
+
+    #[test]
+    fn a_personal_invitation_moves_only_the_member_who_accepts_it() {
+        let s = server();
+        let room = call(&s, "a", json!({"action":"create","title":"Escort"}), 10).1["room"]["id"].clone();
+        call(&s, "b", json!({"action":"create","title":"Cargo"}), 11);
+        assert_eq!(call(&s, "a", json!({"action":"invite_member","member":"b"}), 12).0, 200);
+        let b = call(&s, "b", Value::Null, 13).1;
+        assert_eq!(b["room"]["title"], "Cargo");
+        assert_eq!(b["invitations"][0]["id"], room);
+        assert!(call(&s, "c", Value::Null, 13).1["invitations"].as_array().unwrap().is_empty());
+        assert_eq!(call(&s, "c", json!({"action":"accept_invite","room":room}), 14).0, 403);
+        let joined = call(&s, "b", json!({"action":"accept_invite","room":room}), 15).1;
+        assert_eq!(joined["room"]["members"].as_array().unwrap().len(), 2);
+        assert!(joined["invitations"].as_array().unwrap().is_empty());
+        assert_eq!(s.lock().social.rooms.len(), 1);
+    }
+
     #[test]
     fn friends_listings_and_crew_are_scoped_to_their_owners() {
         let s = server();

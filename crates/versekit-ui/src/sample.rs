@@ -536,6 +536,7 @@ pub struct SamplePage {
     connection: basetool_page::ConnectionState,
     /// The page "Connect org": the orgs of the open org standard.
     orgs: crate::org_connect_page::OrgConnectState,
+    operations: crate::social::Operations,
     /// The page of the Stream Deck plugin.
     streamdeck: crate::streamdeck_page::StreamDeckState,
     /// The notice of the self-test after a patch.
@@ -1721,6 +1722,7 @@ impl SamplePage {
             finance: finance_page::FinanceState::sample(),
             connection: basetool_page::ConnectionState::new(None),
             orgs: crate::org_connect_page::OrgConnectState::sample(),
+            operations: Default::default(),
             streamdeck: crate::streamdeck_page::StreamDeckState::default(),
             selftest: crate::selftest_bar::State::default(),
             org_lots: crate::org_data_stock_page::OrgLotsState::default(),
@@ -2206,6 +2208,7 @@ impl SamplePage {
             ("hf_bank", Some(wire)) => !wire.sync.area_visible(SETTING_BANK),
             ("hf_bank", None) => self.real(),
             // The pages of an org's data: there with a connection, the right and the switch of the area.
+            (crate::social::PAGE, _) => !self.hobosec,
             (ORG_STOCK_PAGE, _) => !self.orgs.link().visible(versekit_core::orgstd::hub::Kind::Stock),
             (ORG_ORDERS_PAGE, _) => !self.orgs.link().visible(versekit_core::orgstd::hub::Kind::Orders),
             _ => false,
@@ -3674,6 +3677,12 @@ impl SamplePage {
     /// Draws the page; returns how far anything sticks out to the right
     /// (0 = nothing cut off).
     pub fn show(&mut self, ui: &mut egui::Ui) -> f32 {
+        if self.hobosec {
+            self.operations.tick(ui.ctx(), self.orgs.hub());
+            if let Some(note) = self.operations.notification.take() {
+                self.pin_notice = Some((ui.input(|i| i.time), note));
+            }
+        }
         #[cfg(windows)]
         crate::fonts::sync_language(ui.ctx());
         if self.own_frame {
@@ -7073,6 +7082,10 @@ impl SamplePage {
                         TOUCH_PORTAL_PART => {
                             crate::streamdeck_page::show_touch_portal_page(page, scheme, &mut self.streamdeck);
                         }
+                        crate::social::PAGE => {
+                            let demo = !self.real();
+                            self.operations.show(page, self.orgs.hub(), demo);
+                        }
                         ORG_STOCK_PAGE => {
                             let link = self.orgs.link();
                             crate::org_data_stock_page::show_page(page, scheme, &mut self.org_lots, &link)
@@ -7990,6 +8003,7 @@ const NAV: [(&str, &[(&str, &str)]); 9] = [
             ("hf_hangar", "plane"),
             ("hf_meinlager", "package"),
             ("hf_staffellager", "boxes"),
+            (crate::social::PAGE, "users"),
             (ORG_STOCK_PAGE, "warehouse"),
         ],
     ),

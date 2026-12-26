@@ -8531,6 +8531,7 @@
   "s_os_f_weg": "This connection no longer exists. Connect again.",
   "s_os_f_ablage": "The stored org connections cannot be read. Connect your orgs again.",
   "s_os_f_testkanal": "Test channel: nothing is sent to org servers. Back on LIVE it works again.",
+  "hk_operations": "Operations",
   "s_ol_seite": "Org stock",
   "s_oa_seite": "Org orders",
   "s_ob_titel": "Show",
