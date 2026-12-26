@@ -192,6 +192,11 @@ impl State {
         self.group(number, now).is_some()
     }
 
+    /// When the last message containing this group arrived, even if its values have since expired.
+    pub fn group_received_at(&self, number: u32) -> Option<Instant> {
+        self.groups.get(number as usize)?.as_ref().map(|(_, at)| *at)
+    }
+
     /// Whether the debug values of the game group (`DebugInfo`) are in the stream at `now`.
     pub fn has_debug(&self, now: Instant) -> bool {
         self.message(&[9, 5], now).is_some()

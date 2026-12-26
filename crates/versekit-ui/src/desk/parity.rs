@@ -103,7 +103,7 @@ fn every_element_is_drawn_as_on_the_approved_page() {
             s: &state.s,
             on: state.on,
             sim: true,
-            no_way: &|act| nokey && !super::state::def(act).direct,
+            unavailable: &|act| (nokey && !super::state::def(act).direct).then_some("Нет клавиши"),
             faces,
             watch: &state.watch,
             pending: &state.pending,
@@ -216,6 +216,7 @@ impl State {
             word: value["word"].as_str().unwrap().into(),
             bad: value["tone"] == "bad",
             until: f64::MAX,
+            switch: None,
         };
         State {
             s,

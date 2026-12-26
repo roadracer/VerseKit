@@ -344,6 +344,30 @@ pub struct Pending {
     pub bad: bool,
     /// In milliseconds of the desk; endless while an answer is awaited.
     pub until: f64,
+    pub switch: Option<SwitchCheck>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchCheck {
+    WaitingForReply { wanted: Option<bool>, sent: std::time::Instant },
+    WaitingForState { wanted: bool, sent: std::time::Instant },
+}
+
+impl Pending {
+    /// Once the input is accepted, show whether the game actually reported the requested state.
+    pub fn verify(&mut self, current: Option<bool>, now: f64) -> bool {
+        if let Some(SwitchCheck::WaitingForState { wanted, .. }) = self.switch {
+            if current == Some(wanted) {
+                return false;
+            }
+            if now >= self.until {
+                let word =
+                    if current.is_some() { "Без изменений" } else { "Нет подтверждения" };
+                *self = Self { word: word.into(), bad: true, until: now + 1800.0, switch: None };
+            }
+        }
+        self.until > now
+    }
 }
 
 /// The heartbeat as a line. The game sends only the beats in a minute; the waves are drawn at that rate, not measured.
@@ -468,7 +492,7 @@ pub struct Cx<'a> {
     /// They come from the simulator.
     pub sim: bool,
     /// Whether an action has no way into the game.
-    pub no_way: &'a dyn Fn(&str) -> bool,
+    pub unavailable: &'a dyn Fn(&str) -> Option<&'static str>,
     pub faces: usize,
     pub watch: &'a Watch,
     pub pending: &'a BTreeMap<String, Pending>,
@@ -756,7 +780,7 @@ impl Cx<'_> {
         if d.ctx == "ship" && !s.in_ship() {
             return off("Не в корабле");
         }
-        const NOT_ON_WHEELS: [&str; 20] = [
+        const NOT_ON_WHEELS: [&str; 21] = [
             "gear",
             "vtol",
             "doors",
@@ -775,14 +799,15 @@ impl Cx<'_> {
             "wind",
             "aero",
             "limiter",
+            "cruise",
             "prox",
             "hud",
         ];
         if s.vehicle() && NOT_ON_WHEELS.contains(&act) {
             return off("Нет");
         }
-        if (self.no_way)(act) {
-            return off("Нет клавиши");
+        if let Some(word) = (self.unavailable)(act) {
+            return off(word);
         }
         if d.state { self.told(act) } else { Look::default() }
     }

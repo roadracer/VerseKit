@@ -34,10 +34,10 @@ use versekit_core::telemetry::biometrics::Body;
 use versekit_core::theme::Scheme;
 
 use super::boxes::{Do, Pop, Row, SimPanel};
-use super::draw::{Alarms, Colors, Cx, Ecg, Model, Pending, Solid, hits_of};
+use super::draw::{Alarms, Colors, Cx, Ecg, Model, Pending, Solid, SwitchCheck, hits_of};
 use super::edit::Drag;
 use super::holo::{CUT, home, turn};
-use super::live::Live;
+use super::live::{Live, switch_enabled};
 use super::paint::{self, Tints, Tool, faint, medium, semi, symbol, wide, write};
 use super::raster::{Pictures, Wanted};
 use super::reach::Reach;
@@ -81,7 +81,7 @@ pub enum Asked {
 }
 
 /// One frame.
-pub(super) struct Env {
+pub(super) struct Env<'a> {
     pub colors: Colors,
     pub tints: Tints,
     /// Milliseconds since the desk began.
@@ -92,10 +92,11 @@ pub(super) struct Env {
     pub calm: bool,
     clock: String,
     outfit: Outfit,
+    telemetry: Option<&'a State>,
     pub scale: f32,
 }
 
-impl Env {
+impl Env<'_> {
     /// Where `room` lies on the screen.
     pub fn place(&self, room: Room) -> Rect {
         let (a, b) = self.cell;
@@ -336,8 +337,12 @@ impl Desk {
     /// Works with everything a picture is made from.
     pub(super) fn with_cx<R>(&self, ctx: &Context, env: &Env, mini: bool, work: impl FnOnce(&Cx) -> R) -> R {
         let s = self.readings();
-        let no_way = |act: &str| {
-            if self.sim.on { self.sim.answer == Answer::NoKey && !def(act).direct } else { self.reach.no_way(act) }
+        let unavailable = |act: &str| {
+            if self.sim.on {
+                (self.sim.answer == Answer::NoKey && !def(act).direct).then_some("Нет клавиши")
+            } else {
+                self.reach.unavailable(act)
+            }
         };
         let empty = Outfit::default();
         let model = |pilot: bool| match () {
@@ -350,7 +355,7 @@ impl Desk {
             s,
             on: self.on(),
             sim: self.sim.on || !self.linked,
-            no_way: &no_way,
+            unavailable: &unavailable,
             faces: self.faces(),
             watch: &self.watch,
             pending: &self.pending,
@@ -391,6 +396,7 @@ impl Desk {
             calm: versekit_core::motion::reduced(),
             clock: clock.split(' ').next_back().unwrap_or_default().into(),
             outfit: feed.outfit.clone(),
+            telemetry: feed.live.map(|(state, _)| state),
             scale: ui.ctx().pixels_per_point(),
         };
         let ctx = ui.ctx().clone();
@@ -418,14 +424,42 @@ impl Desk {
         if !self.sim.on {
             self.reach.refresh(ctx, feed.paths, Instant::now());
         }
-        self.pending.retain(|_, said| said.until > now);
         for (act, said) in self.reach.answers() {
             if said.word == "Нажато" {
                 let text = format!("HoboKit перешёл в игру и один раз нажал клавишу «{}»", def(&act).said());
                 self.say_below(text, false, now);
             }
-            self.say(&act, said.word, if said.bad { 1800.0 } else { 800.0 }, said.bad, now);
+            if !said.bad
+                && let Some(pending) = self.pending.get_mut(&act)
+                && let Some(SwitchCheck::WaitingForReply { wanted, sent }) = pending.switch
+            {
+                if let Some(wanted) = wanted {
+                    *pending = Pending {
+                        word: "Проверяю".into(),
+                        bad: false,
+                        until: now + 1500.0,
+                        switch: Some(SwitchCheck::WaitingForState { wanted, sent }),
+                    };
+                    self.slow = 1.0;
+                } else {
+                    self.say(&act, "Нет подтверждения", 1800.0, true, now);
+                }
+            } else {
+                self.say(&act, said.word, if said.bad { 1800.0 } else { 800.0 }, said.bad, now);
+            }
         }
+        let received = Instant::now();
+        self.pending.retain(|act, pending| {
+            let current = match pending.switch {
+                Some(SwitchCheck::WaitingForState { sent, .. }) => env.telemetry.and_then(|state| {
+                    // Field 3 is the ship group. Other groups can keep arriving after the ship stops sending.
+                    state.group_received_at(3).filter(|at| *at > sent)?;
+                    switch_enabled(state, act, received)
+                }),
+                _ => None,
+            };
+            pending.verify(current, now)
+        });
         let due: Vec<Later> = {
             let (due, wait) = std::mem::take(&mut self.later).into_iter().partition(|later| later.at <= now);
             self.later = wait;
@@ -557,7 +591,7 @@ impl Desk {
     }
 
     fn say(&mut self, act: &str, word: &str, long: f64, bad: bool, now: f64) {
-        self.pending.insert(act.into(), Pending { word: word.into(), bad, until: now + long });
+        self.pending.insert(act.into(), Pending { word: word.into(), bad, until: now + long, switch: None });
         self.slow = 1.0;
     }
 
@@ -583,6 +617,13 @@ impl Desk {
         } else {
             let word = self.reach.first_word(act);
             self.say(act, word, 1e9, false, now);
+            if matches!(act, "esp" | "stab" | "aero" | "core")
+                && let Some(pending) = self.pending.get_mut(act)
+            {
+                let sent = Instant::now();
+                let wanted = env.telemetry.and_then(|state| switch_enabled(state, act, sent)).map(|current| !current);
+                pending.switch = Some(SwitchCheck::WaitingForReply { wanted, sent });
+            }
             self.reach.press(act, ctx);
         }
     }

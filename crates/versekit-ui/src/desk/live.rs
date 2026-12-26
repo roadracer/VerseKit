@@ -110,6 +110,20 @@ const SWITCHES: [(&str, &str); 30] = [
     ("safe", "schutzzone"),
 ];
 
+pub(super) fn switch_enabled(state: &State, act: &str, now: Instant) -> Option<bool> {
+    let (_, from) = SWITCHES.iter().find(|(key, _)| *key == act)?;
+    read_switch(state, from, now)
+}
+
+fn read_switch(state: &State, from: &str, now: Instant) -> Option<bool> {
+    match state.read_key(from, now) {
+        Some(Reading::Flag(on)) => Some(on),
+        Some(Reading::Choice("tm_c_an")) => Some(true),
+        Some(Reading::Choice("tm_c_aus")) => Some(false),
+        _ => None,
+    }
+}
+
 /// The lamps of the ship: lit or not.
 const LAMPS: [(&str, &str); 10] = [
     ("wPwr", "warn_pwr"),
@@ -204,12 +218,7 @@ impl Live {
             }
         }
         for (key, from) in SWITCHES {
-            let on = match read(from) {
-                Some(Reading::Flag(on)) => Some(on),
-                Some(Reading::Choice("tm_c_an")) => Some(true),
-                Some(Reading::Choice("tm_c_aus")) => Some(false),
-                _ => None,
-            };
+            let on = read_switch(state, from, now);
             s.b.extend(on.map(|on| (key.to_string(), on)));
         }
         for (key, from) in LAMPS {
