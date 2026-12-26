@@ -246,8 +246,8 @@ fn watch_hidden_window(hwnd: isize, ctx: egui::Context) {
 /// Does the player's closing only take the window out of sight? Where the overlay runs (`overlay`) and it has its
 /// icon next to the clock to bring the window back (`windows`). Elsewhere there is no such icon: the window ends,
 /// as 4.12 does there, and the gear of the overlay or a second start opens a new one.
-fn hides_on_close(windows: bool, overlay: bool) -> bool {
-    windows && overlay
+fn hides_on_close(windows: bool, overlay_running: bool, overlay_enabled: bool) -> bool {
+    windows && overlay_running && overlay_enabled
 }
 
 impl MainWindow {
@@ -341,11 +341,26 @@ impl eframe::App for MainWindow {
         let mut just_hid = false;
         if ui.input(|i| i.viewport().close_requested()) {
             let ending = self.ending || self.signals.ended();
-            let way_back = !ending && hides_on_close(cfg!(windows), window_signal::find(Role::Overlay).is_some());
+            let overlay = window_signal::find(Role::Overlay);
+            let enabled = self.page.overlay_enabled();
+            let way_back = !ending && hides_on_close(cfg!(windows), overlay.is_some(), enabled);
             let what = closing(ending, self.page.backup_working(), self.restarting.is_some(), way_back);
             trail::step(&closing_line(what, self.signals.ended()));
             match what {
-                Closing::Close => {}
+                Closing::Close => {
+                    // Role lookup is scoped to this data folder. Let the overlay run its normal shutdown.
+                    if cfg!(windows)
+                        && !ending
+                        && self.restarting.is_none()
+                        && !enabled
+                        && let Some(hwnd) = overlay
+                        && !window_signal::find_all(Role::Main)
+                            .into_iter()
+                            .any(|other| other != self.hwnd && window_signal::is_shown(other))
+                    {
+                        window_signal::close_window(hwnd);
+                    }
+                }
                 Closing::Hide => {
                     self.hidden = true;
                     just_hid = true;
@@ -683,10 +698,14 @@ mod tests {
     /// ⚠ Off Windows there is no icon next to the clock: a hidden window could only be found by a second start.
     #[test]
     fn closing_hides_the_window_only_where_the_icon_next_to_the_clock_brings_it_back() {
-        assert!(hides_on_close(true, true), "Windows with an overlay: the icon brings it back");
-        assert!(!hides_on_close(false, true), "Linux with an overlay: the window ends, the gear opens a new one");
-        assert!(!hides_on_close(true, false) && !hides_on_close(false, false), "no overlay: the program ends");
-        assert_eq!(closing(false, false, false, hides_on_close(false, true)), Closing::Close);
+        assert!(!hides_on_close(true, true, false), "a disabled overlay can still have a running process");
+        assert!(hides_on_close(true, true, true), "Windows with an overlay: the icon brings it back");
+        assert!(!hides_on_close(false, true, true), "Linux with an overlay: the window ends, the gear opens a new one");
+        assert!(
+            !hides_on_close(true, false, true) && !hides_on_close(false, false, true),
+            "no overlay: the program ends"
+        );
+        assert_eq!(closing(false, false, false, hides_on_close(false, true, true)), Closing::Close);
     }
 
     #[test]

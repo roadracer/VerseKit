@@ -4335,6 +4335,11 @@ impl SamplePage {
         self.public_report.enabled = enabled;
     }
 
+    /// Current global overlay switch, including edits made in this window.
+    pub fn overlay_enabled(&self) -> bool {
+        self.overlay_enabled
+    }
+
     /// The key of the open page; empty for the overview.
     pub fn current_page(&self) -> &str {
         &self.page
