@@ -775,6 +775,10 @@ pub struct SamplePage {
     overlay_sections: versekit_core::overlay::Sections,
     /// The overlay shows its parts as tabs, the dashboard of the game telemetry, and the compass band.
     overlay_tabs: bool,
+    overlay_enabled: bool,
+    overlay_main_visible: bool,
+    overlay_sticky: bool,
+    overlay_standard: [bool; 4],
     overlay_dashboard: bool,
     overlay_compass: bool,
     /// The line "earned today" under the balance (on until hidden).
@@ -1879,6 +1883,10 @@ impl SamplePage {
             overlay_events: versekit_core::overlay::Events::default(),
             overlay_sections: versekit_core::overlay::Sections::default(),
             overlay_tabs: versekit_core::overlay_tabs::TABS_FROM_THE_START,
+            overlay_enabled: true,
+            overlay_main_visible: true,
+            overlay_sticky: false,
+            overlay_standard: [true; 4],
             overlay_dashboard: false,
             overlay_compass: false,
             overlay_earned_today: true,
@@ -2255,6 +2263,61 @@ impl SamplePage {
         }
     }
 
+    fn overlay_switches(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
+        fn switch(ui: &mut egui::Ui, scheme: &Scheme, label: &str, on: &mut bool) {
+            ui.horizontal(|ui| {
+                ui.label(t(label));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(widgets::Toggle::new(on, scheme));
+                });
+            });
+        }
+        widgets::card(ui, scheme, |ui| {
+            switch(ui, scheme, "h_ov_all", &mut self.overlay_enabled);
+            ui.small(t("h_ov_keep"));
+        });
+        ui.add_space(GAP);
+        let mut group = |ui: &mut egui::Ui, windows| {
+            widgets::card(ui, scheme, |ui| {
+                settings::setting_group(ui, scheme, &t(if windows { "h_ov_windows" } else { "h_ov_contents" }));
+                let rows: Vec<(&str, &mut bool)> = if windows {
+                    vec![
+                        ("h_ov_main", &mut self.overlay_main_visible),
+                        ("h_ov_info", &mut self.overlay_info_bar),
+                        ("h_ov_scan", &mut self.mining.scanner.on),
+                        ("h_ov_notes", &mut self.overlay_sticky),
+                    ]
+                } else {
+                    let [blueprints, contracts, log, other] = &mut self.overlay_standard;
+                    vec![
+                        ("h_ov_blueprints", blueprints),
+                        ("ov_reiter_auftraege", contracts),
+                        ("h_ov_dash", &mut self.overlay_dashboard),
+                        ("h_ov_log", log),
+                        ("h_ov_other", other),
+                        ("ov_reiter_kompass", &mut self.overlay_compass),
+                    ]
+                };
+                for (i, (label, on)) in rows.into_iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    switch(ui, scheme, label, on);
+                }
+            });
+        };
+        if ui.available_width() >= 560.0 {
+            ui.columns(2, |cols| {
+                group(&mut cols[0], true);
+                group(&mut cols[1], false);
+            });
+        } else {
+            group(ui, true);
+            ui.add_space(GAP);
+            group(ui, false);
+        }
+    }
+
     /// The cards of settings `table` (a page of [`PAGE_SETTINGS`] or a card of one), drawn as cards of rows. Each row
     /// is found by its name in one of the tables [`OVERLAY_ALL`], [`GENERAL`] and [`LOOK_ALL`] and drawn as there, so a
     /// setting looks and works the same on whichever page it stands; rows of none of them are drawn below.
@@ -2278,6 +2341,8 @@ impl SamplePage {
                     .filter(|(name, ..)| !(bank_hidden && *name == "s_ov_zeige_kartellbank"))
                     .filter(|(name, ..)| !(one_area && *name == "s_ei_oben"))
                     .filter(|(name, ..)| !self.hobosec || !retired_row(name))
+                    .filter(|(name, ..)| !(self.hobosec && salt == "hf_overlay" &&
+                        matches!(*name, "s_ov_zeige_dashboard" | "s_ov_zeige_kompass")))
                     .copied()
                     .collect();
                 (label(title), kept)
@@ -4407,6 +4472,10 @@ impl SamplePage {
         self.overlay_sections = versekit_core::overlay::Sections::read(paths);
         self.overlay_tabs = paths
             .setting_bool(versekit_core::overlay_tabs::keys::TABS, versekit_core::overlay_tabs::TABS_FROM_THE_START);
+        self.overlay_enabled = paths.setting_bool(versekit_core::overlay::keys::ENABLED, true);
+        self.overlay_main_visible = paths.setting_bool(versekit_core::overlay::keys::MAIN_VISIBLE, true);
+        self.overlay_sticky = versekit_core::overlay::sticky_shown(paths);
+        self.overlay_standard = versekit_core::overlay_tabs::Panes::STANDARD_KEYS.map(|key| paths.setting_bool(key, true));
         self.overlay_dashboard = paths.setting_bool(versekit_core::overlay_tabs::keys::DASHBOARD, false);
         self.overlay_compass = paths.setting_bool(versekit_core::overlay_tabs::keys::COMPASS, false);
         self.overlay_earned_today = paths.setting_bool(versekit_core::overlay::keys::SHOW_EARNED_TODAY, true);
@@ -4676,6 +4745,10 @@ impl SamplePage {
             values.push((helmet::SOUND, Value::Bool(self.overlay_helmet.sound)));
         }
         values.push((versekit_core::overlay_tabs::keys::TABS, Value::Bool(self.overlay_tabs)));
+        values.push((versekit_core::overlay::keys::ENABLED, Value::Bool(self.overlay_enabled)));
+        values.push((versekit_core::overlay::keys::MAIN_VISIBLE, Value::Bool(self.overlay_main_visible)));
+        values.push((versekit_core::overlay::keys::STICKY_SHOWN, Value::Bool(self.overlay_sticky)));
+        values.extend(versekit_core::overlay_tabs::Panes::STANDARD_KEYS.into_iter().zip(self.overlay_standard.map(Value::Bool)));
         values.push((versekit_core::overlay_tabs::keys::DASHBOARD, Value::Bool(self.overlay_dashboard)));
         values.push((versekit_core::overlay_tabs::keys::COMPASS, Value::Bool(self.overlay_compass)));
         values.push((versekit_core::overlay::keys::SHOW_EARNED_TODAY, Value::Bool(self.overlay_earned_today)));
@@ -6600,6 +6673,10 @@ impl SamplePage {
                             page.scope(|column| {
                                 let room = column.available_width();
                                 column.set_max_width(room.min(settings::settings_page_most(room, table.len())));
+                                if part == "hf_overlay" && self.hobosec {
+                                    self.overlay_switches(column, scheme);
+                                    column.add_space(GAP);
+                                }
                                 self.settings_cards(column, scheme, part, table);
                                 // What the overlay shows of the telemetry is put together on a page of its own.
                                 if part == "hf_overlay" && self.hobosec {

@@ -1,6 +1,18 @@
 {
  "quelle": "Русская локализация интерфейса HoboKit v5",
  "texte": {
+  "h_ov_blueprints": "Чертежи",
+  "h_ov_all": "Все оверлеи",
+  "h_ov_keep": "При отключении выбор модулей и расположение окон сохранятся.",
+  "h_ov_windows": "Окна",
+  "h_ov_contents": "Содержимое",
+  "h_ov_main": "Основное окно оверлея",
+  "h_ov_info": "Инфопанель",
+  "h_ov_scan": "Сканер сигнатур",
+  "h_ov_notes": "Заметки",
+  "h_ov_dash": "Пульт телеметрии",
+  "h_ov_log": "Журнал",
+  "h_ov_other": "Прочее",
   "h_credits_title": "HoboKit · Hobo Security",
   "h_fit_missing": "В локальных данных игры нет сведений об этих разъёмах.",
   "h_credits_upstream": "HoboKit основан на VerseKit. Автор исходного проекта — Xharig.",

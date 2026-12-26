@@ -1,6 +1,18 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
+  "h_ov_blueprints": "Blueprints",
+  "h_ov_all": "All overlays",
+  "h_ov_keep": "Turning overlays off keeps the selected modules and window positions.",
+  "h_ov_windows": "Windows",
+  "h_ov_contents": "Contents",
+  "h_ov_main": "Main overlay window",
+  "h_ov_info": "Info bar",
+  "h_ov_scan": "Signature scanner",
+  "h_ov_notes": "Notes",
+  "h_ov_dash": "Telemetry dashboard",
+  "h_ov_log": "Log",
+  "h_ov_other": "Other",
   "h_credits_title": "HoboKit · Hobo Security",
   "h_fit_missing": "The local game data does not include these slots.",
   "h_credits_upstream": "HoboKit is based on VerseKit, originally developed by Xharig.",

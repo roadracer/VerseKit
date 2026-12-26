@@ -30,6 +30,8 @@ const CLOSE_AFTER: f64 = 3.0;
 const SIZE: [f32; 2] = [500.0, 420.0];
 
 struct LearnWindow {
+    paths: Option<Paths>,
+    scanner_seen: bool,
     state: ScannerState,
     mining: MiningData,
     /// When the number was taught (the time of the frame).
@@ -42,6 +44,15 @@ struct LearnWindow {
 
 impl eframe::App for LearnWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.paths.as_ref().is_some_and(|p| {
+            let scanner = p.setting_bool(versekit_core::signature_watch::SETTING, false);
+            let switched_off = self.scanner_seen && !scanner;
+            self.scanner_seen |= scanner;
+            !p.setting_bool(versekit_core::overlay::keys::ENABLED, true) || switched_off
+        }) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.title_bar.follow(ui.ctx(), theme::current());
         self.show(ui);
         let overlay = versekit_core::window_signal::find(versekit_core::window_signal::Role::Overlay).is_some();
@@ -122,6 +133,8 @@ pub fn run(args: &[String]) -> eframe::Result {
             versekit_ui::apply(&cc.egui_ctx, theme::current());
             versekit_ui::apply_size(&cc.egui_ctx, points);
             Ok(Box::new(LearnWindow {
+                paths: Some(paths),
+                scanner_seen: false,
                 state,
                 mining,
                 taught_at: None,
@@ -158,6 +171,8 @@ mod tests {
         let ctx = egui::Context::default();
         versekit_ui::install(&ctx);
         let mut window = LearnWindow {
+            paths: None,
+            scanner_seen: false,
             state: ScannerState::default(),
             mining: MiningData::default(),
             taught_at: None,

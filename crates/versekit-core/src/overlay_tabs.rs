@@ -155,6 +155,8 @@ const GROUP_KEY: &str = "overlay_fenster_gruppe_";
 /// How the parts of the overlay stand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Panes {
+    /// Visibility of the four standard tabs, independent of their saved positions.
+    pub standard: [bool; 4],
     pub tabs: bool,
     pub dashboard: bool,
     pub compass: bool,
@@ -168,6 +170,7 @@ pub struct Panes {
 impl Default for Panes {
     fn default() -> Panes {
         Panes {
+            standard: [true; 4],
             tabs: TABS_FROM_THE_START,
             dashboard: false,
             compass: false,
@@ -179,6 +182,9 @@ impl Default for Panes {
 }
 
 impl Panes {
+    pub const STANDARD_KEYS: [&'static str; 4] =
+        ["overlay_show_blueprints", "overlay_show_contracts", "overlay_show_logs", "overlay_show_other"];
+
     pub fn read(paths: &Paths) -> Panes {
         let settings = paths.settings();
         let get = |key: &str| settings.iter().find(|(k, _)| k == key).map(|(_, v)| v);
@@ -199,7 +205,8 @@ impl Panes {
             .iter()
             .filter_map(|(key, value)| Some((key.strip_prefix(GROUP_KEY)?.parse().ok()?, Window::of(value)?)))
             .collect();
-        Panes { tabs, dashboard: on(keys::DASHBOARD), compass: on(keys::COMPASS), chosen, windows, groups }
+        let standard = Self::STANDARD_KEYS.map(|key| !matches!(get(key), Some(Value::Bool(false))));
+        Panes { standard, tabs, dashboard: on(keys::DASHBOARD), compass: on(keys::COMPASS), chosen, windows, groups }
     }
 
     /// The window of the group `number`.
@@ -221,7 +228,10 @@ impl Panes {
         match pane {
             Pane::Dashboard => self.dashboard,
             Pane::Compass => self.compass,
-            _ => true,
+            Pane::Blueprints => self.standard[0],
+            Pane::Contracts => self.standard[1],
+            Pane::Logs => self.standard[2],
+            Pane::Other => self.standard[3],
         }
     }
 
@@ -304,6 +314,31 @@ mod tests {
                 assert!(crate::language::text_in(lang, pane.text_key()).is_some(), "{pane:?}");
             }
         }
+    }
+
+    #[test]
+    fn overlay_switches_survive_restart_with_detached_positions_and_chosen_tab() {
+        use crate::overlay::{Settings, keys as overlay};
+        let files = paths("overlay-switches");
+        let mut panes = Panes::default();
+        let rect = Rect::new(72, 55, 400, 280);
+        let (key, position) = panes.pull_out(Pane::Contracts, rect);
+        assert!(files.set_setting(key, position));
+        assert!(files.set_setting(keys::CHOSEN, Value::str(Pane::Logs.saved())));
+        assert!(files.set_setting(Panes::STANDARD_KEYS[1], Value::Bool(false)));
+        assert!(files.set_setting(overlay::ENABLED, Value::Bool(false)));
+        let read = || Settings::read(&files.working_copy());
+        let off = read();
+        assert!(!off.enabled && off.main_visible);
+        assert!(off.panes.outside().is_empty());
+        assert_eq!(off.panes.window(Pane::Contracts).unwrap().rect, rect);
+        assert!(files.set_setting(overlay::ENABLED, Value::Bool(true)));
+        let on = read();
+        assert!(on.enabled);
+        assert_eq!(off.panes, on.panes);
+        assert_eq!(on.panes.shown_tab(), Some(Pane::Logs));
+        assert!(files.set_setting(Panes::STANDARD_KEYS[1], Value::Bool(true)));
+        assert_eq!(read().panes.outside(), [(Pane::Contracts, rect)]);
     }
 
     #[test]

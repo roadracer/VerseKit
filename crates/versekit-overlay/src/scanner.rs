@@ -375,14 +375,21 @@ impl Scanner {
         }
     }
 
-    /// The frame goes after its few seconds.
-    fn expire_frame(&mut self) {
+    pub fn hide_frame(&mut self) {
         #[cfg(windows)]
-        if self.frame_until.is_some_and(|until| Instant::now() >= until) {
+        {
             self.frame_until = None;
             if let Some(window) = &self.frame_window {
                 window.hide();
             }
+        }
+    }
+
+    /// The frame goes after its few seconds.
+    fn expire_frame(&mut self) {
+        #[cfg(windows)]
+        if self.frame_until.is_some_and(|until| Instant::now() >= until) {
+            self.hide_frame();
         }
     }
 
