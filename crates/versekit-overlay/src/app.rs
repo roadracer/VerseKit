@@ -2722,7 +2722,9 @@ impl OverlayApp {
         let current = self.passing && !(self.was_locked && !self.settings.click_through);
         self.was_locked = self.settings.click_through;
         let lock = if self.counter.as_deref() == Some("schloss") { None } else { lock };
-        let wanted = !self.settings.enabled || !self.settings.main_visible || overlay::passes_clicks(&self.settings, current, pointer, self.current, lock, shown);
+        let wanted = !self.settings.enabled
+            || !self.settings.main_visible
+            || overlay::passes_clicks(&self.settings, current, pointer, self.current, lock, shown);
         // Under X11 the lock takes clicks while the rest passes them, over what winit set: every frame, as winit
         // empties the input shape at the switch and at every new size.
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -2752,8 +2754,11 @@ impl OverlayApp {
     /// and stores the place the player dragged it to.
     fn step_scanner(&mut self, ctx: &egui::Context) {
         let waking = ctx.clone();
-        let (on, layout, lock_open) =
-            (self.settings.enabled && self.settings.scanner, self.settings.scanner_window, !self.settings.click_through);
+        let (on, layout, lock_open) = (
+            self.settings.enabled && self.settings.scanner,
+            self.settings.scanner_window,
+            !self.settings.click_through,
+        );
         let hint = self.settings.scanner_hint.clone();
         self.scanner.apply(on, layout, &hint, lock_open, move || waking.request_repaint());
         // The player asked in the settings to see the area that is read: for a few seconds over the game.
@@ -3862,7 +3867,10 @@ impl OverlayApp {
     }
 
     fn info_bar_on(&self) -> bool {
-        self.settings.enabled && self.settings.info_bar && !self.closed && (self.vis.game() || self.settings.info_bar_always)
+        self.settings.enabled
+            && self.settings.info_bar
+            && !self.closed
+            && (self.vis.game() || self.settings.info_bar_always)
     }
 
     /// Whether the overlay waits hidden: the game does not run and the player did not ask for the overlay without
@@ -5468,7 +5476,16 @@ mod tests {
         let mut fresh = b.app.file_settings.clone();
         fresh.enabled = false;
         apply_overrides(&mut fresh, &b.app.args);
+        #[cfg(windows)]
+        b.app.game_actions.toggle();
         b.app.adopt(fresh);
+        #[cfg(windows)]
+        {
+            let ctx = egui::Context::default();
+            versekit_ui::install(&ctx);
+            run_frame(&mut b.app, &ctx);
+            assert!(!b.app.game_actions.is_open(), "the active action window closed");
+        }
         assert!(b.app.waits_hidden() && !b.app.info_bar_on());
         assert_eq!(b.app.settings.main_hotkey, main_key);
         assert!(b.app.hotkey.lock().unwrap().is_none());

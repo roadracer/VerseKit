@@ -2266,9 +2266,12 @@ impl SamplePage {
     fn overlay_switches(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
         fn switch(ui: &mut egui::Ui, scheme: &Scheme, label: &str, on: &mut bool) {
             ui.horizontal(|ui| {
-                ui.label(t(label));
+                let label = ui.add(egui::Label::new(t(label)).sense(egui::Sense::click()));
+                if label.clicked() {
+                    *on = !*on;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(widgets::Toggle::new(on, scheme));
+                    ui.add(widgets::Toggle::new(on, scheme)).labelled_by(label.id);
                 });
             });
         }
@@ -2341,8 +2344,11 @@ impl SamplePage {
                     .filter(|(name, ..)| !(bank_hidden && *name == "s_ov_zeige_kartellbank"))
                     .filter(|(name, ..)| !(one_area && *name == "s_ei_oben"))
                     .filter(|(name, ..)| !self.hobosec || !retired_row(name))
-                    .filter(|(name, ..)| !(self.hobosec && salt == "hf_overlay" &&
-                        matches!(*name, "s_ov_zeige_dashboard" | "s_ov_zeige_kompass")))
+                    .filter(|(name, ..)| {
+                        !(self.hobosec
+                            && salt == "hf_overlay"
+                            && matches!(*name, "s_ov_zeige_dashboard" | "s_ov_zeige_kompass"))
+                    })
                     .copied()
                     .collect();
                 (label(title), kept)
@@ -4475,7 +4481,8 @@ impl SamplePage {
         self.overlay_enabled = paths.setting_bool(versekit_core::overlay::keys::ENABLED, true);
         self.overlay_main_visible = paths.setting_bool(versekit_core::overlay::keys::MAIN_VISIBLE, true);
         self.overlay_sticky = versekit_core::overlay::sticky_shown(paths);
-        self.overlay_standard = versekit_core::overlay_tabs::Panes::STANDARD_KEYS.map(|key| paths.setting_bool(key, true));
+        self.overlay_standard =
+            versekit_core::overlay_tabs::Panes::STANDARD_KEYS.map(|key| paths.setting_bool(key, true));
         self.overlay_dashboard = paths.setting_bool(versekit_core::overlay_tabs::keys::DASHBOARD, false);
         self.overlay_compass = paths.setting_bool(versekit_core::overlay_tabs::keys::COMPASS, false);
         self.overlay_earned_today = paths.setting_bool(versekit_core::overlay::keys::SHOW_EARNED_TODAY, true);
@@ -4748,7 +4755,9 @@ impl SamplePage {
         values.push((versekit_core::overlay::keys::ENABLED, Value::Bool(self.overlay_enabled)));
         values.push((versekit_core::overlay::keys::MAIN_VISIBLE, Value::Bool(self.overlay_main_visible)));
         values.push((versekit_core::overlay::keys::STICKY_SHOWN, Value::Bool(self.overlay_sticky)));
-        values.extend(versekit_core::overlay_tabs::Panes::STANDARD_KEYS.into_iter().zip(self.overlay_standard.map(Value::Bool)));
+        values.extend(
+            versekit_core::overlay_tabs::Panes::STANDARD_KEYS.into_iter().zip(self.overlay_standard.map(Value::Bool)),
+        );
         values.push((versekit_core::overlay_tabs::keys::DASHBOARD, Value::Bool(self.overlay_dashboard)));
         values.push((versekit_core::overlay_tabs::keys::COMPASS, Value::Bool(self.overlay_compass)));
         values.push((versekit_core::overlay::keys::SHOW_EARNED_TODAY, Value::Bool(self.overlay_earned_today)));

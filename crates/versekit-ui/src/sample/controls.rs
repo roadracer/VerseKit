@@ -3293,6 +3293,32 @@ pub(in crate::sample) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn overlay_switches_in_the_main_window_keep_each_module_after_restart() {
+        let _language = crate::language_lock();
+        let data = versekit_core::testdir::Dir::new("overlay-switches-ui");
+        let files = || Paths::new(super::super::real_data::host_apart(data.path()));
+        let mut bench = Bench::new(SamplePage::hobosec_window(Some(files())));
+        bench.height = 1400.0;
+        bench.page.go_to("hf_overlay");
+        let _ = bench.settle();
+        bench.click(&t("h_ov_log"));
+        bench.click(&t("h_ov_notes"));
+        bench.click(&t("h_ov_all"));
+        let _ = bench.settle();
+        let off = versekit_core::overlay::Settings::read(&files());
+        assert!(!off.enabled && off.sticky_shown && off.main_visible);
+        assert!(!off.panes.exists(versekit_core::overlay_tabs::Pane::Logs));
+        let mut again = Bench::new(SamplePage::hobosec_window(Some(files())));
+        again.page.go_to("hf_overlay");
+        let _ = again.settle();
+        again.click(&t("h_ov_all"));
+        let _ = again.settle();
+        let on = versekit_core::overlay::Settings::read(&files());
+        assert!(on.enabled && on.sticky_shown && on.main_visible);
+        assert_eq!(on.panes, off.panes);
+    }
+
     /// The switch of the info bar stands on the page Overlay in both languages, is on at first with its companion
     /// "without the game", is written when switched off and is what the overlay reads.
     #[test]

@@ -17,9 +17,7 @@ fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     for (id, model) in room["ships"].as_object().into_iter().flatten() {
         let crew: Vec<_> = members.iter().filter(|s| s["ship"].as_str() == Some(id.as_str())).collect();
         let pilot = crew.iter().copied().filter_map(metrics).find(|m| m["role"] == "pilot").or_else(|| {
-            crew.iter().copied().find_map(|s| {
-                metrics(s).filter(|m| m["role"].is_null() && txt(s, "role") == "pilot")
-            })
+            crew.iter().copied().find_map(|s| metrics(s).filter(|m| m["role"].is_null() && txt(s, "role") == "pilot"))
         });
         let class = pilot.and_then(|m| m["ship"].as_str()).or_else(|| model.as_str()).unwrap_or_default();
         result.push(Vessel { key: format!("room:{id}"), class, crew, pilot });
@@ -85,7 +83,9 @@ impl Operations {
             });
         }
         let visible = ships.chunks(PAGE_SIZE).nth(self.fleet_page).unwrap_or_default();
-        if let Some(first) = visible.first() && !visible.iter().any(|v| v.key == self.fleet_ship) {
+        if let Some(first) = visible.first()
+            && !visible.iter().any(|v| v.key == self.fleet_ship)
+        {
             self.fleet_ship = first.key.clone();
         }
         for row in visible.chunks(count) {
