@@ -113,7 +113,7 @@ const fn mode(action: &'static str, direct: &'static str, label: &'static str) -
 }
 
 /// The groups of the controls with the text key of their name. No button fires, ejects or destroys.
-pub const GROUPS: [(&str, &[Control]); 6] = [
+pub const GROUPS: [(&str, &[Control]); 7] = [
     (
         "ov_ga_g_basic",
         &[
@@ -220,6 +220,8 @@ pub const GROUPS: [(&str, &[Control]); 6] = [
             button("v_mfd_quick_action_repair_all", "ov_ga_mfd_repair"),
         ],
     ),
+    // What a player does with the suit, not the ship.
+    ("ov_ga_g_person", &[button("toggle_flashlight", "ov_ga_flashlight"), button("mobiglas", "ov_ga_mobiglas")]),
 ];
 
 impl Control {

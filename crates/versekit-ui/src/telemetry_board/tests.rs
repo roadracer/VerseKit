@@ -188,6 +188,29 @@ fn a_shipped_preset_goes_with_the_bin_and_comes_back_by_undo_or_the_plus() {
     assert_eq!(board.chosen, board.board.presets.len() - 1);
 }
 
+/// The plus offers the consoles; one taken stands at the end and is chosen, and no other preset changes.
+#[test]
+fn a_console_comes_from_the_menu_of_the_plus() {
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let mut board = TelemetryBoard::sample();
+    let before = board.board.presets.clone();
+    frame(&ctx, &mut board, Vec::new());
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    frame(&ctx, &mut board, click(find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus")));
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    for kind in Kind::CONSOLES {
+        assert!(find(&nodes, Role::Button, &t(kind.text_key())).is_some(), "{kind:?}");
+    }
+    let combat = find(&nodes, Role::Button, &t(Kind::ConsoleCombat.text_key())).expect("the combat console");
+    frame(&ctx, &mut board, click(combat));
+    assert_eq!(board.board.presets[..before.len()], before);
+    assert_eq!(board.board.presets[before.len()].kind, Kind::ConsoleCombat);
+    assert_eq!(board.chosen, before.len());
+    set_thread_language(Choice::De);
+}
+
 #[test]
 fn a_tab_is_dragged_to_another_place_and_the_overlay_keeps_its_preset() {
     let _guard = crate::language_lock();
@@ -316,6 +339,9 @@ fn a_hidden_value_comes_onto_the_preset_with_one_click_and_the_plus_adds_an_own_
     let nodes = frame(&ctx, &mut board, Vec::new());
     let plus = find(&nodes, Role::Button, &t("tm_neu_h")).expect("the plus");
     frame(&ctx, &mut board, click(plus));
+    let nodes = frame(&ctx, &mut board, Vec::new());
+    let own = find(&nodes, Role::Button, &t("tm_neu_eigen")).expect("an own preset in the menu");
+    frame(&ctx, &mut board, click(own));
     let shipped = Kind::SHIPPED.len();
     assert_eq!(board.board.presets.len(), shipped + 1);
     assert_eq!(board.chosen, shipped);
@@ -1683,6 +1709,47 @@ fn a_screen_turns_its_pages_and_follows_the_overlay() {
     assert_eq!(pages(&board)[1..], turned[1..]);
     assert_eq!(board.history.can_undo(), steps);
     assert!(board.board.with_page(&paths, at, "tempo", Page::State).is_none());
+    set_thread_language(Choice::De);
+}
+
+/// Every console on the board and in the overlay.
+#[test]
+fn the_consoles_in_pictures() {
+    use crate::test_picture::{frame, keep};
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let scheme = versekit_core::theme::by_id(versekit_core::theme::DEFAULT).expect("scheme");
+    let words = texts();
+    let tile_texts = TileTexts {
+        unpin: &words[0],
+        swap: &words[1],
+        size: &words[2],
+        hide: &words[3],
+        hidden: &words[4],
+        keys: &words[5],
+        sizes: [&words[6], &words[7], &words[8], &words[8]],
+    };
+    let mut board = TelemetryBoard::sample();
+    board.card.on = false;
+    let fresh = || {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        crate::apply(&ctx, scheme);
+        ctx
+    };
+    for kind in Kind::CONSOLES {
+        let at = board.board.add_shipped(kind).expect("room");
+        board.chosen = at;
+        let image = frame(&fresh(), scheme, egui::vec2(900.0, 560.0), 1.0, |ui| board.show(ui, scheme, &tile_texts));
+        keep(&image, &format!("{}.png", kind.text_key()));
+        board.reader.as_ref().expect("the sample").refresh_sample(Instant::now());
+        let (state, link) = board.snapshot();
+        let shown = dashboard_of(&board.board, at, &state, link, Instant::now(), &Limits::default(), true);
+        let image = frame(&fresh(), scheme, egui::vec2(330.0, 620.0), 1.5, |ui| {
+            crate::overlay::dashboard_alone(ui, scheme, &shown);
+        });
+        keep(&image, &format!("{}-overlay.png", kind.text_key()));
+    }
     set_thread_language(Choice::De);
 }
 

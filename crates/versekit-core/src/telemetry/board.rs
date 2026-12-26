@@ -29,6 +29,7 @@
 //! that was removed: the new one is added for everybody, the removed one never comes back by itself.
 
 use super::catalog::{self, CATALOG, Entry};
+use super::consoles;
 use super::controls::{self, Control, Guard};
 use super::look;
 use super::screen::Page;
@@ -74,6 +75,14 @@ pub enum Kind {
     Mining,
     /// Four screens beside each other.
     Cockpit,
+    /// The consoles: buttons and values for one job, there for the player who takes one ([`Kind::CONSOLES`]).
+    ConsolePilot,
+    ConsoleAvionics,
+    ConsoleCombat,
+    ConsoleMining,
+    ConsoleSalvage,
+    ConsoleGround,
+    ConsoleEva,
     Own,
 }
 
@@ -92,6 +101,21 @@ impl Kind {
     /// The kinds that came after the first three: a list saved before them gets them once.
     const LATER: [Kind; 5] = [Kind::Ground, Kind::Combat, Kind::Travel, Kind::Mining, Kind::Cockpit];
 
+    /// The consoles, only offered: none comes to a player by itself.
+    pub const CONSOLES: [Kind; 7] = [
+        Kind::ConsolePilot,
+        Kind::ConsoleAvionics,
+        Kind::ConsoleCombat,
+        Kind::ConsoleMining,
+        Kind::ConsoleSalvage,
+        Kind::ConsoleGround,
+        Kind::ConsoleEva,
+    ];
+
+    pub fn is_console(self) -> bool {
+        Kind::CONSOLES.contains(&self)
+    }
+
     fn saved(self) -> &'static str {
         match self {
             Kind::General => "generell",
@@ -102,12 +126,19 @@ impl Kind {
             Kind::Travel => "reise",
             Kind::Mining => "bergbau",
             Kind::Cockpit => "kabine",
+            Kind::ConsolePilot => "pult_pilot",
+            Kind::ConsoleAvionics => "pult_avionik",
+            Kind::ConsoleCombat => "pult_kampf",
+            Kind::ConsoleMining => "pult_bergbau",
+            Kind::ConsoleSalvage => "pult_bergung",
+            Kind::ConsoleGround => "pult_boden",
+            Kind::ConsoleEva => "pult_eva",
             Kind::Own => "eigen",
         }
     }
 
     fn of(saved: &str) -> Option<Kind> {
-        Kind::SHIPPED.into_iter().chain([Kind::Own]).find(|k| k.saved() == saved)
+        Kind::SHIPPED.into_iter().chain(Kind::CONSOLES).chain([Kind::Own]).find(|k| k.saved() == saved)
     }
 
     /// The text key of the name of a shipped preset.
@@ -121,6 +152,13 @@ impl Kind {
             Kind::Travel => "tm_preset_reise",
             Kind::Mining => "tm_preset_bergbau",
             Kind::Cockpit => "tm_preset_kabine",
+            Kind::ConsolePilot => "tm_pult_pilot",
+            Kind::ConsoleAvionics => "tm_pult_avionik",
+            Kind::ConsoleCombat => "tm_pult_kampf",
+            Kind::ConsoleMining => "tm_pult_bergbau",
+            Kind::ConsoleSalvage => "tm_pult_bergung",
+            Kind::ConsoleGround => "tm_pult_boden",
+            Kind::ConsoleEva => "tm_pult_eva",
             Kind::Own => "tm_preset_eigen",
         }
     }
@@ -226,7 +264,8 @@ impl Kind {
                 "ort",
                 "konto",
             ],
-            Kind::Cockpit | Kind::Own => &[],
+            // The cockpit and the consoles hold tiles of their own ([`Kind::shipped_tiles`]).
+            _ => &[],
         }
     }
 
@@ -235,6 +274,9 @@ impl Kind {
         if self == Kind::Cockpit {
             let screen = |(copy, page)| Tile { copy, page, ..Tile::screen() };
             return (0..).zip(Page::ALL).map(screen).collect();
+        }
+        if self.is_console() {
+            return consoles::tiles(self);
         }
         let tile = |key: &&str| Tile { cells: self.shipped_cells(key), ..Tile::new(key) };
         self.shipped_values().iter().map(tile).collect()
@@ -308,7 +350,7 @@ impl Kind {
                     "strahlung",
                 ],
             ],
-            Kind::Ground | Kind::Combat | Kind::Travel | Kind::Mining | Kind::Cockpit | Kind::Own => &[],
+            _ => &[],
         }
     }
 }
@@ -1115,6 +1157,11 @@ impl Board {
     pub fn insert(&mut self, index: usize, preset: Preset) {
         self.removed.retain(|kind| *kind != preset.kind);
         self.presets.insert(index.min(self.presets.len()), preset);
+    }
+
+    /// The consoles that are not on the board, to offer them.
+    pub fn consoles(&self) -> Vec<Kind> {
+        Kind::CONSOLES.into_iter().filter(|kind| !self.presets.iter().any(|p| p.kind == *kind)).collect()
     }
 
     /// The shipped presets that are not on the board, to offer them again.
