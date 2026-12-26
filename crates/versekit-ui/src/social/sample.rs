@@ -5,7 +5,7 @@
 use super::*;
 pub(super) fn snapshot() -> Value {
     let t = now();
-    let seat = |id: &str, ship: &str, r: &str, squad: &str, online: bool| {
+    let seat = |id: &str, ship: Option<&str>, r: &str, squad: &str, online: bool| {
         json!({
             "id":id,"name":id,"ship":ship,"role":r,"squad":squad,"online":online,
             "updated":t-100,"last_contact":if online{t}else{t-65},"place":null
@@ -15,8 +15,11 @@ pub(super) fn snapshot() -> Value {
     let start = (day + 1) * 86400 + 16 * 3600;
     json!({
         "me":"Mira","room":{"id":"example","title":"Группа Mira","leader":"Mira","open_invites":false,
-          "members":[seat("Mira","a","pilot","Транспорт",true),seat("Arden","b","pilot","Эскорт",true),seat("Vega","b","gunner","Эскорт",false)],
-          "ships":{"a":"C2 Hercules","b":"Gladius"}},
+          "members":[seat("Mira",Some("a"),"pilot","",true),seat("Arden",Some("b"),"pilot","",true),seat("Vega",Some("b"),"gunner","",false),seat("Nova",None,"","",true),seat("Iris",Some("c"),"pilot","",true)],
+          "ships":{"a":"C2 Hercules","b":"Hurricane","c":"Vulture"},
+          "preview_metrics":{"Mira":{"ship":"CRUS_Starlifter_C2","role":"pilot","shields":94,"hull":100},
+          "Arden":{"ship":"ANVL_Hurricane","role":"pilot","shields":82,"hull":96,"speed":240,"place":"Yela"},
+          "Nova":{"ship":"AEGS_Gladius","role":"pilot","shields":76,"hull":91}}},
         "invitations":[],"sent":[],
         "directory":[{"id":"Nova","name":"Nova","online":true},{"id":"Iris","name":"Iris","online":true},{"id":"Atlas","name":"Atlas","online":false}],
         "listings":{"Nova":"Патруль у Crusader","Iris":"Разбор обломков","Atlas":"Грузовой рейс"},

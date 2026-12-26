@@ -1,12 +1,62 @@
 // HoboKit — companion for Star Citizen.
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Operations, Ui, Value, flag, list, metrics_line, role, txt};
+use super::{Operations, Ui, Value, flag, list, live::Live, metrics_line, model_name, readings, role, txt};
+
+struct Vessel<'a> {
+    key: String,
+    class: &'a str,
+    crew: Vec<&'a Value>,
+    pilot: Option<&'a Value>,
+}
+
+fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
+    let members = list(room, "members");
+    let metrics = |s: &Value| readings(live, room, txt(s, "id"), demo);
+    let mut result = Vec::new();
+    for (id, model) in room["ships"].as_object().into_iter().flatten() {
+        let crew: Vec<_> = members.iter().filter(|s| s["ship"].as_str() == Some(id.as_str())).collect();
+        let pilot = crew
+            .iter()
+            .find(|s| metrics(s).and_then(|v| v["role"].as_str()).unwrap_or(txt(s, "role")) == "pilot")
+            .copied()
+            .and_then(metrics);
+        let class = pilot.and_then(|m| m["ship"].as_str()).or_else(|| model.as_str()).unwrap_or_default();
+        result.push(Vessel { key: format!("room:{id}"), class, crew, pilot });
+    }
+    for member in members.iter().filter(|m| !m["ship"].is_string()) {
+        if let Some(pilot) = metrics(member)
+            && pilot["role"] == "pilot"
+            && let Some(class) = pilot["ship"].as_str()
+        {
+            result.push(Vessel {
+                key: format!("pilot:{}", txt(member, "id")),
+                class,
+                crew: vec![member],
+                pilot: Some(pilot),
+            });
+        }
+    }
+    result
+}
+
+fn gauges(ui: &mut Ui, metrics: Option<&Value>) {
+    if let Some(m) = metrics {
+        for (field, label, tint) in [
+            ("shields", "Щиты", egui::Color32::from_rgb(44, 139, 170)),
+            ("hull", "Корпус", egui::Color32::from_rgb(42, 130, 100)),
+        ] {
+            if let Some(value) = m[field].as_u64() {
+                ui.add(egui::ProgressBar::new(value as f32 / 100.0).fill(tint).text(format!("{label} · {value} %")));
+            }
+        }
+    }
+}
 
 impl Operations {
-    pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str) {
+    pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
         let members = list(room, "members");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong("Условная схема");
             ui.small(format!(
                 "На связи · {} из {}",
@@ -14,67 +64,98 @@ impl Operations {
                 members.len()
             ));
         });
-        let Some(ships) = room["ships"].as_object() else { return };
-        if !ships.contains_key(&self.fleet_ship) {
-            self.fleet_ship = ships.keys().next().cloned().unwrap_or_default();
+        let ships = vessels(room, &self.live, demo);
+        if !ships.iter().any(|v| v.key == self.fleet_ship) {
+            self.fleet_ship = ships.first().map(|v| v.key.clone()).unwrap_or_default();
         }
         if ships.is_empty() {
             ui.small("Корабли ещё не назначены");
         }
         let count = if ui.available_width() >= 320.0 { 2 } else { 1 };
-        let items: Vec<_> = ships.iter().collect();
-        for row in items.chunks(count) {
+        for row in ships.chunks(count) {
             ui.columns(count, |cols| {
-                for ((id, model), col) in row.iter().copied().zip(cols) {
-                    let name = model.as_str().unwrap_or_default();
-                    let crew: Vec<_> = members.iter().filter(|s| s["ship"].as_str() == Some(id.as_str())).collect();
-                    let pilot = crew.iter().find(|s| txt(s, "role") == "pilot").copied();
-                    let metrics = pilot.and_then(|s| self.live.metrics(txt(s, "id")));
-                    let stroke = if &self.fleet_ship == id {
+                for (v, col) in row.iter().zip(cols) {
+                    let stroke = if self.fleet_ship == v.key {
                         col.visuals().selection.stroke
                     } else {
                         col.visuals().widgets.noninteractive.bg_stroke
                     };
                     let frame = egui::Frame::group(col.style()).stroke(stroke).show(col, |ui| {
                         ui.set_width(ui.available_width());
-                        crate::desk::fleet_picture(ui, metrics.and_then(|v| v["ship"].as_str()).unwrap_or(name), theme);
-                        ui.strong(name);
-                        ui.small(format!("Экипаж · {}", crew.len()));
-                        let summary = metrics_line(metrics, name, "");
-                        ui.small(if summary.is_empty() { "Нет телеметрии" } else { &summary });
+                        crate::desk::fleet_picture(ui, v.class, theme);
+                        ui.strong(model_name(v.class));
+                        let crew = v.crew.iter().map(|s| txt(s, "name")).collect::<Vec<_>>().join(", ");
+                        if !crew.is_empty() {
+                            ui.small(crew);
+                        }
+                        if v.pilot.is_some() {
+                            gauges(ui, v.pilot);
+                        } else {
+                            ui.small("Нет телеметрии");
+                        }
                     });
-                    if col.interact(frame.response.rect, col.id().with(id), egui::Sense::click()).clicked() {
-                        self.fleet_ship = id.clone();
+                    if col.interact(frame.response.rect, col.id().with(&v.key), egui::Sense::click()).clicked() {
+                        self.fleet_ship = v.key.clone();
                     }
                 }
             });
         }
-        let unassigned: Vec<_> = members.iter().filter(|s| !s["ship"].is_string()).map(|s| txt(s, "name")).collect();
+        let unassigned = members
+            .iter()
+            .filter(|s| {
+                !s["ship"].is_string() && !ships.iter().any(|v| v.crew.iter().any(|other| other["id"] == s["id"]))
+            })
+            .map(|s| txt(s, "name"))
+            .collect::<Vec<_>>();
         if !unassigned.is_empty() {
             ui.small(format!("Без корабля · {}", unassigned.join(", ")));
         }
     }
 
-    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value) {
-        if let Some(name) = room["ships"][&self.fleet_ship].as_str() {
+    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool) {
+        if let Some(v) = vessels(room, &self.live, demo).into_iter().find(|v| v.key == self.fleet_ship) {
             ui.group(|ui| {
                 ui.small("Выбранный корабль");
-                ui.heading(name);
-                for s in list(room, "members").iter().filter(|s| s["ship"].as_str() == Some(self.fleet_ship.as_str())) {
-                    let metrics = self.live.metrics(txt(s, "id"));
-                    let seat = metrics.and_then(|v| v["role"].as_str()).unwrap_or(txt(s, "role"));
+                ui.heading(model_name(v.class));
+                gauges(ui, v.pilot);
+                for s in &v.crew {
+                    let m = readings(&self.live, room, txt(s, "id"), demo);
+                    let seat = m.and_then(|v| v["role"].as_str()).unwrap_or(txt(s, "role"));
                     ui.label(format!(
                         "{} · {} · {}",
                         txt(s, "name"),
                         role(seat),
                         if flag(s, "online") { "На связи" } else { "Нет связи" }
                     ));
-                    let line = metrics_line(metrics, name, txt(s, "place"));
+                    let line = metrics_line(m, v.class, txt(s, "place"));
                     if !line.is_empty() {
                         ui.small(line);
                     }
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn one_vessel_per_assigned_crew_and_per_unassigned_known_pilot() {
+        let room = json!({"ships":{"assigned":"Old manual name"},"members":[
+            {"id":"a","ship":"assigned","role":"pilot"},{"id":"b","ship":"assigned","role":"gunner"},
+            {"id":"c"},{"id":"d"},{"id":"e"}],"preview_metrics":{
+            "a":{"role":"pilot","ship":"AEGS_Gladius"},"c":{"role":"pilot","ship":"AEGS_Gladius"},
+            "d":{"role":"pilot","ship":"AEGS_Gladius"},"e":{"role":"gunner","ship":"AEGS_Gladius"}}});
+        let live = Live::default();
+        let shown = vessels(&room, &live, true);
+        assert_eq!(
+            shown.iter().map(|v| (&*v.key, v.class, v.crew.len())).collect::<Vec<_>>(),
+            [("room:assigned", "AEGS_Gladius", 2), ("pilot:c", "AEGS_Gladius", 1), ("pilot:d", "AEGS_Gladius", 1)]
+        );
+        let real = vessels(&room, &live, false);
+        assert_eq!(real.len(), 1);
+        assert_eq!(real[0].class, "Old manual name");
     }
 }

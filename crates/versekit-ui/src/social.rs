@@ -78,11 +78,21 @@ fn role(key: &str) -> &str {
         other => other,
     }
 }
+fn readings<'a>(live: &'a live::Live, room: &'a Value, member: &str, demo: bool) -> Option<&'a Value> {
+    if demo { room["preview_metrics"].get(member) } else { live.metrics(member) }
+}
+fn model_name(class: &str) -> String {
+    class.split_once('_').map_or(class, |(_, model)| model).replace('_', " ")
+}
 fn metrics_line(metrics: Option<&Value>, heading: &str, manual_place: &str) -> String {
     let v = metrics.unwrap_or(&Value::Null);
     let mut parts = Vec::new();
-    if let Some(ship) = v["ship"].as_str().filter(|s| !s.eq_ignore_ascii_case(heading)) {
-        parts.push(ship.to_owned());
+    let heading = heading.replace(' ', "_");
+    if let Some(ship) = v["ship"].as_str().filter(|s| {
+        !s.eq_ignore_ascii_case(&heading)
+            && !s.split_once('_').is_some_and(|(_, model)| model.eq_ignore_ascii_case(&heading))
+    }) {
+        parts.push(model_name(ship));
     }
     for (field, label, unit) in [("shields", "Щиты", "%"), ("hull", "Корпус", "%"), ("speed", "Скорость", "м/с")]
     {
@@ -267,7 +277,7 @@ impl Operations {
         let data = &snapshot;
         let mut cmd = None;
         ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| match self.tab {
-            0 => self.room(ui, data, &mut cmd, theme),
+            0 => self.room(ui, data, &mut cmd, theme, demo),
             1 => self.friends(ui, data, &mut cmd),
             2 => self.search(ui, data, &mut cmd),
             _ => self.calendar.show(ui, data, &mut cmd),
@@ -293,7 +303,7 @@ impl Operations {
         }
     }
 
-    fn room(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>, theme: &str) {
+    fn room(&mut self, ui: &mut Ui, d: &Value, cmd: &mut Option<Value>, theme: &str, demo: bool) {
         let r = &d["room"];
         let me = txt(d, "me");
         for inv in list(d, "invitations") {
@@ -338,7 +348,7 @@ impl Operations {
                 egui::Layout::top_down(egui::Align::Min),
                 |left| {
                     if self.fleet {
-                        self.fleet_map(left, r, theme);
+                        self.fleet_map(left, r, theme, demo);
                         return;
                     }
                     let ships = r["ships"]
@@ -364,13 +374,22 @@ impl Operations {
                             let member = txt(s, "id");
                             left.horizontal_wrapped(|ui| {
                                 ui.strong(txt(s, "name"));
+                                if member == txt(r, "leader") {
+                                    ui.small("Лидер");
+                                }
                                 ui.label(role(
-                                    self.live
-                                        .metrics(member)
+                                    readings(&self.live, r, member, demo)
                                         .and_then(|v| v["role"].as_str())
                                         .unwrap_or(txt(s, "role")),
                                 ));
-                                ui.small(if flag(s, "online") { "На связи" } else { "Нет связи" });
+                                let status =
+                                    ui.small(if flag(s, "online") { "На связи" } else { "Нет связи" });
+                                if let Some(last) = s["last_contact"].as_u64() {
+                                    status.on_hover_text(format!(
+                                        "Последняя связь · {} мин назад",
+                                        now().saturating_sub(last) / 60
+                                    ));
+                                }
                                 if leader && member != me {
                                     ui.push_id(member, |ui| {
                                         ui.menu_button("⋯", |ui| {
@@ -379,7 +398,7 @@ impl Operations {
                                     });
                                 }
                             });
-                            let detail = metrics_line(self.live.metrics(member), name, txt(s, "place"));
+                            let detail = metrics_line(readings(&self.live, r, member, demo), name, txt(s, "place"));
                             if !detail.is_empty() {
                                 left.small(detail);
                             }
@@ -399,7 +418,7 @@ impl Operations {
             ui.separator();
             ui.vertical(|right| {
                 if self.fleet {
-                    self.fleet_details(right, r);
+                    self.fleet_details(right, r, demo);
                 }
                 right.group(|ui| {
                     ui.strong("Мои данные");

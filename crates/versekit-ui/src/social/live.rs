@@ -88,13 +88,10 @@ impl Live {
             return;
         }
         let mut body = match (self.sharing, self.grant.as_ref()) {
-            (true, _) if self.grant.is_none() || self.granted_location != self.location => {
-                json!({"op":"enable","location":self.location})
-            }
-            (true, None) => return,
-            (true, Some(grant)) => {
+            (true, Some(grant)) if self.granted_location == self.location => {
                 json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, self.location)})
             }
+            (true, _) => json!({"op":"enable","location":self.location}),
             (false, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
             (false, None) => json!({"op":"view"}),
         };
@@ -103,5 +100,21 @@ impl Live {
         self.pending = Some((instant, hub.live_request(body, account.clone())));
         self.next = Some(instant + Duration::from_secs(3));
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry_board::TelemetryBoard;
+
+    #[test]
+    fn sample_readers_never_supply_group_metrics_even_when_location_is_requested() {
+        let ctx = egui::Context::default();
+        for mut board in [TelemetryBoard::sample(), TelemetryBoard::sample_waiting()] {
+            assert!(board.party_metrics(&ctx, true).is_null());
+        }
+        let live = Live::default();
+        assert!(!live.sharing && !live.location);
     }
 }
