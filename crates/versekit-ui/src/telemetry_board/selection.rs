@@ -218,7 +218,7 @@ fn picked_buttons(row: &mut Ui, scheme: &Scheme, board: &Board, picked: &Picked)
         button("layout-grid", "tm_aw_reihe", Act::Alike(Alike::Together));
     }
     button("copy", "tm_ed_kopie", Act::Copy);
-    if tiles.iter().all(|tile| !tile.is_group()) {
+    if tiles.iter().all(|tile| !tile.is_frame()) {
         button("folder", "tm_ed_in_neue", Act::Group);
     }
     if tiles.iter().all(|tile| tile.pinned) {

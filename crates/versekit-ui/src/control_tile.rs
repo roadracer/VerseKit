@@ -245,6 +245,11 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         let room = (right - inner.left()).max(1.0);
         let laid = crate::text_fit::in_rows(ui.painter(), name, small, color(ink), room, 1);
         ui.painter().galley(pos2(inner.left(), inner.center().y - laid.size().y / 2.0), laid, color(ink));
+    } else if name.chars().count() == 1 {
+        // A sign, as on a key: large in the middle, the state on hover.
+        let font = TextStyle::Heading.resolve(ui.style());
+        let laid = ui.painter().layout_no_wrap(name.to_string(), font, color(ink));
+        ui.painter().galley(inner.center() - laid.size() / 2.0, laid, color(ink));
     } else {
         let symbol = 16.0;
         if tall && let Some(icon) = icons::image(shown.control.icon(), scheme.accent, symbol) {

@@ -116,6 +116,7 @@ pub mod routes_page;
 pub mod salvage_page;
 pub mod sample;
 pub mod scanner_ui;
+mod screen_head;
 pub mod selftest_bar;
 pub mod selling_page;
 mod selling_route;

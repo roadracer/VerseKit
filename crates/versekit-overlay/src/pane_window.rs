@@ -51,6 +51,8 @@ pub struct Step {
     pub edit: bool,
     /// Back to where the window stood before the last move.
     pub undo: bool,
+    /// A screen was turned ([`view::Output::page`]).
+    pub page: Option<(usize, String, versekit_core::telemetry::screen::Page)>,
 }
 
 /// What the window holds while a drag runs.
@@ -195,6 +197,7 @@ impl PaneWindow {
         out.put_back = drawn.put_back;
         (out.edit, out.undo) = (drawn.edit_groups, drawn.undo_place);
         out.preset = drawn.preset;
+        out.page = drawn.page.clone();
         (out.control, out.unlock, out.lock, out.held) = (drawn.control, drawn.unlock, drawn.lock_on, drawn.held);
         if let Some(p) = pointer {
             match drawn.drag {

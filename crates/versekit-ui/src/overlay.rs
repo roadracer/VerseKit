@@ -39,6 +39,7 @@ use versekit_core::live_contracts::Line as ContractLine;
 use versekit_core::overlay::{BarSide, Message, Row, Rows, Shown};
 pub use versekit_core::overlay_tabs::Pane;
 use versekit_core::telemetry::board::Form;
+use versekit_core::telemetry::screen::Page;
 use versekit_core::theme::{Color, IconTint, Scheme};
 
 use crate::widgets::{TabSize, corner_marks, rounded_corner_marks};
@@ -240,12 +241,16 @@ pub struct DashGroup {
     pub id: String,
     /// Empty where the player shows none.
     pub title: String,
+    /// The title is a label of the player.
+    pub titled: bool,
     /// Only the title shows, until a click opens it.
     pub folded: bool,
     /// The number of its window, 0 without one.
     pub window: u16,
     /// Its window does not move.
     pub pinned: bool,
+    /// The page of a screen; `None` for a group.
+    pub page: Option<Page>,
 }
 
 /// A group taken out of the dashboard into a window of its own.
@@ -318,6 +323,8 @@ pub struct Dashboard {
     pub rows: bool,
     /// The lock of the buttons; `None` where no button stands.
     pub lock: Option<Lock>,
+    /// So many tiles in a row, as wide as they get; else as many as fit.
+    pub columns: Option<usize>,
 }
 
 /// The id under which a frame keeps [`View::hints_outside`] for the buttons of the bar.
@@ -497,6 +504,8 @@ pub struct Output {
     pub tile_rects: Vec<Rect>,
     /// A preset of the dashboard was chosen (its place on the board).
     pub preset: Option<usize>,
+    /// A screen was turned: the place of its preset, its id, the page.
+    pub page: Option<(usize, String, Page)>,
     /// A button of the ship was clicked: its action.
     pub control: Option<&'static str>,
     /// The bar that takes the lock off: the pointer holds it, it was let go on it.
@@ -1808,6 +1817,15 @@ impl TileGrid {
         }
         let cell = if dashboard.names { TILE_TARGET } else { MINI_TILE }.min(width);
         let columns = (((width + TILE_GAP) / (cell + TILE_GAP)).floor() as usize).max(1);
+        let (columns, cell) = match dashboard.columns {
+            None => (columns, cell),
+            Some(wanted) => {
+                let wide = |columns: usize| (width - TILE_GAP * (columns - 1) as f32) / columns as f32;
+                // In a narrow window half of them, so what belongs together stays together.
+                let columns = if wide(wanted) < PAGE_CELL && wanted > 1 { wanted / 2 } else { wanted };
+                (columns, wide(columns))
+            }
+        };
         // A named tile is as many lines of small writing taller as its longest name takes.
         let height = if dashboard.names {
             let lines = dashboard.tiles.iter().map(|tile| tile_name_lines(ui, tile, cell)).max().unwrap_or(1);
@@ -1876,10 +1894,10 @@ fn dashboard_tiles(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, kept: f32, ou
     let width = (right - ui.cursor().left()).max(MINI_TILE);
     let room = (ui.available_height() - kept).max(48.0);
     let parts = parts_of(ui, dashboard);
-    let total: f32 = parts.iter().map(|part| part.height(ui, width)).sum();
+    let total: f32 = beside(&parts, width).map(|(parts, width)| tallest(ui, parts, width)).sum();
     out.dashboard_need = Some(total - room);
     if total <= room {
-        parts.iter().for_each(|part| part.draw(ui, s, width, out));
+        draw_parts(ui, s, &parts, width, out);
         return;
     }
     // Rolling: the bar of the area takes its width from the tiles.
@@ -1889,7 +1907,43 @@ fn dashboard_tiles(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, kept: f32, ou
         .max_height(room)
         .min_scrolled_height(room)
         .auto_shrink([false, true]);
-    crate::widgets::scroll_area(ui, s, area, |ui| parts.iter().for_each(|part| part.draw(ui, s, width, out)));
+    crate::widgets::scroll_area(ui, s, area, |ui| draw_parts(ui, s, &parts, width, out));
+}
+
+/// The parts that stand side by side, with the width each gets: two screens where there is room, else one part.
+fn beside<'p, 'a>(parts: &'p [Part<'a>], width: f32) -> impl Iterator<Item = (&'p [Part<'a>], f32)> {
+    let mut rest = parts;
+    std::iter::from_fn(move || {
+        let screens = rest.len() > 1 && rest[..2].iter().all(|part| part.page().is_some());
+        let count = if screens && width >= SCREENS_BESIDE { 2 } else { 1.min(rest.len()) };
+        if count == 0 {
+            return None;
+        }
+        let (row, after) = rest.split_at(count);
+        rest = after;
+        Some((row, (width - TILE_GAP * (count - 1) as f32) / count as f32))
+    })
+}
+
+fn tallest(ui: &Ui, row: &[Part], width: f32) -> f32 {
+    row.iter().map(|part| part.height(ui, width)).fold(0.0, f32::max)
+}
+
+fn draw_parts(ui: &mut Ui, s: &Scheme, parts: &[Part], width: f32, out: &mut Output) {
+    for (row, wide) in beside(parts, width) {
+        if let [part] = row {
+            part.draw(ui, s, wide, out);
+            continue;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, tallest(ui, row, wide)), Sense::hover());
+        for (at, part) in row.iter().enumerate() {
+            let left = rect.left() + at as f32 * (wide + TILE_GAP);
+            let place = Rect::from_min_size(pos2(left, rect.top()), vec2(wide, rect.height()));
+            let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(("schirm", at)).max_rect(place));
+            part.draw(&mut inside, s, wide, out);
+        }
+    }
 }
 
 /// Under test: the tiles alone, for a picture.
@@ -1899,6 +1953,11 @@ pub(crate) fn dashboard_alone(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard) ->
     dashboard_tiles(ui, s, dashboard, 0.0, &mut out);
     out
 }
+
+/// The least width of a tile on the page of a screen before its rows are divided.
+const PAGE_CELL: f32 = 48.0;
+/// From this width on two screens stand side by side.
+const SCREENS_BESIDE: f32 = 520.0;
 
 /// The line of a group with its title, and the room between its frame and its tiles.
 const GROUP_HEAD: f32 = 18.0;
@@ -1927,13 +1986,16 @@ fn parts_of<'a>(ui: &Ui, dashboard: &'a Dashboard) -> Vec<Part<'a>> {
             let turned = |group: &DashGroup| {
                 ui.data(|data| data.get_temp::<bool>(turned_id(dashboard.chosen, group))).unwrap_or(false)
             };
-            let folded = group.is_some_and(|group| group.folded != turned(group));
+            let page = group.and_then(|group| group.page);
+            let folded = page.is_none() && group.is_some_and(|group| group.folded != turned(group));
             let board = Dashboard {
                 chosen: dashboard.chosen,
                 tiles: if folded { Vec::new() } else { tiles.to_vec() },
                 waiting: dashboard.waiting.clone(),
-                names: dashboard.names,
-                rows: dashboard.rows,
+                // The steps on the page of the power are told by their name alone.
+                names: dashboard.names || page.is_some(),
+                rows: dashboard.rows && page.is_none(),
+                columns: page.map(Page::columns),
                 ..Dashboard::default()
             };
             Part { group, folded, board: std::borrow::Cow::Owned(board) }
@@ -1942,6 +2004,10 @@ fn parts_of<'a>(ui: &Ui, dashboard: &'a Dashboard) -> Vec<Part<'a>> {
 }
 
 impl Part<'_> {
+    fn page(&self) -> Option<Page> {
+        self.group.and_then(|group| group.page)
+    }
+
     /// The width of its tiles in a dashboard `width` wide.
     fn inner(&self, width: f32) -> f32 {
         if self.group.is_some() { (width - 2.0 * GROUP_PAD).max(MINI_TILE) } else { width }
@@ -1965,6 +2031,25 @@ impl Part<'_> {
         ui.painter().rect_stroke(frame, box_radius(s), Stroke::new(1.0, color(s.line)), StrokeKind::Inside);
         let head = Rect::from_min_size(frame.min, vec2(frame.width(), GROUP_HEAD));
         let turned = turned_id(self.board.chosen, group);
+        let place = Rect::from_min_max(head.left_bottom() + vec2(GROUP_PAD, 0.0), frame.max);
+        if let Some(page) = group.page {
+            let bar = head.shrink2(vec2(GROUP_PAD, 1.0));
+            // A label of the player stands before the page; the usual name says nothing more.
+            let title = if group.titled { group.title.as_str() } else { "" };
+            let (mut asked, listed) = crate::screen_head::head(ui, s, bar, turned, page, title);
+            out.drawn.push(page.name());
+            if listed {
+                let place = Rect::from_min_max(place.min, frame.max - Vec2::splat(GROUP_PAD));
+                asked = asked.or(crate::screen_head::list(ui, s, place, turned, page));
+            } else {
+                let mut tiles = ui.new_child(egui::UiBuilder::new().id_salt(turned).max_rect(place));
+                tile_rows(&mut tiles, s, &self.board, &grid, inner, out);
+            }
+            if let Some(page) = asked {
+                out.page = Some((self.board.chosen, group.id.clone(), page));
+            }
+            return;
+        }
         let response = ui.interact(head, turned.with("kopf"), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.title));
         if response.clicked() {
@@ -1989,7 +2074,6 @@ impl Part<'_> {
         }
         response.on_hover_cursor(CursorIcon::PointingHand);
         if !self.folded {
-            let place = Rect::from_min_max(head.left_bottom() + vec2(GROUP_PAD, 0.0), frame.max);
             let mut tiles = ui.new_child(egui::UiBuilder::new().id_salt(turned).max_rect(place));
             tile_rows(&mut tiles, s, &self.board, &grid, inner, out);
         }
@@ -2315,7 +2399,7 @@ pub fn show_group(ui: &mut Ui, view: &View, frame: &GroupFrame) -> Output {
     parts_body(&mut content, &alone, &mut out);
     if frame.editing {
         // The buttons do nothing now, and the ground is taken hold of through the tiles.
-        (out.control, out.unlock, out.lock_on, out.held) = (None, None, false, None);
+        (out.control, out.unlock, out.lock_on, out.held, out.page) = (None, None, false, None, None);
         if moves {
             let cover = ui.interact(rect, ui.make_persistent_id("overlay-gruppe-decke"), Sense::drag());
             if cover.drag_started() {
@@ -2570,6 +2654,7 @@ mod tests {
     fn dashboard() -> Dashboard {
         Dashboard {
             lock: None,
+            columns: None,
             groups: Vec::new(),
             presets: vec![(0, "Generell".into()), (2, "Zu Fuss".into())],
             chosen: 0,
@@ -2631,6 +2716,7 @@ mod tests {
                     let (share, tone) = if low { (0.09, GaugeTone::Red) } else { (0.97, GaugeTone::Accent) };
                     let board = Dashboard {
                         lock: None,
+                        columns: None,
                         groups: Vec::new(),
                         tiles: vec![
                             tile("Gesundheit", share, tone),
@@ -2824,6 +2910,7 @@ mod tests {
             for names in [false, true] {
                 let board = Dashboard {
                     lock: None,
+                    columns: None,
                     groups: Vec::new(),
                     presets: vec![(0, t("tm_preset_generell")), (1, t("tm_preset_flug"))],
                     chosen: 0,
@@ -2983,6 +3070,7 @@ mod tests {
                 for rows_view in [true, false] {
                     let board = Dashboard {
                         lock: None,
+                        columns: None,
                         groups: Vec::new(),
                         presets: Vec::new(),
                         chosen: 0,
@@ -3090,6 +3178,7 @@ mod tests {
                 for width in [200.0, 264.0, 420.0] {
                     let board = Dashboard {
                         lock: None,
+                        columns: None,
                         groups: Vec::new(),
                         presets: Vec::new(),
                         chosen: 0,
@@ -3174,6 +3263,7 @@ mod tests {
             for place in ["People's Service Station Alpha", "Dupree Industrial Manufacturing Facility"] {
                 let board = Dashboard {
                     lock: None,
+                    columns: None,
                     groups: Vec::new(),
                     presets: Vec::new(),
                     chosen: 0,
@@ -3266,6 +3356,7 @@ mod tests {
                 names: true,
                 rows: false,
                 lock: None,
+                columns: None,
                 groups: Vec::new(),
             };
             let mut shown = view(scheme, &rows, &status, Shown::Open);
@@ -3357,6 +3448,7 @@ mod tests {
             names: false,
             rows: false,
             lock: None,
+            columns: None,
         };
         let mut shown = view(scheme, &rows, &status, Shown::Open);
         shown.parts = Parts::only(Pane::Dashboard);
@@ -3392,6 +3484,7 @@ mod tests {
         let waiting = t("tm_status_wartet");
         let board = Dashboard {
             lock: None,
+            columns: None,
             groups: Vec::new(),
             presets: Vec::new(),
             chosen: 0,
@@ -3430,6 +3523,7 @@ mod tests {
         };
         let board = |waiting: Option<String>| Dashboard {
             lock: None,
+            columns: None,
             groups: Vec::new(),
             presets: vec![(0, "Eins".into()), (1, "Zwei".into())],
             chosen: 0,
@@ -3716,6 +3810,7 @@ mod tests {
                     names: true,
                     rows: false,
                     lock: None,
+                    columns: None,
                     groups: Vec::new(),
                 };
                 for width in [220.0, 260.0, 300.0, 360.0, 440.0, 700.0] {
@@ -3799,6 +3894,7 @@ mod tests {
                 .collect();
             let board = Dashboard {
                 lock: None,
+                columns: None,
                 groups: Vec::new(),
                 presets: vec![(0, t("tm_preset_generell")), (1, t("tm_preset_flug"))],
                 chosen: 0,
@@ -3905,6 +4001,7 @@ mod tests {
             names: true,
             rows: false,
             lock: None,
+            columns: None,
         };
         let mut shown = view(scheme, &rows, &status, Shown::Open);
         shown.dashboard = Some(&board);
@@ -4120,8 +4217,12 @@ mod tests {
         let count = whole.tiles.len();
         whole.lock = Some(Lock { armed: true, can_unlock: true });
         whole.groups = vec![
-            DashGroup { id: "+gruppe".into(), title: "Свет".into(), folded: true, window: 1, pinned: false },
-            DashGroup { id: "+gruppe#2".into(), title: "Тут".into(), folded: false, window: 2, pinned: false },
+            DashGroup {
+                id: "+gruppe".into(), title: "Свет".into(), folded: true, window: 1, ..DashGroup::default()
+            },
+            DashGroup {
+                id: "+gruppe#2".into(), title: "Тут".into(), folded: false, window: 2, ..DashGroup::default()
+            },
         ];
         let button =
             Some(Button { control, status: None, reach: Reach::Ready, guard: Default::default(), switch: false });

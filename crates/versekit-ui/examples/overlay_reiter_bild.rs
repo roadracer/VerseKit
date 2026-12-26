@@ -163,6 +163,7 @@ fn main() -> eframe::Result {
         rows: false,
         groups: Vec::new(),
         lock: None,
+        columns: None,
     };
     let mut rows = Rows::default();
     rows.push(Row::Hint { text: Message::Plain("Die Datei wurde neu gelesen".into()), contract: None }, 9);
