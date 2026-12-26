@@ -463,9 +463,14 @@ impl State {
     /// Only a float actually present in a fresh frame, for optional party metrics.
     pub fn received_number(&self, key: &str, now: Instant) -> Option<f64> {
         let entry = catalog::entry(key)?;
-        let (Source::Float(path) | Source::ShipFloat(path)) = entry.source else { return None };
-        let (fields, field) = self.parent(path, now)?;
-        wire::last(&fields, field)?;
+        let (fields, field) = match entry.source {
+            Source::Float(path) | Source::ShipFloat(path) => self.parent(path, now)?,
+            Source::Gauge(path, GaugePart::Hundredth) => (self.message(path, now)?, 1),
+            _ => return None,
+        };
+        if !matches!(wire::last(&fields, field), Some(Raw::Fixed32(_))) {
+            return None;
+        }
         self.read(entry, now)?.number()
     }
 

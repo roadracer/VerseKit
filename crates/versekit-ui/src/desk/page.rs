@@ -373,7 +373,7 @@ impl Desk {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui, feed: &Feed) -> Option<Asked> {
+    pub fn show(&mut self, ui: &mut Ui, feed: &Feed, party: &mut dyn FnMut(&mut Ui, &str, bool)) -> Option<Asked> {
         let page = ui.available_rect_before_wrap();
         ui.advance_cursor_after_rect(page);
         let colors = Colors::of(feed.scheme);
@@ -400,7 +400,7 @@ impl Desk {
         ui.set_clip_rect(page.intersect(ui.clip_rect()));
         ui.painter().rect_filled(page, CornerRadius::ZERO, env.tints.bg);
         self.keys(&ctx, &env);
-        self.canvas(ui, &env, fast);
+        self.canvas(ui, &env, fast, party);
         self.top(ui, &env);
         self.boxes(&ctx, &env);
         self.toast(&ctx, &env);
@@ -634,7 +634,7 @@ impl Desk {
 
     // The elements.
 
-    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>) {
+    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
         let painter = ui.painter_at(env.canvas);
         let ctx = ui.ctx().clone();
         let items: Vec<Item> = self.tabs.list().to_vec();
@@ -692,7 +692,20 @@ impl Desk {
         } else {
             for deco in [true, false] {
                 for it in items.iter().filter(|it| it.def().deco() == deco) {
-                    self.element(&painter, env, it, env.place(Room::of(it)), 1.0);
+                    let rect = env.place(Room::of(it));
+                    if it.def().kind == "party" {
+                        let rect = rect.shrink(4.0);
+                        if rect.is_positive() {
+                            let mut panel = ui.new_child(UiBuilder::new().id_salt(&it.id).max_rect(rect));
+                            panel.set_clip_rect(rect.intersect(ui.clip_rect()));
+                            egui::Frame::group(panel.style()).show(&mut panel, |ui| {
+                                ui.set_min_size(ui.available_size());
+                                party(ui, &it.t, self.sim.on);
+                            });
+                        }
+                    } else {
+                        self.element(&painter, env, it, rect, 1.0);
+                    }
                 }
             }
             self.presses(ui, env, &items);

@@ -15,11 +15,11 @@ pub(super) fn snapshot() -> Value {
     let start = (day + 1) * 86400 + 16 * 3600;
     json!({
         "me":"Mira","room":{"id":"example","title":"Группа Mira","leader":"Mira","open_invites":false,
-          "members":[seat("Mira",Some("a"),"pilot","",true),seat("Arden",Some("b"),"pilot","",true),seat("Vega",Some("b"),"gunner","",false),seat("Nova",None,"","",true),seat("Iris",Some("c"),"pilot","",true)],
+          "members":[seat("Mira",Some("a"),"pilot","",true),seat("Arden",Some("b"),"pilot","",true),seat("Vega",Some("b"),"gunner","",true),seat("Nova",None,"","",true),seat("Iris",Some("c"),"pilot","",true),seat("Rook",None,"","",true),seat("Vale",None,"","",true),seat("Atlas",None,"","",false)],
           "ships":{"a":"C2 Hercules","b":"Hurricane","c":"Vulture"},
-          "preview_metrics":{"Mira":{"ship":"CRUS_Starlifter_C2","role":"pilot","shields":94,"hull":100},
-          "Arden":{"ship":"ANVL_Hurricane","role":"pilot","shields":82,"hull":96,"speed":240,"place":"Yela"},
-          "Nova":{"ship":"AEGS_Gladius","role":"pilot","shields":76,"hull":91}}},
+          "preview_metrics":{"Mira":{"seat":"ship","health":100,"ship":"CRUS_Starlifter_C2","role":"pilot","shields":94,"hull":100},
+          "Arden":{"seat":"ship","health":91,"ship":"ANVL_Hurricane","role":"pilot","shields":82,"hull":96,"speed":240,"place":"Yela"},
+          "Vega":{"seat":"turret","role":"gunner","health":75},"Iris":{"seat":"ship","health":100},"Rook":{"seat":"foot","health":64},"Vale":{"seat":"foot","health":100},"Nova":{"seat":"ship","health":83,"ship":"AEGS_Gladius","role":"pilot","shields":76,"hull":91}}},
         "invitations":[],"sent":[],
         "directory":[{"id":"Nova","name":"Nova","online":true},{"id":"Iris","name":"Iris","online":true},{"id":"Atlas","name":"Atlas","online":false}],
         "listings":{"Nova":"Патруль у Crusader","Iris":"Разбор обломков","Atlas":"Грузовой рейс"},

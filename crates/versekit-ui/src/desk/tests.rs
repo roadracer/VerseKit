@@ -64,7 +64,9 @@ fn of(desk: Desk) -> Drill {
                 let body = Body::default();
                 let live = seen.live.then_some((&state, &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed));
+                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _| {
+                    ui.label(format!("party-body-{panel}"));
+                }));
             },
             Seen { desk, asked: Vec::new(), live: true },
         );
@@ -113,6 +115,16 @@ fn pass(drill: &mut Drill, seconds: f64) {
         std::thread::sleep(Duration::from_millis(50));
         drill.run_steps(1);
     }
+}
+
+#[test]
+fn party_editor_exposes_only_layout_controls() {
+    let mut drill = desk(&["partyManage"]);
+    assert!(drill.query_all_by_label("party-body-partyManage").next().is_some());
+    drill.state_mut().desk.tabs.set_edit(true);
+    drill.run_steps(2);
+    assert!(drill.query_all_by_label("party-body-partyManage").next().is_none());
+    assert!(sent(&drill).is_empty());
 }
 
 #[test]

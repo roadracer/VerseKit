@@ -1172,6 +1172,9 @@ impl Cx<'_> {
         let tools = self.edit && it.rot() == 0 && w >= 170.0 && h >= 60.0;
         let (head, y) = self.head(it, label, w, h, if tools { 88.0 } else { 0.0 });
         g += &head;
+        if kind == "party" {
+            return g;
+        }
         let dead = !d.always && (!self.on || !s.link);
         let ship_only = d.ctx == "ship";
         if kind == "num" && it.text("view").unwrap_or(&d.view) == "bar" && !label.is_empty() && h >= 32.0 && w >= 86.0 {
