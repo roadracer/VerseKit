@@ -2909,6 +2909,11 @@ impl OverlayApp {
             let tab = board.presets.get(board.overlay_choice(self.settings.telemetry_tab));
             let on_tab = self.settings.panes.dashboard
                 && tab.is_some_and(|preset| preset.shown_tiles().any(|tile| tile.control().is_some()));
+            if self.game_actions.is_open() {
+                let told = self.telemetry.as_ref().map(|reader| reader.snapshot());
+                let read = told.filter(|(_, link)| *link == versekit_core::telemetry::Link::Reading);
+                self.game_actions.tell(read.map(|(state, _)| state));
+            }
             self.game_actions.step(&ctx, paths, self.current, on_tab);
         }
         self.measure_default(ui);

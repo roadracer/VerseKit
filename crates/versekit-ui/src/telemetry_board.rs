@@ -1720,7 +1720,8 @@ fn mini_tile(ui: &mut Ui, scheme: &Scheme, entry: &Entry, height: f32) -> egui::
 }
 
 /// The dashboard of the overlay: the presets that show there, the chosen one (`tab`, the first one shown where it
-/// is not among them) with its values as small tiles (without the values the game does not send, while the board
+/// is not among them) with its values as small tiles (without those whose condition does not hold, which all show while
+/// no telemetry comes, so the player keeps his buttons; without the values the game does not send, while the board
 /// leaves those out); while no telemetry comes, the state of the link and every tile of the preset with "–", so the
 /// player sees the board waiting; `names` writes the name of each value on its tile.
 pub fn dashboard_of(
@@ -1737,7 +1738,8 @@ pub fn dashboard_of(
     let waiting = (link != Link::Reading).then(|| t(link.text_key()));
     let mut groups: Vec<crate::overlay::DashGroup> = Vec::new();
     let mut placed: Vec<(&board::Tile, Option<usize>)> = Vec::new();
-    for tile in board.presets.get(chosen).into_iter().flat_map(|preset| &preset.tiles).filter(|tile| !tile.hidden) {
+    let shows = |tile: &&board::Tile| !tile.hidden && (waiting.is_some() || tile.when.holds(state, now));
+    for tile in board.presets.get(chosen).into_iter().flat_map(|preset| &preset.tiles).filter(shows) {
         if tile.is_group() {
             let usual = tile.usual_name();
             groups.push(crate::overlay::DashGroup {
@@ -1748,7 +1750,7 @@ pub fn dashboard_of(
                 pinned: tile.pinned,
             });
             let group = Some(groups.len() - 1);
-            placed.extend(tile.inside.iter().filter(|tile| !tile.hidden).map(|tile| (tile, group)));
+            placed.extend(tile.inside.iter().filter(shows).map(|tile| (tile, group)));
         } else {
             placed.push((tile, None));
         }

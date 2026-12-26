@@ -30,6 +30,7 @@
 
 use super::catalog::{self, CATALOG, Entry};
 use super::controls::{self, Control, Guard};
+use super::when::When;
 use crate::jsonio::Value;
 use crate::language;
 use crate::paths::Paths;
@@ -319,6 +320,8 @@ pub struct Tile {
     pub window: u16,
     /// How the player presses a button.
     pub guard: Guard,
+    /// When it shows in the overlay.
+    pub when: When,
     /// The tiles of a group.
     pub inside: Vec<Tile>,
 }
@@ -414,6 +417,9 @@ impl Tile {
                 fields.push((name.into(), Value::Bool(true)));
             }
         }
+        if self.when != When::Always {
+            fields.push(("wenn".into(), Value::str(self.when.saved())));
+        }
         if self.guard != Guard::Click {
             fields.push(("druck".into(), Value::str(self.guard.saved())));
         }
@@ -445,6 +451,7 @@ impl Tile {
         tile.unlabelled = is("ohne_titel");
         tile.pinned = is("fest");
         tile.hidden = is("versteckt");
+        tile.when = saved.get("wenn").and_then(Value::as_str).map_or(When::Always, When::of);
         if tile.control().is_some() {
             tile.guard = saved.get("druck").and_then(Value::as_str).map_or(Guard::Click, Guard::of);
         }

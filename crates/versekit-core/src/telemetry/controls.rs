@@ -131,7 +131,7 @@ pub const GROUPS: [(&str, &[Control]); 6] = [
                 "tm_c_verriegelt",
                 "tm_c_entriegelt",
             )),
-            button("v_flightready", "ov_ga_flightready"),
+            button("v_flightready", "ov_ga_flightready").told(Told::On("strom_alle")),
         ],
     ),
     (

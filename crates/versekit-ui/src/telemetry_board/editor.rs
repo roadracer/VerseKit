@@ -29,6 +29,7 @@ use versekit_core::telemetry::State;
 use versekit_core::telemetry::board::{self, CELLS, LABEL_MOST, Preset, Tile};
 use versekit_core::telemetry::controls::Guard;
 use versekit_core::telemetry::warnings::Limits;
+use versekit_core::telemetry::when::When;
 use versekit_core::theme::Scheme;
 
 use super::{CELL, DIMMED, value_tile_named};
@@ -320,51 +321,57 @@ pub(super) fn window(
     let width = (ctx.content_rect().width() - 48.0).clamp(260.0, 460.0);
     let modal = egui::Modal::new(egui::Id::unique("telemetrie-element")).frame(egui::Frame::NONE).show(ctx, |ui| {
         ui.set_width(width);
-        widgets::card(ui, scheme, |ui| {
-            ui.set_width(ui.available_width());
-            widgets::card_title(ui, scheme, &tf("tm_ed_titel", &[("0", Arg::from(tile.usual_name()))]));
-            ui.add_space(4.0);
-            label_row(ui, scheme, &tile, &mut edited);
-            size_row(ui, scheme, &mut edited);
-            if tile.control().is_some() {
-                guard_row(ui, scheme, &mut edited);
-            }
-            let mut pinned = edited.pinned;
-            if widgets::switch_row_help(ui, scheme, &t("tm_ed_fest"), &t("tm_ed_fest_h"), &mut pinned).changed() {
-                edited.pinned = pinned;
-            }
-            if tile.is_group() {
-                window_rows(ui, scheme, &mut edited, places);
-            }
-            ui.add_space(GAP / 2.0);
-            ui.horizontal_wrapped(|row| {
-                let mut button = |icon: &str, text: String, wanted: Act| {
-                    if row.add(widgets::Button::new(&text, ButtonKind::Normal, scheme).icon(icon)).clicked() {
-                        act = Some(wanted);
-                    }
-                };
-                button("copy", t("tm_ed_kopie"), Act::Copy);
-                if tile.is_group() {
-                    button("layers", t("tm_ed_aufloesen"), Act::Apart);
-                } else {
-                    button("folder", t("tm_ed_in_neue"), Act::NewGroup);
-                    for (group, title) in groups.iter().filter(|(group, _)| home.as_ref() != Some(group)) {
-                        button(
-                            "folder-open",
-                            tf("tm_ed_in", &[("0", Arg::from(title.as_str()))]),
-                            Act::Into(group.clone()),
-                        );
-                    }
-                    if home.is_some() {
-                        button("log-out", t("tm_ed_heraus"), Act::Out);
-                    }
+        // On a low screen the window rolls, so its last buttons stay in reach.
+        let tall = (ctx.content_rect().height() - 48.0).max(160.0);
+        let area = egui::ScrollArea::vertical().id_salt("telemetrie-element").max_height(tall);
+        area.auto_shrink([false, true]).show(ui, |ui| {
+            widgets::card(ui, scheme, |ui| {
+                ui.set_width(ui.available_width());
+                widgets::card_title(ui, scheme, &tf("tm_ed_titel", &[("0", Arg::from(tile.usual_name()))]));
+                ui.add_space(4.0);
+                label_row(ui, scheme, &tile, &mut edited);
+                size_row(ui, scheme, &mut edited);
+                if tile.control().is_some() {
+                    guard_row(ui, scheme, &mut edited);
                 }
-                button("eye-off", t("tm_ed_verstecken"), Act::Hide);
-                button("trash-2", t("tm_ed_weg"), Act::Remove);
-            });
-            ui.add_space(GAP / 2.0);
-            let text = t("tm_ed_fertig");
-            done = ui.add(widgets::Button::new(&text, ButtonKind::Strong, scheme)).clicked();
+                when_row(ui, scheme, &mut edited);
+                let mut pinned = edited.pinned;
+                if widgets::switch_row_help(ui, scheme, &t("tm_ed_fest"), &t("tm_ed_fest_h"), &mut pinned).changed() {
+                    edited.pinned = pinned;
+                }
+                if tile.is_group() {
+                    window_rows(ui, scheme, &mut edited, places);
+                }
+                ui.add_space(GAP / 2.0);
+                ui.horizontal_wrapped(|row| {
+                    let mut button = |icon: &str, text: String, wanted: Act| {
+                        if row.add(widgets::Button::new(&text, ButtonKind::Normal, scheme).icon(icon)).clicked() {
+                            act = Some(wanted);
+                        }
+                    };
+                    button("copy", t("tm_ed_kopie"), Act::Copy);
+                    if tile.is_group() {
+                        button("layers", t("tm_ed_aufloesen"), Act::Apart);
+                    } else {
+                        button("folder", t("tm_ed_in_neue"), Act::NewGroup);
+                        for (group, title) in groups.iter().filter(|(group, _)| home.as_ref() != Some(group)) {
+                            button(
+                                "folder-open",
+                                tf("tm_ed_in", &[("0", Arg::from(title.as_str()))]),
+                                Act::Into(group.clone()),
+                            );
+                        }
+                        if home.is_some() {
+                            button("log-out", t("tm_ed_heraus"), Act::Out);
+                        }
+                    }
+                    button("eye-off", t("tm_ed_verstecken"), Act::Hide);
+                    button("trash-2", t("tm_ed_weg"), Act::Remove);
+                });
+                ui.add_space(GAP / 2.0);
+                let text = t("tm_ed_fertig");
+                done = ui.add(widgets::Button::new(&text, ButtonKind::Strong, scheme)).clicked();
+            })
         });
     });
     if edited != tile
@@ -429,6 +436,26 @@ fn guard_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
     });
     let meaning = t(&format!("{}_h", edited.guard.text_key()));
     ui.label(RichText::new(meaning).small().color(color(scheme.sub)));
+    ui.add_space(4.0);
+}
+
+/// When the tile shows in the overlay.
+fn when_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
+    let word = t("tm_wenn");
+    ui.horizontal_wrapped(|row| {
+        row.label(RichText::new(&word).color(color(scheme.sub)));
+        let picked = edited.when.name();
+        let combo =
+            egui::ComboBox::from_id_salt("telemetrie-wenn").selected_text(&picked).width(200.0).show_ui(row, |list| {
+                for when in When::ALL {
+                    list.selectable_value(&mut edited.when, when, when.name());
+                }
+            });
+        widgets::name_combo(&combo.response, &word, &picked);
+    });
+    if edited.when != When::Always {
+        ui.label(RichText::new(t("tm_wenn_h")).small().color(color(scheme.sub)));
+    }
     ui.add_space(4.0);
 }
 

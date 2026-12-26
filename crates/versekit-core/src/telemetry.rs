@@ -40,6 +40,7 @@ pub mod sample;
 pub mod unknown;
 pub mod variable;
 pub mod warnings;
+pub mod when;
 pub mod wire;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};

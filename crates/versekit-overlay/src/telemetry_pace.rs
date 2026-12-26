@@ -112,9 +112,9 @@ fn picture(shown: &Shown, state: &State, now: Instant) -> u64 {
     if let Some((board, tab)) = &shown.board {
         let dashboard =
             versekit_ui::telemetry_board::dashboard_of(board, *tab, state, Link::Reading, now, &shown.limits, false);
-        dashboard.chosen.hash(&mut h);
+        (dashboard.chosen, dashboard.groups.len()).hash(&mut h);
         for tile in &dashboard.tiles {
-            tile.value.hash(&mut h);
+            (&tile.name, &tile.value).hash(&mut h);
             tile.lamps.hash(&mut h);
             tile.control.map(|c| c.status.map(|status| status.on)).hash(&mut h);
             match tile.gauge {

@@ -31,6 +31,7 @@ use versekit_core::language::t;
 use versekit_core::overlay::Rect;
 use versekit_core::paths::Paths;
 use versekit_core::streamdeck_keys::{KeySink, MARGIN, SHORTEST, WATCH_EVERY};
+use versekit_core::telemetry::State;
 use versekit_core::telemetry::action::{Fired, Press, Probe};
 use versekit_core::telemetry::controls::{Control as Button, GROUPS, Guard};
 use versekit_core::{joysticks, joysticks_mode, screen_grab};
@@ -360,6 +361,8 @@ pub struct Panel {
     probe: Option<Probe>,
     /// A call to the game under way.
     calling: Option<Receiver<Fired>>,
+    /// What the telemetry tells of the state of the buttons, while the panel is open.
+    told: Option<State>,
     /// The words for a call the game did not take.
     refused: Option<&'static str>,
 }
@@ -568,6 +571,15 @@ impl Panel {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The telemetry of now; `None` while nothing comes.
+    pub fn tell(&mut self, state: Option<State>) {
+        self.told = state;
+    }
+
     /// One frame: `on_tab` tells that the chosen tab of the telemetry shows buttons.
     pub fn step(&mut self, ctx: &egui::Context, paths: &Paths, overlay: Rect, on_tab: bool) {
         if !self.open && !on_tab {
@@ -710,6 +722,10 @@ impl Panel {
                         press = Some((at, way));
                     }
                     ui.label(way_text(way, binding));
+                    if let Some(status) = self.told.as_ref().and_then(|state| button.status(state, now)) {
+                        let ink = if status.on == Some(true) { scheme.good } else { scheme.sub };
+                        ui.label(egui::RichText::new(t(status.word)).color(versekit_ui::color(ink)));
+                    }
                 });
             }
         });
