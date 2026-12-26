@@ -38,6 +38,7 @@ pub struct Operations {
     location_opted_out: bool,
     preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
+    sim_member: String,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
     next: Option<Instant>,
@@ -45,18 +46,12 @@ pub struct Operations {
     error: Option<String>,
     login_required: bool,
     posting: bool,
-    invite: Value,
     notice: String,
-    title: String,
-    code: String,
-    place: String,
-    ship: String,
     online_only: bool,
     query: String,
     listing: String,
     needed: String,
     vessel: String,
-    assembly: String,
     filter: String,
     selected: String,
 }
@@ -92,7 +87,7 @@ fn role(key: &str) -> String {
     }
 }
 fn readings<'a>(live: &'a live::Live, room: &'a Value, member: &str, demo: bool) -> Option<&'a Value> {
-    if demo { room["preview_metrics"].get(member) } else { live.metrics(member) }
+    if demo { room["preview_metrics"].get(member).filter(|m| !m.is_null()) } else { live.metrics(member) }
 }
 fn model_name(class: &str) -> String {
     class.split_once('_').map_or(class, |(_, model)| model).replace('_', " ")
@@ -193,18 +188,10 @@ impl Operations {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(data)) => {
-                    if self.data["room"]["invite_revision"] != data["room"]["invite_revision"] {
-                        self.invite = Value::Null;
-                    }
                     if self.data["room"]["id"] != data["room"]["id"]
                         || self.data["room"]["membership"] != data["room"]["membership"]
                     {
                         self.live = live::Live::default();
-                        self.invite = Value::Null;
-                        self.place.clear();
-                    }
-                    if !data["invite"].is_null() {
-                        self.invite = data["invite"].clone();
                     }
                     self.data = data;
                     self.error = None;
@@ -223,7 +210,6 @@ impl Operations {
                         || (!self.posting && e.code == versekit_core::orgstd::E_SCOPE)
                     {
                         self.data = Value::Null;
-                        self.invite = Value::Null;
                         self.login_required = true;
                         self.error = Some(message);
                     } else if self.posting && matches!(e.status, 400 | 403 | 409) {
@@ -265,6 +251,10 @@ impl Operations {
         if demo && self.data.is_null() {
             self.data = sample::snapshot();
             self.selected = "Nova".into();
+        }
+        if demo && panel == "partySimulator" {
+            self.simulator(ui);
+            return;
         }
         if demo {
             ui.small(t("hk_party_demo"));
@@ -363,8 +353,7 @@ impl Operations {
                 self.notice = t("hk_party_demo_notice");
                 return;
             }
-            if matches!(command["action"].as_str(), Some("leave" | "close" | "join" | "accept_invite" | "join_listing"))
-            {
+            if matches!(command["action"].as_str(), Some("leave" | "close" | "accept_invite")) {
                 self.live = live::Live::default();
             }
             self.notice.clear();
@@ -379,7 +368,7 @@ impl Operations {
         let me = txt(d, "me");
         for inv in list(d, "invitations") {
             ui.group(|ui| {
-                ui.strong(tf("hk_party_invitation_to", &[("0", Arg::from(txt(inv, "title")))]));
+                ui.strong(tf("hk_party_invitation_to", &[("0", Arg::from(txt(inv, "leader_name")))]));
                 if !r.is_null() {
                     ui.small(t("hk_party_switch_group"));
                 }
@@ -392,83 +381,31 @@ impl Operations {
         if r.is_null() {
             ui.vertical(|ui| {
                 ui.heading(t("hk_party_new_group"));
-                entry(ui, &t("s_wik_aend_titel"), &mut self.title);
-                action(ui, &t("hk_party_create"), cmd, json!({"action":"create","title":self.title.trim()}));
-                ui.heading(t("hk_party_invitation"));
-                entry(ui, &t("hk_party_code"), &mut self.code);
-                action(ui, &t("hk_party_join_code"), cmd, json!({"action":"join","code":self.code.trim()}));
+                action(ui, &t("hk_party_create"), cmd, json!({"action":"create"}));
             });
             return;
         }
         let leader = txt(r, "leader") == me;
-        if leader || flag(r, "open_invites") {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("hk_party_invite")).clicked() {
-                    self.tab = 1;
-                }
-                action(ui, &t("hk_party_group_code"), cmd, json!({"action":"invite"}));
-            });
-            if self.invite["expires"].as_u64().is_some_and(|t| now() < t) {
-                let code = txt(&self.invite, "code");
-                ui.horizontal_wrapped(|ui| {
-                    ui.monospace(code);
-                    if ui.button(t("s_os_code_kopieren")).clicked() {
-                        ui.ctx().copy_text(code.to_owned());
-                    }
-                });
-            }
-        }
-        if leader {
-            let everyone = flag(r, "open_invites");
-            let mut selected = everyone;
-            egui::ComboBox::from_id_salt("invite-policy")
-                .selected_text(if everyone { t("hk_party_all_invite") } else { t("hk_party_leader_only") })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut selected, false, t("hk_party_leader_only"));
-                    ui.selectable_value(&mut selected, true, t("hk_party_all_invite"));
-                });
-            if everyone != selected {
-                *cmd = Some(json!({"action":"invite_policy","everyone":selected}));
-            }
-        }
-        ui.separator();
-        self.fleet_details(ui, r, demo, me, cmd);
+        self.fleet_details(ui, r, demo);
         ui.separator();
         if self.live.failed {
             ui.small(t("hk_party_lost"));
         }
-        ui.collapsing(t("hk_party_seats"), |ui| {
-            for member in list(r, "members") {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(txt(member, "name"));
-                    if leader && member["id"] != me {
-                        action(ui, &t("hk_party_kick"), cmd, json!({"action":"kick","member":member["id"]}));
-                    }
-                });
-            }
-            for (id, model) in r["ships"].as_object().into_iter().flatten() {
-                ui.push_id(id, |ui| {
-                    ui.menu_button(model.as_str().unwrap_or(&t("sd_art_gelb")), |ui| {
-                        for key in ["pilot", "gunner", "passenger"] {
-                            action(ui, &role(key), cmd, json!({"action":"board","ship":id,"role":key}));
-                        }
-                    });
-                });
-            }
-        });
+        for member in list(r, "members") {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(txt(member, "name"));
+                if member["id"] == r["leader"] {
+                    ui.small(t("hk_party_leader"));
+                } else if leader {
+                    action(ui, &t("hk_party_transfer"), cmd, json!({"action":"transfer_leader","member":member["id"]}));
+                    action(ui, &t("hk_party_kick"), cmd, json!({"action":"kick","member":member["id"]}));
+                }
+            });
+        }
+        if leader {
+            ui.collapsing(t("hk_party_invite"), |ui| self.friends(ui, d, cmd));
+        }
         ui.vertical(|right| {
-            right.collapsing(t("hk_party_meeting"), |ui| {
-                entry(ui, &t("hk_party_group_place"), &mut self.place);
-                ui.horizontal_wrapped(|ui| {
-                    action(ui, &t("s_ot_teilen_ja"), cmd, json!({"action":"place","place":self.place.trim()}));
-                    action(ui, &t("hk_party_clear"), cmd, json!({"action":"place","place":null}));
-                });
-            });
-            right.collapsing(t("hk_party_my_ship"), |ui| {
-                entry(ui, &t("hk_party_model"), &mut self.ship);
-                action(ui, &t("hk_party_create_crew"), cmd, json!({"action":"new_ship","model":self.ship.trim()}));
-                action(ui, &t("hk_party_leave_ship"), cmd, json!({"action":"board","ship":null,"role":""}));
-            });
             right.menu_button(t("hk_party_group_membership"), |ui| {
                 action(ui, &t("hk_party_leave"), cmd, json!({"action":"leave"}));
                 if leader {
@@ -499,7 +436,7 @@ impl Operations {
                         ui.label(t("hk_party_in_group"));
                     } else if list(d, "sent").contains(id) {
                         ui.label(t("hk_party_invited"));
-                    } else if r["leader"] == d["me"] || flag(r, "open_invites") {
+                    } else if r["leader"] == d["me"] {
                         action(ui, &t("hk_party_invite"), cmd, json!({"action":"invite_member","member":id}));
                     }
                 });
@@ -534,19 +471,18 @@ impl Operations {
             ui.separator();
             if !d["listings"][txt(d, "me")].is_null() {
                 action(ui, &t("hk_party_unlist"), cmd, json!({"action":"unlist"}));
-            } else if d["room"]["leader"] == d["me"] || flag(&d["room"], "open_invites") {
+            } else if d["room"]["leader"] == d["me"] {
                 ui.collapsing(t("hk_party_find_member"), |ui| {
                     entry(ui, &t("s_wik_aend_titel"), &mut self.listing);
                     entry(ui, &t("tm_w_rolle"), &mut self.needed);
                     entry(ui, &t("sd_art_gelb"), &mut self.vessel);
-                    entry(ui, &t("hk_party_assembly"), &mut self.assembly);
                     action(
                         ui,
                         &t("hk_party_publish"),
                         cmd,
                         json!({
                             "action":"list", "text":self.listing.trim(), "role":self.needed.trim(),
-                            "ship":self.vessel.trim(), "assembly":self.assembly.trim()
+                            "ship":self.vessel.trim()
                         }),
                     );
                 });
@@ -555,22 +491,10 @@ impl Operations {
                 ui.heading(text);
                 ui.label(tf("hk_party_organizer", &[("0", Arg::from(self.selected.as_str()))]));
                 let opening = &d["openings"][&self.selected];
-                for (key, label) in [("role", "tm_w_rolle"), ("ship", "sd_art_gelb"), ("assembly", "hk_party_assembly")]
-                {
+                for (key, label) in [("role", "tm_w_rolle"), ("ship", "sd_art_gelb")] {
                     if let Some(value) = opening[key].as_str().filter(|v| !v.is_empty()) {
                         ui.label(format!("{} · {value}", t(label)));
                     }
-                }
-                if self.selected != txt(d, "me") && !opening.is_null() {
-                    if !d["room"].is_null() {
-                        ui.small(t("hk_party_switch_group"));
-                    }
-                    action(
-                        ui,
-                        &t("hk_party_join"),
-                        cmd,
-                        json!({"action":"join_listing","member":self.selected,"room":opening["room"]}),
-                    );
                 }
             } else {
                 ui.label(t("hk_party_choose_listing"));

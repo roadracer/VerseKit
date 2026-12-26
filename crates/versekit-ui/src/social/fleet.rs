@@ -371,7 +371,7 @@ impl Operations {
     pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
         let ships = vessels(room, &self.live, demo);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(room["title"].as_str().unwrap_or(&t("hk_party_hologram")));
+            ui.strong(t("hk_party_hologram"));
             ui.small(tf("hk_party_ship_count", &[("0", Arg::from(ships.len()))]));
         });
         let objects = scene_objects(&ships, room, &self.live, demo);
@@ -448,7 +448,7 @@ impl Operations {
         });
     }
 
-    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool, me: &str, cmd: &mut Option<Value>) {
+    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool) {
         if let Some(v) = vessels(room, &self.live, demo).into_iter().find(|v| v.key == self.fleet_ship) {
             ui.small(t("hk_party_selected_ship"));
             ui.strong(model_name(v.class));
@@ -461,14 +461,6 @@ impl Operations {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(name(s, m));
                     ui.small(role(m.and_then(|r| r["role"].as_str()).unwrap_or(txt(s, "role"))));
-                    if room["leader"] == me && s["id"] != me {
-                        super::action(
-                            ui,
-                            &t("hk_party_kick"),
-                            cmd,
-                            serde_json::json!({"action":"kick","member":s["id"]}),
-                        );
-                    }
                 });
             }
         } else if let Some(id) = self.fleet_ship.strip_prefix("member:")

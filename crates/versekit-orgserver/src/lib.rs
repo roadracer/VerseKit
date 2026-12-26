@@ -895,7 +895,9 @@ impl Server {
     /// Expires live party samples even when every client is offline.
     pub fn tick_social(&self, now: u64) {
         let mut state = self.lock();
-        social::tick(&mut state, now);
+        if let Err(error) = social::tick(self, &mut state, now) {
+            eprintln!("Could not save party leadership transfer: {error}");
+        }
     }
 
     fn discovery(&self) -> Response {

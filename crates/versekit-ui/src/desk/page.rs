@@ -412,7 +412,7 @@ impl Desk {
         self.keys(&ctx, &env);
         self.canvas(ui, &env, fast, party);
         self.top(ui, &env);
-        self.boxes(&ctx, &env);
+        self.boxes(&ctx, &env, party);
         self.toast(&ctx, &env);
         if self.hold.is_some() || !matches!(self.drag, Drag::None) {
             ctx.request_repaint();

@@ -17,7 +17,7 @@
 
 //! Authenticated party membership is independent of warehouse permissions.
 use super::{
-    Caller, Server, State, hash,
+    Caller, Server, State,
     http::{Request, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ pub(super) mod live;
 
 const INVITE_SECONDS: u64 = 900;
 const ONLINE_SECONDS: u64 = 45;
+const LEADER_ABSENCE_SECONDS: u64 = 300;
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Social {
@@ -63,16 +64,22 @@ struct Friendship {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Room {
-    title: String,
     leader: String,
-    open_invites: bool,
+    // Legacy "invited" entries had no issuer and cannot be trusted after upgrade.
     #[serde(default)]
-    invited: BTreeMap<String, u64>,
+    leader_invitations: BTreeMap<String, u64>,
+    #[serde(skip)]
+    leadership_since: Option<u64>,
     members: BTreeMap<String, Seat>,
     ships: BTreeMap<String, String>,
-    invite: Option<(String, u64)>,
-    #[serde(default)]
-    invite_revision: u64,
+}
+
+impl Room {
+    fn transfer(&mut self, member: String, since: Option<u64>) {
+        self.leader = member;
+        self.leadership_since = since;
+        self.leader_invitations.clear();
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -98,12 +105,13 @@ impl Seat {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Create {
-        title: String,
+        // Accept older clients that still send a display title.
+        #[serde(default, rename = "title")]
+        _title: Option<String>,
     },
-    Join {
-        code: String,
+    TransferLeader {
+        member: String,
     },
-    Invite,
     InviteMember {
         member: String,
     },
@@ -112,13 +120,6 @@ enum Command {
     },
     DeclineInvite {
         room: String,
-    },
-    JoinListing {
-        member: String,
-        room: String,
-    },
-    InvitePolicy {
-        everyone: bool,
     },
     Leave,
     Close,
@@ -192,8 +193,8 @@ impl Social {
                     })
                 })
                 .collect();
-            Some(json!({"id":id, "membership":membership, "title":room.title, "leader":room.leader, "members":seats,
-                "invite_revision":room.invite.as_ref().map(|_|room.invite_revision),"open_invites":room.open_invites,"ships":room.ships}))
+            Some(json!({"id":id, "membership":membership, "leader":room.leader, "members":seats,
+                "ships":room.ships}))
         });
         let hobosec = server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space";
         let friends: Vec<_> = self.friends.iter().filter(|f| !hobosec && (f.from == user || f.to == user)).collect();
@@ -207,23 +208,21 @@ impl Social {
             .openings
             .iter()
             .filter(|(owner, opening)| {
-                self.rooms
-                    .get(&opening.room)
-                    .is_some_and(|r| r.members.contains_key(*owner) && (&r.leader == *owner || r.open_invites))
+                self.rooms.get(&opening.room).is_some_and(|r| r.members.contains_key(*owner) && &r.leader == *owner)
             })
             .collect();
         let invitations: Vec<_> = self
             .rooms
             .iter()
-            .filter(|(_, r)| r.invited.get(user).is_some_and(|end| now < *end))
-            .map(|(id, r)| json!({"id":id,"title":r.title}))
+            .filter(|(_, r)| r.leader_invitations.get(user).is_some_and(|end| now < *end))
+            .map(|(id, r)| json!({"id":id,"leader_name":server.member_name(&r.leader)}))
             .collect();
         let sent: Vec<_> = self
             .room_id(user)
             .and_then(|id| self.rooms.get(&id))
             .into_iter()
-            .filter(|r| r.leader == user || r.open_invites)
-            .flat_map(|r| r.invited.iter().filter(|(_, end)| now < **end).map(|(id, _)| id))
+            .filter(|r| r.leader == user)
+            .flat_map(|r| r.leader_invitations.iter().filter(|(_, end)| now < **end).map(|(id, _)| id))
             .collect();
         json!({"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings})
     }
@@ -240,48 +239,29 @@ impl Social {
             if r.members.is_empty() {
                 self.rooms.remove(&old);
             } else if r.leader == user {
-                r.leader = r.members.iter().min_by_key(|(_, seat)| seat.joined).unwrap().0.clone();
-                r.invited.clear();
-                r.invite = None;
+                r.transfer(r.members.iter().min_by_key(|(_, seat)| seat.joined).unwrap().0.clone(), Some(now));
             }
         }
         let r = self.rooms.get_mut(&target).ok_or_else(denied)?;
-        r.invited.remove(user);
+        r.leader_invitations.remove(user);
         r.members.insert(user.into(), Seat::new(now));
         Ok(())
     }
 
-    fn change(&mut self, server: &Server, user: &str, command: Command, now: u64) -> Result<Value, Response> {
+    fn change(&mut self, server: &Server, user: &str, command: Command, now: u64) -> Result<(), Response> {
         let room_id = self.room_id(user);
         match command {
             Command::AcceptInvite { room } | Command::DeclineInvite { room } if !self.rooms.contains_key(&room) => {
                 return Err(denied());
             }
             Command::DeclineInvite { room } => {
-                self.rooms.get_mut(&room).ok_or_else(denied)?.invited.remove(user);
+                self.rooms.get_mut(&room).ok_or_else(denied)?.leader_invitations.remove(user);
             }
             Command::AcceptInvite { room } => {
-                if !self.rooms.get(&room).and_then(|r| r.invited.get(user)).is_some_and(|end| now < *end) {
+                if !self.rooms.get(&room).and_then(|r| r.leader_invitations.get(user)).is_some_and(|end| now < *end) {
                     return Err(denied());
                 }
                 self.move_to(user, room, now)?;
-            }
-            Command::JoinListing { member, room: id } => {
-                if !self.listings.contains_key(&member) {
-                    return Err(denied());
-                }
-                let opening = self.openings.get(&member).ok_or_else(denied)?;
-                if opening.room != id {
-                    return Err(conflict());
-                }
-                if self.room_id(&member).as_ref() != Some(&id) {
-                    return Err(denied());
-                }
-                let room = &self.rooms[&id];
-                if room.leader != member && !room.open_invites {
-                    return Err(denied());
-                }
-                self.move_to(user, id, now)?;
             }
             Command::FriendRequest { .. } | Command::FriendAccept { .. } | Command::FriendRemove { .. }
                 if server.config.public_url.trim_end_matches('/') == "https://orga.hobosec.space" =>
@@ -311,7 +291,7 @@ impl Social {
                 }
                 if let Some(id) = room_id {
                     let room = &self.rooms[&id];
-                    if room.leader != user && !room.open_invites {
+                    if room.leader != user {
                         return Err(denied());
                     }
                     self.openings.insert(user.into(), Opening { room: id, role, ship, assembly });
@@ -322,70 +302,38 @@ impl Social {
                 self.openings.remove(user);
                 self.listings.remove(user);
             }
-            Command::Create { title } => {
-                if !label(&title) {
-                    return Err(invalid());
-                }
+            Command::Create { .. } => {
                 if room_id.is_some() {
                     return Err(conflict());
                 }
                 self.rooms.insert(
                     server.random_hex(16),
                     Room {
-                        title,
                         leader: user.into(),
-                        open_invites: false,
-                        invited: BTreeMap::new(),
+                        leadership_since: Some(now),
+                        leader_invitations: BTreeMap::new(),
                         members: BTreeMap::from([(user.into(), Seat::new(now))]),
                         ships: BTreeMap::new(),
-                        invite: None,
-                        invite_revision: 0,
                     },
                 );
-            }
-            Command::Join { code } => {
-                let digest = hash(&code);
-                let (id, room) = self
-                    .rooms
-                    .iter_mut()
-                    .find(|(_, room)| room.invite.as_ref().is_some_and(|(key, end)| key == &digest && now < *end))
-                    .ok_or_else(denied)?;
-                if room_id.as_ref().is_some_and(|current| current != id) {
-                    return Err(conflict());
-                }
-                room.members.entry(user.into()).or_insert_with(|| Seat::new(now));
             }
             other => {
                 let id = room_id.ok_or_else(denied)?;
                 let room = self.rooms.get_mut(&id).ok_or_else(denied)?;
                 let leader = room.leader == user;
                 match other {
-                    Command::InviteMember { member } if leader || room.open_invites => {
+                    Command::InviteMember { member } if leader => {
                         if server.config.member(&member).is_none() || room.members.contains_key(&member) {
                             return Err(invalid());
                         }
-                        room.invited.insert(member, now + INVITE_SECONDS);
+                        room.leader_invitations.insert(member, now + INVITE_SECONDS);
                     }
-                    Command::Invite if leader || room.open_invites => {
-                        let code = server.random_hex(16);
-                        let expires = now + INVITE_SECONDS;
-                        room.invite_revision = room.invite_revision.wrapping_add(1);
-                        room.invite = Some((hash(&code), expires));
-                        return Ok(json!({"code":code,"expires":expires}));
-                    }
-                    Command::InvitePolicy { everyone } if leader => {
-                        room.open_invites = everyone;
-                        if !everyone {
-                            self.openings.retain(|member, opening| {
-                                let remove = opening.room == id && member != user;
-                                if remove {
-                                    self.listings.remove(member);
-                                }
-                                !remove
-                            });
-                        }
-                        room.invite = None;
-                        room.invited.clear();
+                    Command::TransferLeader { member }
+                        if leader && member != user && room.members.contains_key(&member) =>
+                    {
+                        room.transfer(member, Some(now));
+                        self.openings.remove(user);
+                        self.listings.remove(user);
                     }
                     Command::Close if leader => {
                         for member in room.members.keys() {
@@ -401,17 +349,16 @@ impl Social {
                         if room.members.is_empty() {
                             self.rooms.remove(&id);
                         } else if leader {
-                            room.leader = room.members.iter().min_by_key(|(_, s)| s.joined).unwrap().0.clone();
-                            room.invite = None;
-                            room.invited.clear();
+                            room.transfer(
+                                room.members.iter().min_by_key(|(_, s)| s.joined).unwrap().0.clone(),
+                                Some(now),
+                            );
                         }
                     }
                     Command::Kick { member } if leader && member != user => {
                         room.members.remove(&member).ok_or_else(denied)?;
                         self.openings.remove(&member);
                         self.listings.remove(&member);
-                        room.invite = None;
-                        room.invited.clear();
                     }
                     Command::NewShip { model } => {
                         if !label(&model) || room.ships.len() >= 64 {
@@ -456,30 +403,25 @@ impl Social {
         for room in self.rooms.values_mut() {
             room.ships.retain(|ship, _| room.members.values().any(|s| s.ship.as_ref() == Some(ship)));
         }
-        Ok(Value::Null)
+        Ok(())
     }
 
     pub(super) fn reconcile(&mut self, config: &super::Config) {
         let active = |id: &str| config.member(id).is_some();
         self.rooms.retain(|_, room| {
             room.members.retain(|id, _| active(id));
-            room.invited.retain(|id, _| active(id));
+            room.leader_invitations.retain(|id, _| active(id));
             if !room.members.contains_key(&room.leader) {
                 let Some((id, _)) = room.members.iter().min_by_key(|(_, seat)| seat.joined) else {
                     return false;
                 };
-                room.leader = id.clone();
-                room.invite = None;
-                room.invited.clear();
+                room.transfer(id.clone(), None);
             }
             room.ships.retain(|ship, _| room.members.values().any(|s| s.ship.as_ref() == Some(ship)));
             true
         });
         self.openings.retain(|id, ad| {
-            let valid = self
-                .rooms
-                .get(&ad.room)
-                .is_some_and(|r| r.members.contains_key(id) && (r.leader == *id || r.open_invites));
+            let valid = self.rooms.get(&ad.room).is_some_and(|r| r.members.contains_key(id) && r.leader == *id);
             if !valid {
                 self.listings.remove(id);
             }
@@ -490,13 +432,46 @@ impl Social {
     }
 }
 
-pub(super) fn tick(state: &mut State, now: u64) {
+// Presence is refreshed by the normal social poll, independently of telemetry sharing.
+pub(super) fn tick(server: &Server, state: &mut State, now: u64) -> std::io::Result<()> {
     live::expire(&mut state.social, now);
+    let mut changes = Vec::new();
+    for (id, room) in &mut state.social.rooms {
+        let since = *room.leadership_since.get_or_insert(now);
+        let last = room.members.get(&room.leader).and_then(|s| s.contact).unwrap_or(since).max(since);
+        if now.saturating_sub(last) >= LEADER_ABSENCE_SECONDS
+            && let Some((member, _)) = room
+                .members
+                .iter()
+                .filter(|(id, s)| {
+                    **id != room.leader && s.contact.is_some_and(|at| now.saturating_sub(at) <= ONLINE_SECONDS)
+                })
+                .min_by_key(|(_, s)| s.joined)
+        {
+            changes.push((id.clone(), member.clone()));
+        }
+    }
+    if !changes.is_empty() {
+        let previous = state.social.clone();
+        for (id, member) in changes {
+            let room = state.social.rooms.get_mut(&id).unwrap();
+            state.social.listings.remove(&room.leader);
+            state.social.openings.remove(&room.leader);
+            room.transfer(member, Some(now));
+        }
+        if let Err(error) = server.try_save(state) {
+            state.social = previous;
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn handle(server: &Server, state: &mut State, caller: &Caller, request: &Request, now: u64) -> Response {
-    tick(state, now);
-    let extra = if request.method == "POST" {
+    if tick(server, state, now).is_err() {
+        return Response::problem(503, "SAVE_FAILED", "could not save leadership transfer");
+    }
+    if request.method == "POST" {
         let Ok(mut body) = serde_json::from_slice::<Value>(&request.body) else { return invalid() };
         let Some(expected_room) = body.as_object_mut().and_then(|v| v.remove("expected_room")) else {
             return invalid();
@@ -506,29 +481,20 @@ pub(super) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
         }
         let Ok(cmd) = serde_json::from_value(body) else { return invalid() };
         let previous = state.social.clone();
-        match state.social.change(server, &caller.member, cmd, now) {
-            Ok(value) => {
-                if server.try_save(state).is_err() {
-                    state.social = previous;
-                    return Response::problem(503, "SAVE_FAILED", "could not save change");
-                }
-                value
-            }
-            Err(response) => return response,
+        if let Err(response) = state.social.change(server, &caller.member, cmd, now) {
+            return response;
         }
-    } else {
-        Value::Null
-    };
-    let mut view = state.social.view(server, &caller.member, now);
-    if !extra.is_null() {
-        view["invite"] = extra
+        if server.try_save(state).is_err() {
+            state.social = previous;
+            return Response::problem(503, "SAVE_FAILED", "could not save change");
+        }
     }
-    Response::json(200, &view)
+    Response::json(200, &state.social.view(server, &caller.member, now))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Config, Grant};
+    use crate::{Config, Grant, hash};
 
     fn server() -> Server {
         let mut cfg = Config::new("http://127.0.0.1:1", "Party", "P");
@@ -558,6 +524,15 @@ mod tests {
         let res = s.handle_at(&req, now);
         (res.status, serde_json::from_slice(&res.body).unwrap())
     }
+    fn invite_and_accept(s: &Server, leader: &str, member: &str, at: u64) -> Value {
+        let invitation = call(s, leader, json!({"action":"invite_member","member":member}), at);
+        assert_eq!(invitation.0, 200);
+        let room = &invitation.1["room"]["id"];
+        let accepted = call(s, member, json!({"action":"accept_invite","room":room}), at + 1);
+        assert_eq!(accepted.0, 200);
+        accepted.1["room"].clone()
+    }
+
     #[test]
     fn commands_from_an_old_room_cannot_change_its_replacement() {
         let s = server();
@@ -580,8 +555,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("hobokit-room-{}.json", s.random_hex(16)));
         s.config.state_file = Some(file.clone());
         let room = call(&s, "a", json!({"action":"create","title":"Cargo"}), 10).1["room"]["id"].clone();
-        let code = call(&s, "a", json!({"action":"invite"}), 11).1["invite"]["code"].clone();
-        let b = call(&s, "b", json!({"action":"join","code":code}), 12).1["room"]["membership"].clone();
+        let b = invite_and_accept(&s, "a", "b", 11)["membership"].clone();
         let a = call(&s, "a", Value::Null, 12).1["room"]["membership"].clone();
         let live = |user: &str, member: &Value, mut body: Value, at: u64| {
             body["room"] = room.clone();
@@ -613,7 +587,7 @@ mod tests {
         assert_eq!(got["members"]["a"]["metrics"]["shields"], 82);
         assert!(got["members"]["a"]["metrics"]["place"].is_null());
         // Exercise an unrelated normal save while a current snapshot exists.
-        assert_eq!(call(&s, "a", json!({"action":"invite_policy","everyone":true}), 15).0, 200);
+        assert_eq!(call(&s, "a", json!({"action":"invite_member","member":"c"}), 15).0, 200);
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(!saved.contains("TEST_PRIVATE_SHIP"));
         assert!(!saved.contains(grant.as_str().unwrap()));
@@ -631,8 +605,7 @@ mod tests {
         assert_eq!(call(&s, "a", json!({"action":"kick","member":"b"}), 28).0, 200);
         assert!(live("a", &a, view.clone(), 28).1["members"]["b"].is_null());
         assert_eq!(live("b", &b, view.clone(), 28).0, 403);
-        let new_code = call(&s, "a", json!({"action":"invite"}), 29).1["invite"]["code"].clone();
-        let new_b = call(&s, "b", json!({"action":"join","code":new_code}), 30).1["room"]["membership"].clone();
+        let new_b = invite_and_accept(&s, "a", "b", 29)["membership"].clone();
         assert_ne!(b, new_b);
         assert_eq!(live("b", &b, enable, 30).0, 409);
         assert_eq!(live("b", &new_b, publish(&b_grant, 30), 30).0, 409);
@@ -640,22 +613,59 @@ mod tests {
     }
 
     #[test]
-    fn joining_a_listing_uses_the_room_the_player_saw() {
+    fn only_a_current_leader_can_issue_invitations_and_transfer_leadership() {
         let s = server();
-        let post = |user, body| call(&s, user, body, 10);
-        let create = |user, title| post(user, json!({"action":"create","title":title})).1["room"]["id"].clone();
-        let original = create("b", "Cargo");
-        let first = create("a", "Escort");
-        let list = json!({"action":"list","text":"Crew wanted"});
-        assert_eq!(post("a", list.clone()).1["openings"]["a"]["room"], first);
-        assert_eq!(post("a", json!({"action":"close"})).0, 200);
-        let second = create("a", "Mining");
-        assert_ne!(first, second);
-        assert_eq!(post("a", list).1["openings"]["a"]["room"], second);
-        let join = |room| post("b", json!({"action":"join_listing","member":"a","room":room}));
-        assert_eq!(join(first).0, 409);
-        assert_eq!(post("b", Value::Null).1["room"]["id"], original);
-        assert_eq!(join(second.clone()).1["room"]["id"], second);
+        let room = call(&s, "a", json!({"action":"create"}), 1).1["room"]["id"].clone();
+        invite_and_accept(&s, "a", "b", 2);
+        let transfer = |user, member, at| call(&s, user, json!({"action":"transfer_leader","member":member}), at).0;
+        assert_eq!(transfer("b", "a", 4), 403);
+        assert_eq!(transfer("a", "c", 5), 403);
+        assert_eq!(call(&s, "b", json!({"action":"invite_member","member":"c"}), 6).0, 403);
+        assert_eq!(call(&s, "a", json!({"action":"invite_member","member":"c"}), 7).0, 200);
+        assert_eq!(transfer("a", "b", 8), 200);
+        assert_eq!(call(&s, "c", json!({"action":"accept_invite","room":room}), 9).0, 403);
+        for obsolete in [
+            json!({"action":"invite"}),
+            json!({"action":"invite_policy","everyone":true}),
+            json!({"action":"join_listing","member":"b","room":room}),
+            json!({"action":"join","code":"legacy"}),
+        ] {
+            assert_eq!(call(&s, "b", obsolete, 10).0, 400);
+        }
+        assert_eq!(call(&s, "b", json!({"action":"invite_member","member":"c"}), 11).0, 200);
+        assert_eq!(call(&s, "c", json!({"action":"accept_invite","room":room}), 911).0, 403);
+    }
+
+    #[test]
+    fn absence_transfers_to_the_earliest_online_member_after_five_minutes() {
+        let s = server();
+        let room = call(&s, "a", json!({"action":"create"}), 1).1["room"]["id"].as_str().unwrap().to_owned();
+        invite_and_accept(&s, "a", "c", 2);
+        invite_and_accept(&s, "a", "b", 4);
+        call(&s, "c", Value::Null, 300);
+        call(&s, "a", Value::Null, 303);
+        call(&s, "b", Value::Null, 602);
+        call(&s, "c", Value::Null, 602);
+        assert_eq!(s.lock().social.rooms[&room].leader, "a");
+        s.tick_social(603);
+        assert_eq!(s.lock().social.rooms[&room].leader, "c");
+        s.tick_social(1200);
+        assert_eq!(s.lock().social.rooms[&room].leader, "c");
+    }
+
+    #[test]
+    fn upgrade_preserves_membership_and_discards_unattributed_invitations() {
+        let s = server();
+        let id = call(&s, "a", json!({"action":"create"}), 1).1["room"]["id"].as_str().unwrap().to_owned();
+        let mut saved = serde_json::to_value(&s.lock().social).unwrap();
+        let room = &mut saved["rooms"][&id];
+        room.as_object_mut().unwrap().remove("leader_invitations");
+        room["invited"] = json!({"c":999});
+        room["open_invites"] = json!(true);
+        room["invite"] = json!(["old", 999]);
+        s.lock().social = serde_json::from_value(saved).unwrap();
+        assert_eq!(call(&s, "a", Value::Null, 2).1["room"]["id"], id);
+        assert_eq!(call(&s, "c", json!({"action":"accept_invite","room":id}), 3).0, 403);
     }
 
     #[test]
@@ -664,14 +674,8 @@ mod tests {
         let create = call(&s, "a", json!({"action":"create","title":"Test"}), 10);
         assert_eq!(create.0, 200);
         let id = create.1["room"]["id"].clone();
-        let invite = call(&s, "a", json!({"action":"invite"}), 11).1["invite"]["code"].clone();
-        assert_eq!(call(&s, "b", json!({"action":"join","code":"wrong"}), 12).0, 403);
-        let join = json!({"action":"join","code":invite});
-        assert_eq!(call(&s, "b", join.clone(), 13).1["room"]["members"].as_array().unwrap().len(), 2);
-        assert_eq!(call(&s, "b", join.clone(), 14).1["room"]["members"].as_array().unwrap().len(), 2);
+        assert_eq!(invite_and_accept(&s, "a", "b", 11)["members"].as_array().unwrap().len(), 2);
         assert_eq!(call(&s, "b", json!({"action":"close"}), 15).0, 403);
-        assert_eq!(call(&s, "b", json!({"action":"invite"}), 16).0, 403);
-        assert_eq!(call(&s, "c", join, 911).0, 403);
         assert!(call(&s, "c", Value::Null, 912).1["room"].is_null());
         let snapshot = call(&s, "a", Value::Null, 913).1;
         assert_eq!(snapshot["room"]["members"][1]["online"], false);
@@ -708,7 +712,8 @@ mod tests {
         call(&s, "b", json!({"action":"create","title":"Cargo"}), 11);
         assert_eq!(call(&s, "a", json!({"action":"invite_member","member":"b"}), 12).0, 200);
         let b = call(&s, "b", Value::Null, 13).1;
-        assert_eq!(b["room"]["title"], "Cargo");
+        assert_ne!(b["room"]["id"], room);
+        assert_eq!(b["room"]["leader"], "b");
         assert_eq!(b["invitations"][0]["id"], room);
         assert!(call(&s, "c", Value::Null, 13).1["invitations"].as_array().unwrap().is_empty());
         assert_eq!(call(&s, "c", json!({"action":"accept_invite","room":room}), 14).0, 403);
@@ -734,8 +739,7 @@ mod tests {
         post("b", json!({"action":"unlist"}));
         assert_eq!(snapshot("b")["listings"]["a"], "Cargo run");
         post("a", json!({"action":"create","title":"A"}));
-        let code = post("a", json!({"action":"invite"})).1["invite"]["code"].clone();
-        post("b", json!({"action":"join","code":code}));
+        invite_and_accept(&s, "a", "b", 10);
         post("a", json!({"action":"new_ship","model":"Gladius"}));
         post("b", json!({"action":"new_ship","model":"Gladius"}));
         let room = snapshot("b")["room"].clone();
@@ -751,12 +755,8 @@ mod tests {
         post("c", json!({"action":"create","title":"C"}));
         assert_eq!(post("a", json!({"action":"squad","member":"b","squad":"other"})).0, 400);
         assert_eq!(snapshot("b")["room"]["ships"].as_object().unwrap().len(), 1);
-        post("a", json!({"action":"invite_policy","everyone":true}));
-        post("b", json!({"action":"list","text":"Crew wanted"}));
-        post("a", json!({"action":"invite_policy","everyone":false}));
+        assert_eq!(post("b", json!({"action":"list","text":"Crew wanted"})).0, 403);
         assert!(snapshot("c")["listings"]["b"].is_null());
-        post("a", json!({"action":"invite_policy","everyone":true}));
-        assert_eq!(post("b", json!({"action":"invite"})).0, 200);
         assert_eq!(post("b", json!({"action":"kick","member":"a"})).0, 403);
         assert_eq!(post("a", json!({"action":"kick","member":"b"})).0, 200);
         assert!(snapshot("b")["room"].is_null());
@@ -767,8 +767,7 @@ mod tests {
         let s = server();
         let post = |user, body| call(&s, user, body, 10).1;
         post("a", json!({"action":"create","title":"Cargo"}));
-        let code = post("a", json!({"action":"invite"}))["invite"]["code"].clone();
-        post("b", json!({"action":"join","code":code}));
+        invite_and_accept(&s, "a", "b", 10);
         let mut config = s.config.clone();
         config.members.retain(|member| member.id != "a");
         s.lock().social.reconcile(&config);

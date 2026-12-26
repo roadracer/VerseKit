@@ -277,10 +277,10 @@ impl Desk {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
-    pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
+    pub(super) fn boxes(&mut self, ctx: &Context, env: &Env, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
         self.answered(env);
         if self.panel.open && self.sim.on {
-            self.sim_box(ctx, env);
+            self.sim_box(ctx, env, party);
         }
         match std::mem::replace(&mut self.pop, Pop::None) {
             Pop::None => {}
@@ -731,7 +731,7 @@ impl Desk {
 
     // The simulator.
 
-    fn sim_box(&mut self, ctx: &Context, env: &Env) {
+    fn sim_box(&mut self, ctx: &Context, env: &Env, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
         let t = &env.tints;
         let height = if self.panel.fold {
             44.0
@@ -794,8 +794,12 @@ impl Desk {
             ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
                 let top = ui.cursor().min;
                 let bottom = self.sim_rows(ui, env, top + vec2(14.0, 10.0));
-                end = bottom + 14.0 - top.y;
-                ui.allocate_rect(Rect::from_min_size(top, vec2(ui.max_rect().width(), end)), Sense::hover());
+                ui.allocate_rect(
+                    Rect::from_min_size(top, vec2(ui.max_rect().width(), bottom + 8.0 - top.y)),
+                    Sense::hover(),
+                );
+                ui.collapsing(versekit_core::language::t("s_js_gruppe"), |ui| party(ui, "partySimulator", true));
+                end = ui.min_rect().bottom() + 8.0 - top.y;
             });
         });
         if !self.panel.fold && end > 0.0 && (self.panel.height - end - 44.0).abs() > 0.5 {
