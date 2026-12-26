@@ -798,7 +798,7 @@ impl Desk {
                     Rect::from_min_size(top, vec2(ui.max_rect().width(), bottom + 8.0 - top.y)),
                     Sense::hover(),
                 );
-                ui.collapsing(versekit_core::language::t("s_js_gruppe"), |ui| party(ui, "partySimulator", true));
+                ui.collapsing(versekit_core::language::t("hk_party_sim"), |ui| party(ui, "partySimulator", true));
                 end = ui.min_rect().bottom() + 8.0 - top.y;
             });
         });

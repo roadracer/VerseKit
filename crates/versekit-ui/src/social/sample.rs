@@ -142,8 +142,8 @@ impl Operations {
                 for (key, label) in [
                     ("injured", "hk_party_injured"),
                     ("hit", "hk_party_hit"),
-                    ("radar", "hk_party_radar_detail"),
-                    ("missile", "s_wr_art_missile"),
+                    ("radar", "hk_party_sim_lock"),
+                    ("missile", "hk_party_sim_missile"),
                 ] {
                     if key == "injured" || aboard {
                         let mut on = flag(m, key);
