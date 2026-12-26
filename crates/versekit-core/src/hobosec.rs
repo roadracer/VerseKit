@@ -102,7 +102,6 @@ pub fn retired_page(page: &str) -> bool {
             | "hf_laeden"
             | "hf_verkauf"
             | "hf_routen"
-            | "hf_diagnose"
             | "hf_wasistneu"
             | "hf_hangar_einlieferung"
     )

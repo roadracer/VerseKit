@@ -15,7 +15,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Public reports carry a description and three fixed diagnostics. They never read a profile.
+//! Public reports: what the player wrote and the details the page shows beside it. The relay of Hobo Security makes
+//! the issue at GitHub out of them; a key for GitHub never lies in the program.
 
 use std::time::Duration;
 
@@ -24,16 +25,46 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{edition, hobosec, language::Lang, paths::Host};
 
-pub const TITLE: &str = "HoboKit bug report";
+pub const TITLE_LIMIT: usize = 200;
+pub const EXPECTED_LIMIT: usize = 2_000;
+/// The longest the details are; what goes beyond is cut.
+pub const DETAILS_LIMIT: usize = 32_000;
 pub const DESCRIPTION_LIMIT: usize = 4_000;
 pub const REPORT_URL: &str = "https://orga.hobosec.space/api/hobokit/v1/issues";
-const PLATFORM: &str = "Windows x64";
+const PLATFORM: &str = if cfg!(windows) { "Windows x64" } else { "Linux x64" };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    title: String,
     description: String,
+    expected: String,
+    details: String,
     build: String,
     language: Lang,
+}
+
+/// What the relay takes: no control characters, and no `@`, which would call somebody at GitHub.
+fn clean(text: &str) -> String {
+    let text: String = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter_map(|ch| match ch {
+            '@' => Some('＠'),
+            '\t' => Some(' '),
+            '\n' => Some('\n'),
+            ch if matches!(get_general_category(ch), GeneralCategory::Control | GeneralCategory::Format) => None,
+            ch => Some(ch),
+        })
+        .collect();
+    text.trim().to_string()
+}
+
+/// The details as they are shown and sent.
+pub fn clean_details(text: &str) -> String {
+    let mut text = clean(text);
+    text.truncate(text.floor_char_boundary(DETAILS_LIMIT));
+    text
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,35 +77,29 @@ pub enum SendError {
 }
 
 impl Report {
-    /// Build the exact snapshot shown in the preview and sent on confirmation.
-    pub fn prepare(description: &str, language: Lang) -> Option<Self> {
-        let description: String = description
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .chars()
-            .filter_map(|ch| match ch {
-                '@' => Some('＠'),
-                '\t' => Some(' '),
-                '\n' => Some('\n'),
-                ch if matches!(get_general_category(ch), GeneralCategory::Control | GeneralCategory::Format) => None,
-                ch => Some(ch),
-            })
-            .collect();
-        let description = description.trim();
-        if description.is_empty() || description.len() > DESCRIPTION_LIMIT {
+    /// The report as it is sent; none while the title or the description is missing or something is too long.
+    pub fn prepare(title: &str, description: &str, expected: &str, details: &str, language: Lang) -> Option<Self> {
+        let title = clean(title).replace('\n', " ");
+        let (description, expected) = (clean(description), clean(expected));
+        if title.is_empty()
+            || title.len() > TITLE_LIMIT
+            || description.is_empty()
+            || description.len() > DESCRIPTION_LIMIT
+            || expected.len() > EXPECTED_LIMIT
+        {
             return None;
         }
-        Some(Self { description: description.into(), build: edition::hobokit_version(), language })
-    }
-
-    pub fn preview(&self) -> String {
-        format!("{}\n\nHoboKit {}\n{}\nLanguage: {}", self.description, self.build, PLATFORM, self.language.code())
+        let details = clean_details(details);
+        Some(Self { title, description, expected, details, build: edition::hobokit_version(), language })
     }
 
     fn body(&self) -> Vec<u8> {
         json!({
             "public_consent": true,
+            "title": &self.title,
             "description": &self.description,
+            "expected": &self.expected,
+            "details": &self.details,
             "build": &self.build,
             "platform": PLATFORM,
             "language": self.language.code(),
@@ -127,17 +152,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_and_relay_use_the_same_sanitized_description() {
-        let report = Report::prepare("  Ошибка\r\n\t@org/team\u{202e}", Lang::Ru).unwrap();
-        assert!(report.preview().starts_with("Ошибка\n ＠org/team\n\nHoboKit "));
+    fn the_relay_gets_every_field_cleaned() {
+        let report =
+            Report::prepare(" Кнопка\n", "  Ошибка\r\n\t@org/team\u{202e}", "", &"я".repeat(DETAILS_LIMIT), Lang::Ru)
+                .unwrap();
         let body: Value = serde_json::from_slice(&report.body()).unwrap();
         assert_eq!(body["description"], "Ошибка\n ＠org/team");
+        assert_eq!(body["title"], "Кнопка");
+        assert_eq!(body["expected"], "");
+        assert_eq!(body["details"].as_str().unwrap().len(), DETAILS_LIMIT);
         assert_eq!(body["language"], "ru");
-        assert_eq!(body["platform"], "Windows x64");
+        assert_eq!(body["platform"], PLATFORM);
         assert_eq!(body["public_consent"], true);
-        assert_eq!(body.as_object().unwrap().len(), 5);
-        assert!(Report::prepare("\r\n\t", Lang::En).is_none());
-        assert!(Report::prepare(&"я".repeat(DESCRIPTION_LIMIT / 2 + 1), Lang::Ru).is_none());
+        assert_eq!(body.as_object().unwrap().len(), 8);
+        assert!(Report::prepare("T", "\r\n\t", "", "", Lang::En).is_none());
+        assert!(Report::prepare("T", &"я".repeat(DESCRIPTION_LIMIT / 2 + 1), "", "", Lang::Ru).is_none());
         assert_eq!(report.submit(false), Err(SendError::ConsentRequired));
     }
 
@@ -168,7 +197,7 @@ mod tests {
             stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 12\r\n\r\n{\"issue\":42}").unwrap();
             content
         });
-        let report = Report::prepare("Test description", Lang::En).unwrap();
+        let report = Report::prepare("Title", "Test description", "It works", "HoboKit", Lang::En).unwrap();
         let agent = hobosec::webpki_agent(Duration::from_secs(5), false);
         assert_eq!(report.post(&agent, &address), Ok(42));
         assert_eq!(receiver.join().unwrap(), report.body());

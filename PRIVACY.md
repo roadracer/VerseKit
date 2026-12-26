@@ -22,7 +22,7 @@ Die optionale Verbindung zu Hobo Security nutzt den HTTPS-Server der Organisatio
 
 ## Öffentliche Fehlerberichte
 
-Die Vorschau zeigt deine Beschreibung, die HoboKit-Version, die Plattform und die App-Sprache. HoboKit sendet diese Angaben erst an das Hobo-Security-Relay, wenn du der öffentlichen Veröffentlichung ausdrücklich zustimmst und den Bericht absendest. Die App fügt keine Spiel-Logs, Bildschirmfotos, Einstellungen, Dateien, Kontokennungen oder Zugangsdaten bei. Die veröffentlichte Beschreibung ist für alle sichtbar. Prüfe deshalb, ob die Vorschau personenbezogene Angaben enthält.
+Das Formular zeigt alles, was gesendet wird: Titel, Beschreibung und erwartetes Ergebnis, HoboKit-Version, Plattform und App-Sprache sowie Diagnosedaten. Diese umfassen System- und Spielumgebung, Zustand der Installation, vom Standard abweichende Einstellungen, angeschlossene Geräte, letzte Programmschritte, Fehler und Abstürze. HoboKit schwärzt bekannte Namen, Pfade und Zugangsdaten und lässt deinen Meldernamen weg. Dateien und Bildschirmfotos werden nicht beigefügt. HoboKit sendet den Bericht erst an das Hobo-Security-Relay, wenn du „Senden“ wählst. Der veröffentlichte Bericht ist für alle sichtbar. Prüfe ihn deshalb vorher auf personenbezogene Angaben.
 
 Das Relay unter `https://orga.hobosec.space/api/hobokit/v1/issues` veröffentlicht den Bericht über eine GitHub App in den öffentlichen [Issues von roadracer/VerseKit](https://github.com/roadracer/VerseKit/issues). Es gibt die Issue-Nummer an HoboKit zurück. Du kannst einen Bericht direkt in HoboKit abschicken, ohne dich bei GitHub anzumelden.
 

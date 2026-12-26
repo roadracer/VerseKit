@@ -22,8 +22,10 @@ import urllib.request
 ROUTE = "/api/hobokit/v1/issues"
 ISSUES = "https://api.github.com/repos/roadracer/VerseKit/issues"
 TITLE = "HoboKit bug report"
-MAX_BYTES = 16_384
-REPORT_BYTES = 4_000
+MAX_BYTES = 98_304
+# Longest text per field in bytes. Clients up to r8 send the description alone.
+FIELDS = {"title": 200, "description": 4_000, "expected": 2_000, "details": 32_000}
+OLD_FIELDS = {"public_consent", "description", "build", "platform", "language"}
 HOUR = 3600
 DAY = 24 * HOUR
 
@@ -43,24 +45,29 @@ def no_duplicate_keys(pairs):
 
 def validate(raw):
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
-    if not isinstance(data, dict) or set(data) != {
-        "public_consent", "description", "build", "platform", "language"
-    } or data["public_consent"] is not True:
-        raise ValueError("requires explicit public consent and known fields")
-    description = data["description"]
     if (
-        not isinstance(description, str)
-        or not 1 <= len(description.encode()) <= REPORT_BYTES
-        or not description.strip()
-        or any(c != "\n" and (c == "@" or unicodedata.category(c) in {"Cc", "Cf", "Cs"})
-               for c in description)
+        not isinstance(data, dict)
+        or set(data) not in (OLD_FIELDS, OLD_FIELDS | set(FIELDS))
+        or data["public_consent"] is not True
     ):
-        raise ValueError("invalid description")
+        raise ValueError("requires explicit public consent and known fields")
+    for name, limit in FIELDS.items():
+        if name not in data:
+            continue
+        text = data[name]
+        if (
+            not isinstance(text, str)
+            or len(text.encode()) > limit
+            or (name in ("title", "description") and not text.strip())
+            or (name == "title" and "\n" in text)
+            or any(c != "\n" and (c == "@" or unicodedata.category(c) in {"Cc", "Cf", "Cs"}) for c in text)
+        ):
+            raise ValueError(f"invalid {name}")
     if not isinstance(data["build"], str) or not re.fullmatch(
         r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5} r[1-9][0-9]{0,4}", data["build"]
     ):
         raise ValueError("invalid build")
-    if data["platform"] != "Windows x64" or data["language"] not in ("de", "en", "ru"):
+    if data["platform"] not in ("Windows x64", "Linux x64") or data["language"] not in ("de", "en", "ru"):
         raise ValueError("invalid diagnostics")
     return data
 
@@ -69,8 +76,18 @@ def issue_body(data):
     diagnostics = (
         f"HoboKit {data['build']}\n{data['platform']}\nLanguage: {data['language']}"
     )
-    block = "\n".join(f"    {line}" for line in data["description"].split("\n"))
-    return f"{block}\n\n### Diagnostics\n\n{diagnostics}"
+
+    def block(name):
+        # Indented, the text of the player stays plain text.
+        return "\n".join(f"    {line}" for line in data[name].split("\n"))
+
+    parts = ["### What happened", block("description")]
+    if data.get("expected"):
+        parts += ["### Expected", block("expected")]
+    parts += ["### Diagnostics", diagnostics]
+    if data.get("details"):
+        parts.append(block("details"))
+    return "\n\n".join(parts)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -121,8 +138,8 @@ class GitHub:
             raise ValueError("invalid GitHub token")
         return token
 
-    def create_issue(self, token, body):
-        number = self.post(ISSUES, token, {"title": TITLE, "body": body}, 201)["number"]
+    def create_issue(self, token, title, body):
+        number = self.post(ISSUES, token, {"title": title, "body": body, "labels": ["bug"]}, 201)["number"]
         if type(number) is not int or not 0 < number <= 2**32 - 1:
             raise ValueError("invalid GitHub issue number")
         return number
@@ -176,7 +193,7 @@ class Relay:
                 db.execute("UPDATE reports SET body = randomblob(32) WHERE body = ?", (body,))
             return 503, {"error": "unavailable"}
         try:
-            number = self.publisher.create_issue(token, issue_body(report))
+            number = self.publisher.create_issue(token, report.get("title", TITLE), issue_body(report))
         except (OSError, ValueError, KeyError, TypeError):
             # The request may have made it to GitHub. Do not retry an uncertain publication.
             return 409, {"error": "publication_unconfirmed"}
@@ -231,7 +248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == ROUTE:
-            self.reply(200, {"service": "hobokit-issue-relay", "version": 1})
+            self.reply(200, {"service": "hobokit-issue-relay", "version": 2})
         else:
             self.reply(404, {"error": "not_found"})
 

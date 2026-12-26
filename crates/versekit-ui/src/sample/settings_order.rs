@@ -311,15 +311,30 @@ fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
     paths.set_setting(versekit_core::usage::SETTING, versekit_core::jsonio::Value::Bool(true));
     for choice in [Choice::De, Choice::En, Choice::Ru] {
         set_thread_language(choice);
-        let mut page = super::SamplePage::hobosec_window(Some(paths.working_copy()));
-        for key in ["k_basetool_verbindung", "s_dienste", "hf_handlesuche", "hf_uebersetzung", "hf_diagnose"] {
+        let page = super::SamplePage::hobosec_window(Some(paths.working_copy()));
+        for key in ["k_basetool_verbindung", "s_dienste", "hf_handlesuche", "hf_uebersetzung"] {
             assert!(page.page_hidden(key), "{key} is still available");
         }
         for key in ["uebersetzung", "dienste", "bedarf"] {
             assert!(!page.tile_available(key), "{key} is still available");
         }
-        page.go_to("hf_verbindungen");
         let mut bench = Bench::new(page);
+        // The button at the foot of the window: it once led to the blueprint list.
+        bench.settle();
+        bench.click(&t("hf_diagnose"));
+        let report = bench.settle();
+        assert_eq!(bench.page.page_key(), "hf_diagnose");
+        assert!(shows(&report, &t("h_report_description")) && shows(&report, &t("h_report_send")), "{report:?}");
+        bench.page.public_report.fill("Titel", "Probe");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while bench.page.public_report.details().is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            bench.settle();
+        }
+        assert!(bench.page.public_report.report().is_some(), "nothing is missing for sending");
+        let details = bench.page.public_report.details().expect("the details");
+        assert!(details.starts_with("HoboKit ") && details.contains(&t("bf_h_system")), "{details}");
+        bench.page.go_to("hf_verbindungen");
         let connection = bench.settle();
         assert!(shows(&connection, hobosec::NAME) && shows(&connection, hobosec::ORG), "{connection:?}");
         for key in ["k_basetool_verbindung", "s_os_adresse", "s_uex_token", "s_scmdb"] {

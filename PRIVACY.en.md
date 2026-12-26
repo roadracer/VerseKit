@@ -22,7 +22,7 @@ The optional Hobo Security connection uses the organization's HTTPS server. The 
 
 ## Public bug reports
 
-The report screen shows a preview of your description, HoboKit version, platform and app language. HoboKit sends those fields to the Hobo Security relay only after you explicitly agree to public publication and submit the report. The app does not attach game logs, screenshots, settings, files, account identifiers or credentials. Anyone can read the published description, so review the preview for personal information.
+The report form shows everything that is sent: your title, description and expected result, the HoboKit version, platform and app language, and diagnostics. The diagnostics cover the system and game environment, installation state, settings that differ from the defaults, connected devices, recent program steps, errors and crashes. HoboKit redacts known names, paths and credentials and leaves out your reporter name. It attaches no files or screenshots. HoboKit sends the report to the Hobo Security relay only when you select "Send". Anyone can read the published report, so check it for personal information first.
 
 The relay at `https://orga.hobosec.space/api/hobokit/v1/issues` submits the report through a GitHub App to the public [roadracer/VerseKit issues](https://github.com/roadracer/VerseKit/issues). It returns the issue number to HoboKit. You can send a report directly from HoboKit without a GitHub login.
 
