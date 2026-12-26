@@ -21,7 +21,8 @@ name: Сборка релиза
 
 on:
   push:
-    tags: ['v*', 'hobokit-*']
+    # The model sets (hobokit-models-<n>) are plain files without a build.
+    tags: ['v*', 'hobokit-*', '!hobokit-models-*']
   workflow_dispatch:
     inputs:
       hobokit_candidate:

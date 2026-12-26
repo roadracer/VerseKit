@@ -16,4 +16,4 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 pub const HOBOKIT_NAME: &str = "HoboKit";
-pub const HOBOKIT_REVISION: u32 = 9;
+pub const HOBOKIT_REVISION: u32 = 10;
