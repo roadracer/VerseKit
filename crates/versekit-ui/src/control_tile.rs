@@ -60,12 +60,14 @@ pub struct Shown {
     pub status: Option<Status>,
     pub reach: Reach,
     pub guard: Guard,
+    /// It looks like a switch.
+    pub switch: bool,
 }
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
-        (self.control.action, self.status, self.reach, self.guard)
-            == (other.control.action, other.status, other.reach, other.guard)
+        (self.control.action, self.status, self.reach, self.guard, self.switch)
+            == (other.control.action, other.status, other.reach, other.guard, other.switch)
     }
 }
 
@@ -209,9 +211,16 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
     let ink = if ready { scheme.fg } else { scheme.sub };
     let line = ui.text_style_height(&TextStyle::Small);
     let inner = face.shrink2(vec2(5.0, 3.0));
-    // The lamp: filled while on, a ring while off, nothing while the state is not known.
+    let low = inner.height() < line * 2.0 + 2.0;
+    let tall = inner.height() >= line * 4.0 + 4.0;
+    // The lamp: filled while on, a ring while off, nothing while the state is not known. A switch has none.
     let mut right = inner.right();
-    if let Some(on) = on {
+    if shown.switch {
+        let size = if !tall { vec2(22.0, 12.0) } else { vec2(34.0, 18.0) };
+        let top = if low { inner.center().y - size.y / 2.0 } else { inner.top() };
+        switch(ui, scheme, Rect::from_min_size(pos2(right - size.x, top), size), id, on);
+        right -= size.x + 4.0;
+    } else if let Some(on) = on {
         let at = pos2(right - LAMP, inner.top() + LAMP + 1.0);
         if on {
             painter.circle_filled(at, LAMP, color(scheme.good));
@@ -228,7 +237,6 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         right -= 13.0;
     }
     let word = shown.word();
-    let low = inner.height() < line * 2.0 + 2.0;
     // On one line without a name the state stands there.
     let name = if low && name.is_empty() { word.as_str() } else { name };
     let small = TextStyle::Small.resolve(ui.style());
@@ -238,7 +246,6 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         let laid = crate::text_fit::in_rows(ui.painter(), name, small, color(ink), room, 1);
         ui.painter().galley(pos2(inner.left(), inner.center().y - laid.size().y / 2.0), laid, color(ink));
     } else {
-        let tall = inner.height() >= line * 4.0 + 4.0;
         let symbol = 16.0;
         if tall && let Some(icon) = icons::image(shown.control.icon(), scheme.accent, symbol) {
             icon.paint_at(ui, Rect::from_min_size(inner.min, vec2(symbol, symbol)));
@@ -246,8 +253,10 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
         let state = crate::text_fit::in_rows(ui.painter(), &word, small.clone(), color(scheme.sub), inner.width(), 1);
         let foot = inner.bottom() - state.size().y;
         // Below the lamp and the lock where there is room for them, else beside.
-        let head = if tall { inner.top() + symbol + 2.0 } else { inner.top() };
-        let wide = if tall { inner.width() } else { (right - inner.left()).max(1.0) };
+        let under = inner.top() + if tall { symbol + 2.0 } else { 13.0 };
+        let below = tall || foot - under >= line;
+        let head = if below { under } else { inner.top() };
+        let wide = if below { inner.width() } else { (right - inner.left()).max(1.0) };
         let rows = if foot - head >= line * 2.0 { 2 } else { 1 };
         let font = if tall && inner.width() >= 110.0 { TextStyle::Body.resolve(ui.style()) } else { small };
         if !name.is_empty() {
@@ -259,6 +268,28 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
     let said = format!("{}: {}", t(shown.control.label), shown.word());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &said));
     Pressed { response, act, held }
+}
+
+/// The switch of a control: its knob right and lit while on, left while off, a hollow one in the middle while the state
+/// is not known. It follows the telemetry, not the click, and jumps where the player wants no motion.
+fn switch(ui: &Ui, scheme: &Scheme, rect: Rect, id: egui::Id, on: Option<bool>) {
+    let wanted = on.map_or(0.5, |on| if on { 1.0 } else { 0.0 });
+    let time = if versekit_core::motion::reduced() { 0.0 } else { 0.12 };
+    let at = ui.ctx().animate_value_with_time(id.with("schalter"), wanted, time);
+    let painter = ui.painter();
+    let round = rect.height() / 2.0;
+    let (ground, edge) = match on {
+        Some(true) => (scheme.good.mix(scheme.field, 0.35), scheme.good),
+        Some(false) => (scheme.track, scheme.sub),
+        None => (scheme.field, scheme.sub),
+    };
+    painter.rect(rect, round, color(ground), Stroke::new(1.0, color(edge)), StrokeKind::Inside);
+    let center = pos2(rect.left() + round + at * (rect.width() - round * 2.0), rect.center().y);
+    if on.is_some() {
+        painter.circle_filled(center, round - 3.0, color(scheme.fg));
+    } else {
+        painter.circle_stroke(center, round - 3.5, Stroke::new(1.0, color(scheme.sub)));
+    }
 }
 
 /// What tells the guard of a button at a glance: the empty bar at its foot, which fills while it is held, the stripes
@@ -313,7 +344,8 @@ mod tests {
     fn shown(on: Option<bool>, reach: Reach) -> Shown {
         let control = controls::of_key("@v_toggle_landing_system").expect("the gear");
         let word = |on| if on { "tm_c_ausgefahren" } else { "tm_c_eingefahren" };
-        Shown { control, status: on.map(|on| Status { word: word(on), on: Some(on) }), reach, guard: Guard::Click }
+        let status = on.map(|on| Status { word: word(on), on: Some(on) });
+        Shown { control, status, reach, guard: Guard::Click, switch: false }
     }
 
     /// The clicks of a press and a release on the button, frame by frame, and what the last frame drew.
@@ -416,7 +448,7 @@ mod tests {
         for language in [Choice::Ru, Choice::En] {
             set_thread_language(language);
             for control in controls::all() {
-                let drawn = clicks(&Shown { control, status: None, reach: Reach::Locked, guard: Guard::Click }).1;
+                let drawn = clicks(&Shown { control, status: None, ..shown(None, Reach::Locked) }).1;
                 let cut: Vec<_> = drawn
                     .iter()
                     .filter_map(|s| match s {
@@ -445,12 +477,15 @@ mod tests {
             Shown { guard: Guard::Hold, ..shown(Some(false), Reach::Ready) },
             Shown { guard: Guard::Cover, ..shown(Some(true), Reach::Ready) },
             Shown { guard: Guard::Down, ..shown(None, Reach::Ready) },
+            Shown { switch: true, ..shown(Some(true), Reach::Ready) },
+            Shown { switch: true, ..shown(Some(false), Reach::Locked) },
+            Shown { switch: true, ..shown(None, Reach::Ready) },
         ];
         for scheme in dark_and_light() {
             let ctx = egui::Context::default();
             crate::install(&ctx);
             crate::apply(&ctx, scheme);
-            let image = frame(&ctx, scheme, egui::vec2(1110.0, 260.0), 2.0, |ui| {
+            let image = frame(&ctx, scheme, egui::vec2(1510.0, 260.0), 1.5, |ui| {
                 for (at, state) in states.iter().enumerate() {
                     let left = 10.0 + at as f32 * 136.0;
                     for (row, (top, size)) in

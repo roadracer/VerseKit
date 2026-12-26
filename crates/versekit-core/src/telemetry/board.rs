@@ -30,6 +30,7 @@
 
 use super::catalog::{self, CATALOG, Entry};
 use super::controls::{self, Control, Guard};
+use super::look;
 use super::when::When;
 use crate::jsonio::Value;
 use crate::language;
@@ -322,6 +323,8 @@ pub struct Tile {
     pub guard: Guard,
     /// When it shows in the overlay.
     pub when: When,
+    /// What it looks like.
+    pub form: Form,
     /// The tiles of a group.
     pub inside: Vec<Tile>,
 }
@@ -388,6 +391,18 @@ impl Tile {
         catalog::entry(&self.key)
     }
 
+    /// The looks it can have; only the usual one where there is no choice.
+    pub fn forms(&self) -> &'static [Form] {
+        let gauge = |entry: &Entry| look::has_gauge(entry) && entry.key != "kompass";
+        if self.control().is_some() {
+            &[Form::Usual, Form::Switch]
+        } else if self.entry().is_some_and(gauge) {
+            &[Form::Usual, Form::Number, Form::Bar, Form::Ring]
+        } else {
+            &[Form::Usual]
+        }
+    }
+
     /// The button it is; `None` for a value.
     pub fn control(&self) -> Option<&'static Control> {
         controls::of_key(&self.key)
@@ -416,6 +431,9 @@ impl Tile {
             if on {
                 fields.push((name.into(), Value::Bool(true)));
             }
+        }
+        if self.form != Form::Usual {
+            fields.push(("form".into(), Value::str(self.form.saved())));
         }
         if self.when != When::Always {
             fields.push(("wenn".into(), Value::str(self.when.saved())));
@@ -452,6 +470,10 @@ impl Tile {
         tile.pinned = is("fest");
         tile.hidden = is("versteckt");
         tile.when = saved.get("wenn").and_then(Value::as_str).map_or(When::Always, When::of);
+        tile.form = saved.get("form").and_then(Value::as_str).map_or(Form::Usual, Form::of);
+        if !tile.forms().contains(&tile.form) {
+            tile.form = Form::Usual;
+        }
         if tile.control().is_some() {
             tile.guard = saved.get("druck").and_then(Value::as_str).map_or(Guard::Click, Guard::of);
         }
@@ -489,6 +511,50 @@ impl Tile {
 /// Whether a tile can stand for `key`: a value of the catalogue or a button.
 fn known(key: &str) -> bool {
     catalog::entry(key).is_some() || controls::of_key(key).is_some()
+}
+
+/// The look of a tile. It changes neither its place nor its size nor its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Form {
+    /// As the room allows; a button for a control.
+    #[default]
+    Usual,
+    Number,
+    Bar,
+    Ring,
+    /// A control as a switch.
+    Switch,
+}
+
+impl Form {
+    pub fn saved(self) -> &'static str {
+        match self {
+            Form::Usual => "",
+            Form::Number => "zahl",
+            Form::Bar => "balken",
+            Form::Ring => "ring",
+            Form::Switch => "schalter",
+        }
+    }
+
+    pub fn of(word: &str) -> Form {
+        [Form::Number, Form::Bar, Form::Ring, Form::Switch]
+            .into_iter()
+            .find(|form| form.saved() == word)
+            .unwrap_or_default()
+    }
+
+    /// The text key of its name on a control or on a value.
+    pub fn text_key(self, control: bool) -> &'static str {
+        match self {
+            Form::Usual if control => "tm_form_knopf",
+            Form::Usual => "tm_form_auto",
+            Form::Number => "tm_form_zahl",
+            Form::Bar => "tm_form_balken",
+            Form::Ring => "tm_form_ring",
+            Form::Switch => "tm_form_schalter",
+        }
+    }
 }
 
 /// What several tiles are made alike in ([`Preset::make_alike`]).

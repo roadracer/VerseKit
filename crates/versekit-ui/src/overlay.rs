@@ -38,6 +38,7 @@ use versekit_core::language::{Phrase, t, tf};
 use versekit_core::live_contracts::Line as ContractLine;
 use versekit_core::overlay::{BarSide, Message, Row, Rows, Shown};
 pub use versekit_core::overlay_tabs::Pane;
+use versekit_core::telemetry::board::Form;
 use versekit_core::theme::{Color, IconTint, Scheme};
 
 use crate::widgets::{TabSize, corner_marks, rounded_corner_marks};
@@ -229,6 +230,8 @@ pub struct Decor {
     pub own: bool,
     /// The tile shows no name; it stands on hover.
     pub unlabelled: bool,
+    /// The look the player chose.
+    pub form: Form,
 }
 
 /// A group of tiles: a frame with a title.
@@ -1889,6 +1892,14 @@ fn dashboard_tiles(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard, kept: f32, ou
     crate::widgets::scroll_area(ui, s, area, |ui| parts.iter().for_each(|part| part.draw(ui, s, width, out)));
 }
 
+/// Under test: the tiles alone, for a picture.
+#[cfg(test)]
+pub(crate) fn dashboard_alone(ui: &mut Ui, s: &Scheme, dashboard: &Dashboard) -> Output {
+    let mut out = Output::default();
+    dashboard_tiles(ui, s, dashboard, 0.0, &mut out);
+    out
+}
+
 /// The line of a group with its title, and the room between its frame and its tiles.
 const GROUP_HEAD: f32 = 18.0;
 const GROUP_PAD: f32 = 4.0;
@@ -2076,7 +2087,11 @@ fn value_row(ui: &mut Ui, s: &Scheme, tile: &DashTile, rect: Rect, place: usize,
     let radius = crate::control_radius(s);
     ui.painter().rect(rect, radius, color(s.surface), Stroke::new(1.0, color(s.line)), StrokeKind::Inside);
     crate::telemetry_board::alert_ground(ui, s, rect.shrink(1.0), tile.gauge);
-    if let Some(gauge @ versekit_core::telemetry::look::Gauge::Fill { .. }) = tile.gauge {
+    let form = tile.decor.form;
+    if let Some(gauge) = tile.gauge
+        && (form == Form::Bar
+            || form == Form::Usual && matches!(gauge, versekit_core::telemetry::look::Gauge::Fill { .. }))
+    {
         // The share as a thin line along the bottom of the row.
         let line = Rect::from_min_max(
             pos2(rect.left() + 5.0, rect.bottom() - 3.0),
@@ -2092,7 +2107,11 @@ fn value_row(ui: &mut Ui, s: &Scheme, tile: &DashTile, rect: Rect, place: usize,
         let tint = if dim { s.sub } else { s.accent };
         let symbol_rect =
             Rect::from_center_size(pos2(inner.left() + MINI_SYMBOL / 2.0, inner.center().y), Vec2::splat(MINI_SYMBOL));
-        if let Some(symbol) = crate::icons::image(tile.icon, tint, MINI_SYMBOL) {
+        if form == Form::Ring {
+            // The ring as large as the row, in place of the symbol.
+            let radius = (inner.height() / 2.0 - crate::telemetry_board::RING_REACH).max(4.0);
+            crate::telemetry_board::ring(ui, s, symbol_rect.center(), radius, tile.gauge);
+        } else if let Some(symbol) = crate::icons::image(tile.icon, tint, MINI_SYMBOL) {
             symbol.paint_at(ui, symbol_rect);
         }
         let font = TextStyle::Small.resolve(ui.style());
@@ -2169,7 +2188,18 @@ fn mini_tile(ui: &mut Ui, s: &Scheme, tile: &DashTile, rect: Rect, place: usize,
         let time = ui.input(|i| i.time);
         crate::telemetry_board::lamp_board(ui, s, board, lamps, time, false);
     } else {
-        crate::telemetry_board::ring(ui, s, center, MINI_RING, tile.gauge);
+        match (tile.decor.form, tile.gauge) {
+            (Form::Number, _) => (),
+            (Form::Bar, Some(gauge)) => {
+                let foot = name_top - 2.0;
+                let bar = Rect::from_min_max(
+                    pos2(rect.left() + NAME_INSET + 2.0, foot - 5.0),
+                    pos2(rect.right() - NAME_INSET - 2.0, foot),
+                );
+                crate::telemetry_board::gauge_bar(ui, s, bar, gauge, false);
+            }
+            (_, gauge) => crate::telemetry_board::ring(ui, s, center, MINI_RING, gauge),
+        }
         if let Some(symbol) = crate::icons::image(tile.icon, if dim { s.sub } else { s.accent }, MINI_SYMBOL) {
             symbol.paint_at(ui, Rect::from_center_size(center, Vec2::splat(MINI_SYMBOL)));
         }
@@ -3945,7 +3975,7 @@ mod tests {
             let mut board = dashboard();
             board.rows = list;
             board.lock = Some(Lock { armed: reach == Reach::Ready, can_unlock: true });
-            let shown_button = Button { control, status: None, reach, guard: Default::default() };
+            let shown_button = Button { control, status: None, reach, guard: Default::default(), switch: false };
             board
                 .tiles
                 .push(DashTile { control: Some(shown_button), name: "Свет".into(), ..board.tiles[0].clone() });
@@ -4093,7 +4123,8 @@ mod tests {
             DashGroup { id: "+gruppe".into(), title: "Свет".into(), folded: true, window: 1, pinned: false },
             DashGroup { id: "+gruppe#2".into(), title: "Тут".into(), folded: false, window: 2, pinned: false },
         ];
-        let button = Some(Button { control, status: None, reach: Reach::Ready, guard: Default::default() });
+        let button =
+            Some(Button { control, status: None, reach: Reach::Ready, guard: Default::default(), switch: false });
         for group in 0..2 {
             whole.tiles.push(DashTile {
                 control: button,
