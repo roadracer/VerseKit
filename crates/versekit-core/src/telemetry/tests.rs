@@ -1548,3 +1548,25 @@ fn no_two_groups_share_a_window() {
     let windows: Vec<u16> = read.presets[own].tiles.iter().map(|tile| tile.window).collect();
     assert_eq!(windows, [1, 0]);
 }
+
+/// How a button is pressed goes with the preset; a click needs no word of its own, a word of a later version keeps the
+/// button guarded, and a value has no guard.
+#[test]
+fn the_guard_of_a_button_is_saved_with_the_preset() {
+    use super::controls::Guard;
+    let mut board = Board::shipped();
+    let own = board.add_own("Pult").expect("room");
+    let preset = &mut board.presets[own];
+    for key in ["@v_power_toggle", "@v_lights", "@v_toggle_landing_system", "tempo"] {
+        assert!(preset.show(key));
+    }
+    let guard = |board: &Board, key: &str| board.presets[own].tile(key).expect("a tile").guard;
+    assert_eq!(guard(&board, "@v_power_toggle"), Guard::Hold, "a slip would end the flight");
+    assert_eq!(guard(&board, "@v_lights"), Guard::Click);
+    board.presets[own].tile_mut("@v_power_toggle").expect("power").guard = Guard::Click;
+    board.presets[own].tile_mut("@v_toggle_landing_system").expect("gear").guard = Guard::Cover;
+    let again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board, "the choice of the player stays, a click too");
+    assert_eq!(Guard::of("spaeter"), Guard::Cover);
+    assert!(Guard::ALL.into_iter().all(|guard| Guard::of(guard.saved()) == guard));
+}

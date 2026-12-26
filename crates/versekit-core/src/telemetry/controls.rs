@@ -41,6 +41,48 @@ enum Told {
     Mode(&'static str),
 }
 
+/// How the player presses a button of a tab before its action goes to the game: once in every case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Guard {
+    /// A click.
+    #[default]
+    Click,
+    /// Held until a bar is full.
+    Hold,
+    /// A cover the first click opens.
+    Cover,
+    /// The key stays down as long as the button does.
+    Down,
+}
+
+impl Guard {
+    pub const ALL: [Guard; 4] = [Guard::Click, Guard::Hold, Guard::Cover, Guard::Down];
+
+    /// How a preset saves it; a click saves nothing.
+    pub fn saved(self) -> &'static str {
+        match self {
+            Guard::Click => "",
+            Guard::Hold => "halten",
+            Guard::Cover => "klappe",
+            Guard::Down => "gedrueckt",
+        }
+    }
+
+    /// The one saved as `word`; a word of a later version asks for more than a click, so the cover stands for it.
+    pub fn of(word: &str) -> Guard {
+        Guard::ALL.into_iter().find(|guard| guard.saved() == word).unwrap_or(Guard::Cover)
+    }
+
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Guard::Click => "tm_druck_klick",
+            Guard::Hold => "tm_druck_halten",
+            Guard::Cover => "tm_druck_klappe",
+            Guard::Down => "tm_druck_unten",
+        }
+    }
+}
+
 /// The state of a control as the telemetry tells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -214,6 +256,11 @@ impl Control {
             Told::On(key) | Told::Off(key) | Told::Word(key, ..) => Some(key),
             Told::Not | Told::Mode(_) => None,
         }
+    }
+
+    /// The guard a new button of it starts with: what can end a flight or a life by a slip is held.
+    pub fn guard(&self) -> Guard {
+        if matches!(self.action, "v_power_toggle" | "v_toggle_all_doors") { Guard::Hold } else { Guard::Click }
     }
 
     /// The short name on a tile.

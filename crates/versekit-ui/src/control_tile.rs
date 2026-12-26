@@ -21,7 +21,7 @@
 
 use egui::{Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 use versekit_core::language::t;
-use versekit_core::telemetry::controls::{Control, Status};
+use versekit_core::telemetry::controls::{Control, Guard, Status};
 use versekit_core::theme::Scheme;
 
 use crate::{color, icons};
@@ -59,11 +59,13 @@ pub struct Shown {
     pub control: &'static Control,
     pub status: Option<Status>,
     pub reach: Reach,
+    pub guard: Guard,
 }
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
-        self.control.action == other.control.action && self.status == other.status && self.reach == other.reach
+        (self.control.action, self.status, self.reach, self.guard)
+            == (other.control.action, other.status, other.reach, other.guard)
     }
 }
 
@@ -77,6 +79,10 @@ impl Shown {
     pub fn meaning(&self) -> String {
         let state = self.status.map_or_else(|| t("tm_knopf_unbekannt"), |status| t(status.word));
         let mut said = format!("{}\n{state}", t(self.control.label));
+        if self.guard != Guard::Click {
+            said.push('\n');
+            said.push_str(&t(&format!("{}_h", self.guard.text_key())));
+        }
         if let Some(why) = self.reach.text_key() {
             said.push('\n');
             said.push_str(&t(why));
@@ -90,11 +96,101 @@ const EDGE: f32 = 3.0;
 /// The lamp of the state.
 const LAMP: f32 = 4.0;
 
-/// The button in `rect`, with `name` on it (empty: none). It takes a click only while it is [`Reach::Ready`].
-pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Shown, name: &str) -> Response {
+/// How long a button with [`Guard::Hold`] is held until it acts, in seconds.
+pub const HOLD: f64 = 0.7;
+/// How long an opened cover stays open.
+pub const OPEN: f64 = 4.0;
+/// A click this soon after the one that opened the cover is the second of a double click.
+const TWICE: f64 = 0.35;
+
+/// What the player did with a button in this frame.
+pub struct Pressed {
+    pub response: Response,
+    /// Its action goes to the game, once.
+    pub act: bool,
+    /// The button is down and its key with it ([`Guard::Down`]).
+    pub held: bool,
+}
+
+/// What a button keeps from frame to frame while its guard is at work.
+#[derive(Clone, Copy, Default)]
+struct Work {
+    /// Since when it is held.
+    since: Option<f64>,
+    /// This press has acted or the pointer left the button: nothing more until it is let go.
+    spent: bool,
+    /// Since when the cover is open.
+    open: Option<f64>,
+}
+
+impl Work {
+    /// One frame: whether the button acts and whether it is held; how full the bar is.
+    fn step(&mut self, guard: Guard, clicked: bool, down: bool, inside: bool, now: f64) -> (bool, bool, f32) {
+        if !down {
+            (self.since, self.spent) = (None, false);
+        } else if !inside {
+            (self.since, self.spent) = (None, self.spent || self.since.is_some());
+        }
+        let pressed = down && inside && !self.spent;
+        match guard {
+            Guard::Click => (clicked, false, 0.0),
+            Guard::Down => {
+                if pressed {
+                    self.since.get_or_insert(now);
+                }
+                (false, pressed, 0.0)
+            }
+            Guard::Hold => {
+                if !pressed {
+                    return (false, false, 0.0);
+                }
+                let full = (now - *self.since.get_or_insert(now)) / HOLD;
+                self.spent = full >= 1.0;
+                (self.spent, false, full.clamp(0.0, 1.0) as f32)
+            }
+            Guard::Cover => {
+                self.open = self.open.filter(|open| now - open <= OPEN);
+                match self.open {
+                    _ if !clicked => (false, false, 0.0),
+                    None => {
+                        self.open = Some(now);
+                        (false, false, 0.0)
+                    }
+                    Some(open) if now - open < TWICE => (false, false, 0.0),
+                    Some(_) => {
+                        self.open = None;
+                        (true, false, 0.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The button in `rect`, with `name` on it (empty: none). It takes a press only while it is [`Reach::Ready`].
+pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Shown, name: &str) -> Pressed {
     let ready = shown.reach == Reach::Ready;
-    let sense = if ready { Sense::click() } else { Sense::hover() };
+    let sense = match shown.guard {
+        _ if !ready => Sense::hover(),
+        // A click ends when the pointer rests too long; a drag does not.
+        Guard::Hold | Guard::Down => Sense::click_and_drag(),
+        Guard::Click | Guard::Cover => Sense::click(),
+    };
     let response = ui.interact(rect, id, sense);
+    let mut work = ui.data(|data| data.get_temp::<Work>(id)).filter(|_| ready).unwrap_or_default();
+    let (now, primary, pointer) =
+        ui.input(|input| (input.time, input.pointer.primary_down(), input.pointer.interact_pos()));
+    let (act, held, full) = if ready {
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        let held = primary && response.is_pointer_button_down_on();
+        work.step(shown.guard, clicked, held, pointer.is_some_and(|at| rect.contains(at)), now)
+    } else {
+        (false, false, 0.0)
+    };
+    ui.data_mut(|data| data.insert_temp(id, work));
+    if work.since.is_some() || work.open.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    }
     let on = shown.status.and_then(|status| status.on);
     let down = ready && response.is_pointer_button_down_on();
     let radius = crate::control_radius(scheme);
@@ -108,6 +204,7 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
     let face =
         Rect::from_min_max(pos2(rect.left(), rect.top() + sink), pos2(rect.right(), rect.bottom() - EDGE + sink));
     painter.rect(face, radius, color(ground), Stroke::new(1.0, color(edge)), StrokeKind::Inside);
+    guard_marks(painter, scheme, face, shown.guard, work.open.is_some(), full);
 
     let ink = if ready { scheme.fg } else { scheme.sub };
     let line = ui.text_style_height(&TextStyle::Small);
@@ -161,14 +258,48 @@ pub fn button(ui: &mut Ui, scheme: &Scheme, rect: Rect, id: egui::Id, shown: &Sh
     }
     let said = format!("{}: {}", t(shown.control.label), shown.word());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &said));
-    response
+    Pressed { response, act, held }
+}
+
+/// What tells the guard of a button at a glance: the empty bar at its foot, which fills while it is held, the stripes
+/// of the cover, gone and framed once it is open, or a full line under a key that stays down.
+fn guard_marks(painter: &egui::Painter, scheme: &Scheme, face: Rect, guard: Guard, open: bool, full: f32) {
+    let foot =
+        Rect::from_min_max(pos2(face.left() + 5.0, face.bottom() - 3.0), pos2(face.right() - 5.0, face.bottom()));
+    match guard {
+        Guard::Click => (),
+        Guard::Hold => {
+            painter.rect_filled(foot, 1.0, color(scheme.gold.mix(scheme.field, 0.7)));
+            if full > 0.0 {
+                let done = Rect::from_min_size(face.min, vec2(face.width() * full, face.height()));
+                painter.rect_filled(done, 0.0, color(scheme.gold).gamma_multiply(0.3));
+                let done = Rect::from_min_size(foot.min, vec2(foot.width() * full, foot.height()));
+                painter.rect_filled(done, 1.0, color(scheme.gold));
+            }
+        }
+        Guard::Cover if open => {
+            painter.rect_stroke(face, 2.0, Stroke::new(2.0, color(scheme.gold)), StrokeKind::Inside);
+        }
+        Guard::Cover => {
+            let painter = painter.with_clip_rect(face.shrink(1.0).intersect(painter.clip_rect()));
+            let line = Stroke::new(3.0, color(scheme.gold).gamma_multiply(0.28));
+            let mut left = face.left() - face.height();
+            while left < face.right() {
+                painter.line_segment([pos2(left, face.bottom()), pos2(left + face.height(), face.top())], line);
+                left += 12.0;
+            }
+        }
+        Guard::Down => {
+            painter.rect_filled(foot, 1.0, color(scheme.accent.mix(scheme.field, 0.4)));
+        }
+    }
 }
 
 /// The button filling the tile `place` of the main window: it shows its state there and is pressed in the overlay.
 pub fn tile(ui: &mut Ui, scheme: &Scheme, shown: &Shown, name: &str, place: &str) {
     let rect = ui.available_rect_before_wrap();
     let id = ui.make_persistent_id(("schiffsknopf", place));
-    button(ui, scheme, rect, id, shown, name).on_hover_text(shown.meaning());
+    button(ui, scheme, rect, id, shown, name).response.on_hover_text(shown.meaning());
 }
 
 #[cfg(test)]
@@ -182,7 +313,7 @@ mod tests {
     fn shown(on: Option<bool>, reach: Reach) -> Shown {
         let control = controls::of_key("@v_toggle_landing_system").expect("the gear");
         let word = |on| if on { "tm_c_ausgefahren" } else { "tm_c_eingefahren" };
-        Shown { control, status: on.map(|on| Status { word: word(on), on: Some(on) }), reach }
+        Shown { control, status: on.map(|on| Status { word: word(on), on: Some(on) }), reach, guard: Guard::Click }
     }
 
     /// The clicks of a press and a release on the button, frame by frame, and what the last frame drew.
@@ -210,7 +341,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 let id = ui.make_persistent_id("knopf");
                 let name = shown.control.name();
-                count += usize::from(button(ui, versekit_core::theme::current(), PLACE, id, shown, &name).clicked());
+                count += usize::from(button(ui, versekit_core::theme::current(), PLACE, id, shown, &name).act);
             });
             output.textures_delta.clear();
             drawn = output.shapes.into_iter().map(|clipped| clipped.shape).collect();
@@ -224,6 +355,44 @@ mod tests {
         assert_eq!(clicks(&shown(None, Reach::Ready)).0, 1, "an unknown state keeps the button working");
         for reach in [Reach::Locked, Reach::Behind, Reach::Unbound, Reach::Elsewhere] {
             assert_eq!(clicks(&shown(Some(true), reach)).0, 0, "{reach:?}");
+        }
+    }
+
+    /// A held button acts once however long it is held, not after a short press nor once the pointer left it; a cover
+    /// needs a second click that is no double click, and closes by itself; a key stays down only while the button does.
+    #[test]
+    fn a_guard_lets_through_one_action_for_one_press() {
+        let steps = |guard, frames: &[(f64, bool, bool, bool)]| {
+            let mut work = Work::default();
+            let told =
+                frames.iter().map(|(now, clicked, down, inside)| work.step(guard, *clicked, *down, *inside, *now));
+            let told: Vec<_> = told.map(|(act, held, _)| (act, held)).collect();
+            (told.iter().filter(|t| t.0).count(), told.iter().map(|t| t.1).collect::<Vec<_>>())
+        };
+        let down = |now: f64| (now, false, true, true);
+        let up = |now: f64| (now, true, false, true);
+        let away = |now: f64| (now, false, true, false);
+        let hold = |frames: &[_]| steps(Guard::Hold, frames).0;
+        assert_eq!(hold(&[down(0.0), down(0.5), up(0.6), down(1.0), down(1.5), up(1.6)]), 0, "two short ones");
+        assert_eq!(hold(&[down(0.0), down(0.8), down(2.0), down(9.0), up(9.1)]), 1);
+        assert_eq!(hold(&[down(0.0), away(0.5), down(0.6), down(5.0), up(5.1)]), 0, "left once");
+        assert_eq!(hold(&[down(0.0), down(0.8), away(1.0), down(1.1), down(3.0), up(3.1)]), 1, "back again");
+        let cover = |frames: &[_]| steps(Guard::Cover, frames).0;
+        assert_eq!(cover(&[up(0.0), up(0.2)]), 0, "a double click only opens");
+        assert_eq!(cover(&[up(0.0), up(1.0), up(1.2)]), 1, "closed again after it");
+        assert_eq!(cover(&[up(0.0), up(OPEN + 0.1)]), 0, "closed by itself");
+        let (acts, held) = steps(Guard::Down, &[down(0.0), down(3.0), away(3.1), down(3.2), up(4.0), down(5.0)]);
+        assert_eq!((acts, held), (0, vec![true, true, false, false, false, true]));
+        assert_eq!(steps(Guard::Click, &[down(0.0), up(0.1)]).0, 1);
+    }
+
+    #[test]
+    fn a_guarded_button_takes_no_plain_click_and_none_out_of_reach() {
+        let _guard = crate::language_lock();
+        for guard in [Guard::Hold, Guard::Cover, Guard::Down] {
+            for reach in [Reach::Ready, Reach::Locked, Reach::Behind] {
+                assert_eq!(clicks(&Shown { guard, ..shown(Some(true), reach) }).0, 0, "{guard:?} {reach:?}");
+            }
         }
     }
 
@@ -247,7 +416,7 @@ mod tests {
         for language in [Choice::Ru, Choice::En] {
             set_thread_language(language);
             for control in controls::all() {
-                let drawn = clicks(&Shown { control, status: None, reach: Reach::Locked }).1;
+                let drawn = clicks(&Shown { control, status: None, reach: Reach::Locked, guard: Guard::Click }).1;
                 let cut: Vec<_> = drawn
                     .iter()
                     .filter_map(|s| match s {
@@ -273,12 +442,15 @@ mod tests {
             shown(None, Reach::Ready),
             shown(Some(true), Reach::Locked),
             shown(None, Reach::Unbound),
+            Shown { guard: Guard::Hold, ..shown(Some(false), Reach::Ready) },
+            Shown { guard: Guard::Cover, ..shown(Some(true), Reach::Ready) },
+            Shown { guard: Guard::Down, ..shown(None, Reach::Ready) },
         ];
         for scheme in dark_and_light() {
             let ctx = egui::Context::default();
             crate::install(&ctx);
             crate::apply(&ctx, scheme);
-            let image = frame(&ctx, scheme, egui::vec2(700.0, 260.0), 2.0, |ui| {
+            let image = frame(&ctx, scheme, egui::vec2(1110.0, 260.0), 2.0, |ui| {
                 for (at, state) in states.iter().enumerate() {
                     let left = 10.0 + at as f32 * 136.0;
                     for (row, (top, size)) in

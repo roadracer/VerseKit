@@ -46,6 +46,7 @@ pub struct Step {
     pub control: Option<&'static str>,
     pub unlock: Option<(bool, bool)>,
     pub lock: bool,
+    pub held: Option<&'static str>,
     /// The player begins or ends placing the windows of the groups.
     pub edit: bool,
 }
@@ -192,7 +193,7 @@ impl PaneWindow {
         out.put_back = drawn.put_back;
         out.edit = drawn.edit_groups;
         out.preset = drawn.preset;
-        (out.control, out.unlock, out.lock) = (drawn.control, drawn.unlock, drawn.lock_on);
+        (out.control, out.unlock, out.lock, out.held) = (drawn.control, drawn.unlock, drawn.lock_on, drawn.held);
         if let Some(p) = pointer {
             match drawn.drag {
                 Some(Drag::Move) if placing => self.hold = Some(Hold::Move(p.x - shown.x, p.y - shown.y)),

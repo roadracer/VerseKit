@@ -500,6 +500,8 @@ pub struct Output {
     pub unlock: Option<(bool, bool)>,
     /// The player put the lock on.
     pub lock_on: bool,
+    /// The button that is down and keeps its key down: its action, in every frame until it is let go.
+    pub held: Option<&'static str>,
     /// The window of a part alone: its head began a drag (the window moves), or its button puts it back.
     pub head_drag: bool,
     pub put_back: bool,
@@ -2013,11 +2015,15 @@ fn control_in(
 ) {
     let id = ui.make_persistent_id(("overlay-schiffsknopf", shown.control.action, place));
     let name = if tile.decor.unlabelled { "" } else { &tile.name };
-    let response = crate::control_tile::button(ui, s, rect, id, shown, name);
+    let crate::control_tile::Pressed { response, act, held } =
+        crate::control_tile::button(ui, s, rect, id, shown, name);
     out.tile_rects.push(rect);
     out.drawn.push(tile.name.clone());
-    if shown.reach == crate::control_tile::Reach::Ready && response.clicked_by(egui::PointerButton::Primary) {
+    if act {
         out.control = Some(shown.control.action);
+    }
+    if held {
+        out.held = Some(shown.control.action);
     }
     hover_hint(ui, response, &shown.meaning(), &mut out.hint);
 }
@@ -2277,7 +2283,7 @@ pub fn show_group(ui: &mut Ui, view: &View, frame: &GroupFrame) -> Output {
     parts_body(&mut content, &alone, &mut out);
     if frame.editing {
         // The buttons do nothing now, and the ground is taken hold of through the tiles.
-        (out.control, out.unlock, out.lock_on) = (None, None, false);
+        (out.control, out.unlock, out.lock_on, out.held) = (None, None, false, None);
         if moves {
             let cover = ui.interact(rect, ui.make_persistent_id("overlay-gruppe-decke"), Sense::drag());
             if cover.drag_started() {
@@ -3936,7 +3942,7 @@ mod tests {
             let mut board = dashboard();
             board.rows = list;
             board.lock = Some(Lock { armed: reach == Reach::Ready, can_unlock: true });
-            let shown_button = Button { control, status: None, reach };
+            let shown_button = Button { control, status: None, reach, guard: Default::default() };
             board
                 .tiles
                 .push(DashTile { control: Some(shown_button), name: "Свет".into(), ..board.tiles[0].clone() });
@@ -4084,7 +4090,7 @@ mod tests {
             DashGroup { id: "+gruppe".into(), title: "Свет".into(), folded: true, window: 1, pinned: false },
             DashGroup { id: "+gruppe#2".into(), title: "Тут".into(), folded: false, window: 2, pinned: false },
         ];
-        let button = Some(Button { control, status: None, reach: Reach::Ready });
+        let button = Some(Button { control, status: None, reach: Reach::Ready, guard: Default::default() });
         for group in 0..2 {
             whole.tiles.push(DashTile {
                 control: button,
