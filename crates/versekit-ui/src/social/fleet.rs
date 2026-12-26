@@ -68,11 +68,31 @@ impl Formation {
     fn new(count: usize, available: egui::Vec2) -> Self {
         let width = available.x.max(1.0);
         let height = available.y.max(1.0);
-        let fit = (width / 154.0).floor().max(1.0) as usize;
-        let balanced = (count as f32 * width / (height * 1.15)).sqrt().round() as usize;
-        let columns = balanced.clamp(1, count.min(fit));
-        let rows = count.div_ceil(columns);
-        Self { columns, count, width, row_height: (height / rows as f32).max(122.0) }
+        // A slot needs two captions and a small gap. Below 48 points the
+        // hologram becomes hard to distinguish; only then allow scrolling.
+        const MIN_ROW: f32 = 88.0;
+        let max_columns = ((width / 84.0).floor() as usize).clamp(1, count);
+        let mut best = Self { columns: 1, count, width, row_height: height };
+        let mut best_overflow = f32::INFINITY;
+        let mut best_picture = 0.0;
+        for columns in 1..=max_columns {
+            let rows = count.div_ceil(columns) as f32;
+            let row_height = (height / rows).max(MIN_ROW);
+            let overflow = (rows * MIN_ROW - height).max(0.0);
+            let candidate = Self { columns, count, width, row_height };
+            let picture = candidate.picture_size().y;
+            if overflow < best_overflow || (overflow == best_overflow && picture > best_picture) {
+                best = candidate;
+                best_overflow = overflow;
+                best_picture = picture;
+            }
+        }
+        best
+    }
+
+    fn picture_size(&self) -> egui::Vec2 {
+        let height = (self.width / self.columns as f32 * 0.90 * 0.78).min(self.row_height - 40.0);
+        egui::vec2(height / 0.78, height)
     }
 
     fn height(&self) -> f32 {
@@ -229,8 +249,7 @@ impl Operations {
                 if !ui.is_rect_visible(slot) {
                     continue;
                 }
-                let w = (slot.width() * 0.90).min(320.0);
-                let h = (slot.height() - 42.0).min(w * 0.78);
+                let egui::Vec2 { x: w, y: h } = layout.picture_size();
                 let at = slot.center() - egui::vec2(0.0, 15.0);
                 let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
                 if self.fleet_ship == *key {
@@ -303,7 +322,7 @@ mod tests {
                     assert!((row[0].left() + row.last().unwrap().right() - w).abs() < 0.01);
                 }
                 for (i, slot) in slots.iter().enumerate() {
-                    assert!(slot.height() >= 121.99 && slot.bottom() <= grid.height() + 0.01);
+                    assert!(slot.height() >= 87.99 && slot.bottom() <= grid.height() + 0.01);
                     assert!(
                         slots[..i].iter().all(
                             |other| slot.intersect(*other).width() < 0.01 || slot.intersect(*other).height() < 0.01
@@ -313,11 +332,29 @@ mod tests {
                 if n == 6 && (570.0..600.0).contains(&w) {
                     assert_eq!(grid.columns, 2);
                 }
-                if w == 96.0 && n > 1 {
+                if w == 96.0 && n > 2 {
                     assert!(grid.height() > h);
                 }
             }
         }
+    }
+
+    #[test]
+    fn adding_and_removing_members_resizes_models_to_the_available_panel() {
+        let window = egui::vec2(596.0, 800.0);
+        let sizes = [1, 2, 6, 12, 6, 2, 1].map(|count| {
+            let grid = Formation::new(count, window);
+            assert!((grid.height() - window.y).abs() < 0.01);
+            grid.picture_size().y
+        });
+        assert!(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > sizes[3]);
+        assert_eq!(sizes[0..3], [sizes[6], sizes[5], sizes[4]]);
+        let narrow = Formation::new(6, egui::vec2(200.0, 285.0));
+        assert_eq!(narrow.columns, 2);
+        assert_eq!(narrow.height(), 285.0);
+        assert!(narrow.picture_size().y >= 48.0);
+        let crowded = Formation::new(12, egui::vec2(200.0, 285.0));
+        assert!(crowded.height() > 285.0 && crowded.picture_size().y >= 48.0);
     }
 
     #[test]
