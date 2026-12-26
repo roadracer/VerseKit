@@ -64,6 +64,11 @@ struct Friendship {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Room {
+    // r11 requires these two fields. Never import its old title or invitation policy.
+    #[serde(rename = "title", skip_deserializing)]
+    legacy_title: String,
+    #[serde(rename = "open_invites", skip_deserializing)]
+    legacy_open_invites: bool,
     leader: String,
     // Legacy "invited" entries had no issuer and cannot be trusted after upgrade.
     #[serde(default)]
@@ -224,7 +229,7 @@ impl Social {
             .filter(|r| r.leader == user)
             .flat_map(|r| r.leader_invitations.iter().filter(|(_, end)| now < **end).map(|(id, _)| id))
             .collect();
-        json!({"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings})
+        json!({"leader_invites_only":true,"me":user, "room":room, "directory":directory,"invitations":invitations,"sent":sent,"openings":openings,"friends":friends,"listings":self.listings})
     }
 
     fn move_to(&mut self, user: &str, target: String, now: u64) -> Result<(), Response> {
@@ -309,6 +314,8 @@ impl Social {
                 self.rooms.insert(
                     server.random_hex(16),
                     Room {
+                        legacy_title: String::new(),
+                        legacy_open_invites: false,
                         leader: user.into(),
                         leadership_since: Some(now),
                         leader_invitations: BTreeMap::new(),
@@ -651,6 +658,36 @@ mod tests {
         assert_eq!(s.lock().social.rooms[&room].leader, "c");
         s.tick_social(1200);
         assert_eq!(s.lock().social.rooms[&room].leader, "c");
+    }
+
+    #[test]
+    fn rollback_reads_rooms_without_reactivating_old_invitations() {
+        #[derive(Deserialize)]
+        struct LegacyRoom {
+            title: String,
+            leader: String,
+            open_invites: bool,
+            #[serde(default)]
+            invited: BTreeMap<String, u64>,
+            members: BTreeMap<String, Seat>,
+            ships: BTreeMap<String, String>,
+            invite: Option<(String, u64)>,
+            #[serde(default)]
+            invite_revision: u64,
+        }
+        let s = server();
+        let created = call(&s, "a", json!({"action":"create"}), 1).1;
+        assert_eq!(created["leader_invites_only"], true);
+        assert!(created["room"].get("open_invites").is_none());
+        let id = created["room"]["id"].as_str().unwrap();
+        call(&s, "a", json!({"action":"invite_member","member":"b"}), 2);
+        let saved = serde_json::to_value(&s.lock().social).unwrap();
+        let room: LegacyRoom = serde_json::from_value(saved["rooms"][id].clone()).unwrap();
+        assert!(room.title.is_empty() && !room.open_invites && room.invited.is_empty());
+        assert!(room.invite.is_none() && room.invite_revision == 0);
+        assert!(room.members.contains_key("a") && room.ships.is_empty());
+        assert_eq!(room.leader, "a");
+        assert_eq!(call(&s, "b", Value::Null, 3).1["leader_invites_only"], true);
     }
 
     #[test]

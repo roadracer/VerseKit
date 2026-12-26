@@ -31,7 +31,7 @@ pub(super) fn snapshot() -> Value {
         })
     };
     json!({
-        "me":"Mira","room":{"id":"example","leader":"Mira",
+        "leader_invites_only":true,"me":"Mira","room":{"id":"example","leader":"Mira",
           "members":[seat("Mira",Some("a"),"pilot",true),seat("Arden",Some("b"),"pilot",true),seat("Vega",Some("b"),"gunner",true),seat("Nova",None,"",true),seat("Iris",Some("c"),"pilot",true),seat("Rook",None,"",true),seat("Vale",None,"",true),seat("Atlas",None,"",false)],
           "ships":SHIPS["ships"], "preview_metrics":SHIPS["preview_metrics"]},
         "invitations":[],"sent":[],
@@ -168,6 +168,7 @@ mod tests {
     #[test]
     fn simulated_member_status_replaces_only_the_selected_seat_and_clears_obsolete_metrics() {
         let mut data = snapshot();
+        assert!(flag(&data, "leader_invites_only"));
         let room = &mut data["room"];
         let arden = room["preview_metrics"]["Arden"].clone();
         set_membership(room, "Vega", false);

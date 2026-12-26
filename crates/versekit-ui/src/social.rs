@@ -339,10 +339,19 @@ impl Operations {
         }
         privacy(ui);
         let mut cmd = None;
-        ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| match self.tab {
-            0 => self.room(ui, data, &mut cmd, demo),
-            1 => self.friends(ui, data, &mut cmd),
-            _ => self.search(ui, data, &mut cmd),
+        ui.add_enabled_ui(self.pending.is_none() && self.error.is_none(), |ui| {
+            if !flag(data, "leader_invites_only") {
+                ui.label(t("hk_party_update_server"));
+                if !data["room"].is_null() {
+                    action(ui, &t("hk_party_leave"), &mut cmd, json!({"action":"leave"}));
+                }
+                return;
+            }
+            match self.tab {
+                0 => self.room(ui, data, &mut cmd, demo),
+                1 => self.friends(ui, data, &mut cmd),
+                _ => self.search(ui, data, &mut cmd),
+            }
         });
         if !self.notice.is_empty() {
             ui.label(&self.notice);
