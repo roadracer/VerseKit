@@ -1760,7 +1760,7 @@ pub fn dashboard_of(
             let decor = crate::overlay::Decor { group, own, unlabelled: tile.unlabelled };
             if let Some(control) = tile.control() {
                 let status = if waiting.is_some() { None } else { control.status(state, now) };
-                let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere };
+                let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere, guard: tile.guard };
                 return Some(crate::overlay::DashTile {
                     icon: control.icon(),
                     name: tile.title(),

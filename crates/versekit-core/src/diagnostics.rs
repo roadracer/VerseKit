@@ -280,6 +280,7 @@ fn lost_note(message: &str, file: &str, line: u32) -> String {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        crash::last_act();
         let current = std::thread::current();
         let thread = current.name().unwrap_or("?").to_string();
         let message = payload_text(info);

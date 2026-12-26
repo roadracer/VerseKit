@@ -3092,6 +3092,7 @@ impl OverlayApp {
         }
         // The buttons of the ship stand in several windows: one click, one action, and one lock for all of them.
         let mut clicked = (out.control, out.unlock, out.lock_on);
+        let mut held = out.held;
         for ((pane, group), step) in pane_steps {
             if let Some(rect) = step.store {
                 let window = versekit_core::overlay_tabs::Window { rect, out: true };
@@ -3115,14 +3116,15 @@ impl OverlayApp {
                 self.choose_preset(index);
             }
             clicked = (clicked.0.or(step.control), both_unlocks(clicked.1, step.unlock), clicked.2 || step.lock);
+            held = held.or(step.held);
         }
         if let Some(index) = out.preset {
             self.choose_preset(index);
         }
         #[cfg(windows)]
-        self.control_clicked(&ctx, clicked.0, clicked.1, clicked.2);
+        self.control_clicked(&ctx, clicked.0, clicked.1, clicked.2, held);
         #[cfg(not(windows))]
-        let _ = clicked;
+        let _ = (clicked, held);
         self.laid_out = true;
         self.channel_buttons = out.channel_buttons.clone();
         if let Some(yes) = out.channel_answer {
@@ -3351,6 +3353,7 @@ impl OverlayApp {
         control: Option<&'static str>,
         unlock: Option<(bool, bool)>,
         lock: bool,
+        held: Option<&'static str>,
     ) {
         if lock {
             self.game_actions.lock();
@@ -3360,6 +3363,9 @@ impl OverlayApp {
         }
         if let (Some(action), Some(paths)) = (control, self.paths.as_ref().filter(|paths| paths.host.copy.is_none())) {
             self.game_actions.press(action, ctx, paths);
+        }
+        if let Some(paths) = self.paths.as_ref().filter(|paths| paths.host.copy.is_none()) {
+            self.game_actions.keep_down(held, ctx, paths);
         }
     }
 
@@ -3691,7 +3697,8 @@ impl OverlayApp {
         if self.paths.as_ref().is_some_and(|paths| paths.host.copy.is_none()) && !self.settings.click_through {
             let mut any = false;
             for shown in dashboard.tiles.iter_mut().filter_map(|tile| tile.control.as_mut()) {
-                shown.reach = self.game_actions.reach(shown.control.action);
+                shown.guard = self.game_actions.guard(shown.control.action, shown.guard);
+                shown.reach = self.game_actions.reach(shown.control.action, shown.guard);
                 any = true;
             }
             dashboard.lock = any.then(|| self.game_actions.lock_shown());

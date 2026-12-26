@@ -29,7 +29,7 @@
 //! that was removed: the new one is added for everybody, the removed one never comes back by itself.
 
 use super::catalog::{self, CATALOG, Entry};
-use super::controls::{self, Control};
+use super::controls::{self, Control, Guard};
 use crate::jsonio::Value;
 use crate::language;
 use crate::paths::Paths;
@@ -317,6 +317,8 @@ pub struct Tile {
     /// The number of the window of a group that ever stood in one ([`crate::overlay_tabs::group_key`]), else 0. No two
     /// groups of a board have the same. Whether it stands there now is kept with the place of the window.
     pub window: u16,
+    /// How the player presses a button.
+    pub guard: Guard,
     /// The tiles of a group.
     pub inside: Vec<Tile>,
 }
@@ -412,6 +414,9 @@ impl Tile {
                 fields.push((name.into(), Value::Bool(true)));
             }
         }
+        if self.guard != Guard::Click {
+            fields.push(("druck".into(), Value::str(self.guard.saved())));
+        }
         if self.is_group() {
             if self.window > 0 {
                 fields.push(("fenster".into(), Value::int(i64::from(self.window))));
@@ -440,6 +445,9 @@ impl Tile {
         tile.unlabelled = is("ohne_titel");
         tile.pinned = is("fest");
         tile.hidden = is("versteckt");
+        if tile.control().is_some() {
+            tile.guard = saved.get("druck").and_then(Value::as_str).map_or(Guard::Click, Guard::of);
+        }
         if tile.is_group() {
             tile.folded = is("zu");
             tile.window = match saved.get("fenster") {
@@ -672,7 +680,8 @@ impl Preset {
         if self.contains(key) || !known(key) || !self.has_room(1) {
             return false;
         }
-        self.tiles.push(Tile::new(key));
+        let guard = controls::of_key(key).map(Control::guard).unwrap_or_default();
+        self.tiles.push(Tile { guard, ..Tile::new(key) });
         true
     }
 
@@ -698,7 +707,7 @@ impl Preset {
         }
         let Some(id) = self.all_tiles().find(|tile| tile.key == value).map(Tile::id) else { return false };
         let Some(tile) = self.tile_mut(&id) else { return false };
-        (tile.key, tile.copy) = (key, 0);
+        (tile.key, tile.copy, tile.guard) = (key, 0, control.guard());
         true
     }
 

@@ -27,6 +27,7 @@ use versekit_core::overlay_tabs::{MIN_SIZE, Panes, Window, group_key};
 use versekit_core::paths::Paths;
 use versekit_core::telemetry::State;
 use versekit_core::telemetry::board::{self, CELLS, LABEL_MOST, Preset, Tile};
+use versekit_core::telemetry::controls::Guard;
 use versekit_core::telemetry::warnings::Limits;
 use versekit_core::theme::Scheme;
 
@@ -141,7 +142,7 @@ impl Drawing<'_> {
             value_tile_named(ui, self.scheme, entry, tile.own_label(), self.state, self.now, &self.limits);
         } else if let Some(control) = tile.control() {
             let status = control.status(self.state, self.now);
-            let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere };
+            let shown = control_tile::Shown { control, status, reach: Reach::Elsewhere, guard: tile.guard };
             let usual = control.name();
             control_tile::tile(ui, self.scheme, &shown, tile.own_label().unwrap_or(&usual), &tile.id());
         }
@@ -325,6 +326,9 @@ pub(super) fn window(
             ui.add_space(4.0);
             label_row(ui, scheme, &tile, &mut edited);
             size_row(ui, scheme, &mut edited);
+            if tile.control().is_some() {
+                guard_row(ui, scheme, &mut edited);
+            }
             let mut pinned = edited.pinned;
             if widgets::switch_row_help(ui, scheme, &t("tm_ed_fest"), &t("tm_ed_fest_h"), &mut pinned).changed() {
                 edited.pinned = pinned;
@@ -412,6 +416,20 @@ fn label_row(ui: &mut Ui, scheme: &Scheme, tile: &Tile, edited: &mut Tile) {
     if widgets::switch_row(ui, scheme, &t("tm_ed_zeigen"), &mut shown).changed() {
         edited.unlabelled = !shown;
     }
+}
+
+/// How a button is pressed, and what that means.
+fn guard_row(ui: &mut Ui, scheme: &Scheme, edited: &mut Tile) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(t("tm_druck")).color(color(scheme.sub)));
+    ui.horizontal_wrapped(|row| {
+        for guard in Guard::ALL {
+            row.selectable_value(&mut edited.guard, guard, t(guard.text_key()));
+        }
+    });
+    let meaning = t(&format!("{}_h", edited.guard.text_key()));
+    ui.label(RichText::new(meaning).small().color(color(scheme.sub)));
+    ui.add_space(4.0);
 }
 
 /// The exact size in cells.
