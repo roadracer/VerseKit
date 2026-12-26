@@ -259,6 +259,15 @@ pub fn screens_now() -> (Rect, Rect) {
     (primary, work)
 }
 
+/// What two windows say of the hold that takes the lock off: held or let go in any of them counts; `None` where no
+/// window shows the lock.
+fn both_unlocks(a: Option<(bool, bool)>, b: Option<(bool, bool)>) -> Option<(bool, bool)> {
+    match (a, b) {
+        (Some((held, free)), Some((also_held, also_free))) => Some((held || also_held, free || also_free)),
+        (one, other) => one.or(other),
+    }
+}
+
 pub fn work_at(x: i32, y: i32) -> Rect {
     screen::monitor_area(x, y, true).map_or_else(|| screens_now().1, Rect::from_area)
 }
@@ -597,6 +606,10 @@ pub struct OverlayApp {
     hint_window: hint_window::HintWindow,
     /// The tabs pulled out into windows of their own.
     pane_windows: Vec<pane_window::PaneWindow>,
+    /// The groups of the dashboard in windows of their own.
+    group_windows: Vec<pane_window::PaneWindow>,
+    /// The player places the windows of the groups.
+    placing_groups: bool,
     /// The memos over the game: a window of its own for each, never inside the overlay.
     sticky: memo_window::MemoWindows,
     /// The reader of the game telemetry, while the dashboard is on; it asks this switch before each connection.
@@ -2099,7 +2112,8 @@ impl OverlayApp {
             let (cx, cy) = (self.current.x + self.current.w / 2, self.current.y + self.current.h / 2);
             if let (Some(area), Some(work)) = (screen::monitor_area(cx, cy, false), screen::monitor_area(cx, cy, true))
             {
-                let others: Vec<Rect> = self.pane_windows.iter().map(|w| w.shown_rect()).collect();
+                let windows = self.pane_windows.iter().chain(&self.group_windows);
+                let others: Vec<Rect> = windows.map(|w| w.shown_rect()).collect();
                 self.move_visible(overlay::snapped_to(
                     self.current,
                     Rect::from_area(area),
@@ -2933,7 +2947,8 @@ impl OverlayApp {
         // The refinery jobs, then the jobs of the fabricator, in the same lines under the contracts.
         // The windows of the parts follow the settings; their content is drawn with the overlay's.
         let panes = self.settings.panes.clone();
-        let (dashboard, telemetry_lines, heading) = self.dashboard(&ctx);
+        let (mut dashboard, telemetry_lines, heading) = self.dashboard(&ctx);
+        let groups = self.take_group_windows(dashboard.as_mut());
         // Earned today and the balance of the log need no telemetry.
         let mut telemetry_lines = self.money_lines(telemetry_lines, Instant::now());
         // The helmet reminder stands with the warnings of the telemetry, but comes from the log: without the telemetry
@@ -2943,7 +2958,8 @@ impl OverlayApp {
         }
         // The compass shows only while the telemetry sends a heading (in a vehicle), its window too.
         self.sync_pane_windows(&panes, heading.is_some());
-        let windows_shown = !self.pane_windows.is_empty() && !self.waits_hidden() && !self.closed;
+        let windows_shown =
+            !(self.pane_windows.is_empty() && self.group_windows.is_empty()) && !self.waits_hidden() && !self.closed;
         let inside = panes.inside();
         let tab = panes.shown_tab().unwrap_or(versekit_core::overlay_tabs::Pane::Blueprints);
         let parts = if panes.tabs { view::Parts::only(tab) } else { view::Parts::of(&inside) };
@@ -3039,15 +3055,33 @@ impl OverlayApp {
         if windows_shown {
             let (movable, auto, overlay) = (!self.settings.click_through, self.settings.auto_through, self.current);
             let pointer_now = self.pointer_override.or_else(os::pointer);
-            let places: Vec<(versekit_core::overlay_tabs::Pane, Rect)> =
-                self.pane_windows.iter().map(|w| (w.pane(), w.shown_rect())).collect();
-            for window in &mut self.pane_windows {
-                let saved = panes.window(window.pane()).map_or(window.rect(), |w| w.rect);
+            type Part = (versekit_core::overlay_tabs::Pane, Option<u16>);
+            let part = |w: &pane_window::PaneWindow| -> Part { (w.pane(), w.group()) };
+            let places: Vec<(Part, Rect)> =
+                self.pane_windows.iter().chain(&self.group_windows).map(|w| (part(w), w.shown_rect())).collect();
+            for window in self.pane_windows.iter_mut().chain(&mut self.group_windows) {
+                let this = part(window);
+                let group = window.group().and_then(|number| groups.iter().find(|group| group.number == number));
+                let kept = window.group().map_or_else(|| panes.window(window.pane()), |number| panes.group(number));
+                let saved = kept.map_or(window.rect(), |w| w.rect);
                 // A window let go beside the overlay or another part lines up with it.
                 let mut others = vec![overlay];
-                others.extend(places.iter().filter(|(pane, _)| *pane != window.pane()).map(|(_, rect)| *rect));
-                let step = window.step(&ctx, &shown_view, saved, pointer_now, movable, auto, overlay, &others);
-                pane_steps.push((window.pane(), step));
+                others.extend(places.iter().filter(|(part, _)| *part != this).map(|(_, rect)| *rect));
+                let frame = view::GroupFrame {
+                    editing: self.placing_groups,
+                    pinned: group.is_some_and(|group| group.pinned),
+                    place: None,
+                };
+                let grouped;
+                let content = match group {
+                    Some(group) => {
+                        grouped = view::View { dashboard: Some(&group.board), ..shown_view };
+                        &grouped
+                    }
+                    None => &shown_view,
+                };
+                let step = window.step(&ctx, content, saved, pointer_now, movable, auto, overlay, &others, &frame);
+                pane_steps.push((this, step));
             }
         }
         if let Some(pane) = out.tab {
@@ -3056,27 +3090,39 @@ impl OverlayApp {
         if let Some(pane) = out.pull_out {
             self.pull_out(pane);
         }
-        for (pane, step) in pane_steps {
+        // The buttons of the ship stand in several windows: one click, one action, and one lock for all of them.
+        let mut clicked = (out.control, out.unlock, out.lock_on);
+        for ((pane, group), step) in pane_steps {
             if let Some(rect) = step.store {
                 let window = versekit_core::overlay_tabs::Window { rect, out: true };
-                let (key, value) = self.settings.panes.set_window(pane, window);
-                self.file_settings.panes.set_window(pane, window);
-                self.store(key, value);
+                self.keep_window(pane, group, window);
             }
             if step.put_back {
-                self.put_back(pane);
+                match group {
+                    None => self.put_back(pane),
+                    Some(number) => {
+                        if let Some(window) = self.settings.panes.group(number) {
+                            let back = versekit_core::overlay_tabs::Window { out: false, ..window };
+                            self.keep_window(pane, group, back);
+                        }
+                    }
+                }
+            }
+            if step.edit {
+                self.placing_groups = !self.placing_groups;
             }
             if let Some(index) = step.preset {
                 self.choose_preset(index);
             }
-            #[cfg(windows)]
-            self.control_clicked(&ctx, step.control, step.unlock, step.lock);
+            clicked = (clicked.0.or(step.control), both_unlocks(clicked.1, step.unlock), clicked.2 || step.lock);
         }
         if let Some(index) = out.preset {
             self.choose_preset(index);
         }
         #[cfg(windows)]
-        self.control_clicked(&ctx, out.control, out.unlock, out.lock_on);
+        self.control_clicked(&ctx, clicked.0, clicked.1, clicked.2);
+        #[cfg(not(windows))]
+        let _ = clicked;
         self.laid_out = true;
         self.channel_buttons = out.channel_buttons.clone();
         if let Some(yes) = out.channel_answer {
@@ -3208,6 +3254,47 @@ impl OverlayApp {
         for (pane, rect) in outside {
             if !self.pane_windows.iter().any(|w| w.pane() == pane) {
                 self.pane_windows.push(pane_window::PaneWindow::new(pane, rect));
+            }
+        }
+    }
+
+    /// The groups of the dashboard that stand in windows of their own, taken out of it, and a window for each. They go
+    /// with the preset: another tab shows its own.
+    fn take_group_windows(&mut self, dashboard: Option<&mut view::Dashboard>) -> Vec<view::GroupBoard> {
+        let panes = &self.settings.panes;
+        let out = |number: u16| panes.group(number).is_some_and(|window| window.out);
+        let groups = dashboard.map(|dashboard| dashboard.take_groups(&out)).unwrap_or_default();
+        self.group_windows.retain(|w| groups.iter().any(|group| Some(group.number) == w.group()));
+        for group in &groups {
+            if let Some(window) = self.settings.panes.group(group.number)
+                && !self.group_windows.iter().any(|w| w.group() == Some(group.number))
+            {
+                self.group_windows.push(pane_window::PaneWindow::of_group(group.number, window.rect));
+            }
+        }
+        if self.group_windows.is_empty() {
+            self.placing_groups = false;
+        }
+        groups
+    }
+
+    /// Keeps the place of the window of a part, or of a group of the dashboard.
+    fn keep_window(
+        &mut self,
+        pane: versekit_core::overlay_tabs::Pane,
+        group: Option<u16>,
+        window: versekit_core::overlay_tabs::Window,
+    ) {
+        match group {
+            None => {
+                let (key, value) = self.settings.panes.set_window(pane, window);
+                self.file_settings.panes.set_window(pane, window);
+                self.store(key, value);
+            }
+            Some(number) => {
+                let (key, value) = self.settings.panes.set_group(number, window);
+                self.file_settings.panes.set_group(number, window);
+                self.store(&key, value);
             }
         }
     }
@@ -4251,6 +4338,8 @@ impl OverlayApp {
             sticky: memo_window::MemoWindows::new(),
             hint_window: hint_window::HintWindow::new(),
             pane_windows: Vec::new(),
+            group_windows: Vec::new(),
+            placing_groups: false,
             telemetry: None,
             telemetry_allowed: Arc::new(AtomicBool::new(false)),
             telemetry_pace: Arc::default(),

@@ -589,6 +589,38 @@ pub fn snapped_to(r: Rect, screen: Rect, work: Rect, others: &[Rect]) -> Rect {
     held_inside(Rect { x: x.unwrap_or(r.x), y: y.unwrap_or(r.y), ..r }, screen)
 }
 
+/// The step the windows of the groups move and grow by while the player places them.
+pub const GRID: i32 = 8;
+
+/// The window `r` on the grid of the screen whose top left corner is at `origin`: its place and its size.
+pub fn on_grid(r: Rect, origin: (i32, i32)) -> Rect {
+    let step = |n: i32| n.div_euclid(GRID) * GRID + if n.rem_euclid(GRID) * 2 >= GRID { GRID } else { 0 };
+    Rect {
+        x: origin.0 + step(r.x - origin.0),
+        y: origin.1 + step(r.y - origin.1),
+        w: step(r.w).max(GRID),
+        h: step(r.h).max(GRID),
+    }
+}
+
+/// Where the window `r` shows on the screens there are now: where at least half of it lies on them, its own place;
+/// else wholly on the nearest one, no larger than that. So a window stays in sight when its screen is gone or gets
+/// smaller, and is back at its place when the screen is. Without screens to ask it stays.
+pub fn in_sight(r: Rect, screens: &[Rect]) -> Rect {
+    let seen: i64 = screens.iter().map(|screen| r.overlap_area(*screen)).sum();
+    if screens.is_empty() || seen * 2 >= i64::from(r.w) * i64::from(r.h) {
+        return r;
+    }
+    let far = |screen: &Rect| {
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        let across = i64::from((screen.x - x).max(x - screen.right()).max(0));
+        let down = i64::from((screen.y - y).max(y - screen.bottom()).max(0));
+        across * across + down * down
+    };
+    let Some(screen) = screens.iter().min_by_key(|screen| far(screen)) else { return r };
+    held_inside(Rect { w: r.w.min(screen.w), h: r.h.min(screen.h), ..r }, *screen)
+}
+
 /// A size limited to a work area with a 16 pixel margin (4.12 `groesse_begrenzen`).
 pub fn limit_size(w: i32, h: i32, work: Rect) -> (i32, i32) {
     (w.min(work.w - 16).max(1), h.min(work.h - 16).max(1))

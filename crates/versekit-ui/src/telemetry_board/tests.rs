@@ -1434,3 +1434,40 @@ fn a_board_with_groups_and_long_labels_keeps_its_layout() {
     }
     set_thread_language(Choice::De);
 }
+
+/// The window of a group over the game: switched on in the window of the tile it gets a number and a place, which the
+/// overlay reads; switched off it keeps the place.
+#[test]
+fn a_group_goes_into_a_window_of_its_own_and_back() {
+    use versekit_core::overlay_tabs::Panes;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let ctx = context();
+    let (mut board, folder) = stored_board("gruppe-fenster");
+    let paths = Paths::new(made_up_host(&folder));
+    board.card.on = false;
+    let at = board.board.add_own("Пульт").expect("room");
+    board.chosen = at;
+    board.board.presets[at].show("tempo");
+    let group = board.board.presets[at].put_in_group("tempo", None).expect("a group");
+    board.editing = Some(group.clone());
+    let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
+        events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
+        frame(&ctx, board, Vec::new());
+        frame(&ctx, board, Vec::new())
+    };
+    let nodes = show(&mut board, Vec::new());
+    let switch = |nodes: &[(Role, String, egui::Pos2)]| {
+        let wanted = t("tm_ed_fenster");
+        nodes.iter().find(|(role, label, _)| *role != Role::TextRun && *label == wanted).expect("the switch").2
+    };
+    let nodes = show(&mut board, click(switch(&nodes)));
+    let number = board.board.presets[at].tile(&group).expect("the group").window;
+    assert_eq!(number, 1);
+    let window = Panes::read(&paths).group(number).expect("a place");
+    assert!(window.out && window.rect.w >= 180);
+    show(&mut board, click(switch(&nodes)));
+    let back = Panes::read(&paths).group(number).expect("its place");
+    assert_eq!((back.out, back.rect), (false, window.rect));
+    set_thread_language(Choice::De);
+}

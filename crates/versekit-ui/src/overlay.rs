@@ -239,6 +239,55 @@ pub struct DashGroup {
     pub title: String,
     /// Only the title shows, until a click opens it.
     pub folded: bool,
+    /// The number of its window, 0 without one.
+    pub window: u16,
+    /// Its window does not move.
+    pub pinned: bool,
+}
+
+/// A group taken out of the dashboard into a window of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupBoard {
+    pub number: u16,
+    pub pinned: bool,
+    pub board: Dashboard,
+}
+
+impl Dashboard {
+    /// Takes the groups out whose window `out` says stands on the screen, each as a dashboard of its own. A group
+    /// without a tile to show has no window.
+    pub fn take_groups(&mut self, out: &dyn Fn(u16) -> bool) -> Vec<GroupBoard> {
+        let mut taken = Vec::new();
+        for (at, group) in self.groups.iter().enumerate().filter(|(_, group)| group.window > 0 && out(group.window)) {
+            let (mut inside, rest): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.tiles).into_iter().partition(|tile| tile.decor.group == Some(at));
+            self.tiles = rest;
+            if inside.is_empty() {
+                continue;
+            }
+            inside.iter_mut().for_each(|tile| tile.decor.group = Some(0));
+            let lock = self.lock.filter(|_| inside.iter().any(|tile| tile.control.is_some()));
+            let board = Dashboard {
+                chosen: self.chosen,
+                tiles: inside,
+                groups: vec![DashGroup { folded: false, ..group.clone() }],
+                waiting: self.waiting.clone(),
+                names: self.names,
+                rows: self.rows,
+                lock,
+                ..Dashboard::default()
+            };
+            taken.push(GroupBoard { number: group.window, pinned: group.pinned, board });
+        }
+        if !taken.is_empty() {
+            self.lock = self.lock.filter(|_| self.tiles.iter().any(|tile| tile.control.is_some()));
+            if self.tiles.is_empty() {
+                // All of it stands elsewhere: the dashboard is not empty, so it says nothing.
+                self.waiting.get_or_insert_with(String::new);
+            }
+        }
+        taken
+    }
 }
 
 /// The lock of the buttons, the same one the ship panel has.
@@ -454,6 +503,8 @@ pub struct Output {
     /// The window of a part alone: its head began a drag (the window moves), or its button puts it back.
     pub head_drag: bool,
     pub put_back: bool,
+    /// The window of a group: the player begins or ends placing the windows of the groups.
+    pub edit_groups: bool,
 }
 
 impl Output {
@@ -2189,6 +2240,82 @@ pub fn show_alone(ui: &mut Ui, view: &View, pane: Pane) -> Output {
     let grip = grip_rect(rect, BarSide::Top, (false, false));
     out.grip = Some(grip);
     grip_and_marks(ui, &alone, rect, grip, &mut out);
+    out
+}
+
+/// How the window of a group stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupFrame {
+    /// The player places the windows: they move and grow, and their buttons do nothing.
+    pub editing: bool,
+    /// This one stays where it is all the same.
+    pub pinned: bool,
+    /// Its place and size, said while it is held.
+    pub place: Option<String>,
+}
+
+/// A group of the dashboard in a window of its own. It moves and grows only while the player places the windows; the
+/// pencil under the pointer begins and ends that.
+pub fn show_group(ui: &mut Ui, view: &View, frame: &GroupFrame) -> Output {
+    let mut out = Output::default();
+    ui.ctx().data_mut(|d| d.insert_temp(hints_outside_id(), false));
+    let s = view.scheme;
+    let rect = ui.max_rect();
+    ui.style_mut().interaction.selectable_labels = false;
+    let line = if frame.editing { Stroke::new(2.0, color(s.accent)) } else { Stroke::new(1.0, color(s.line)) };
+    ui.painter().rect(rect, box_radius(s), with_alpha(s.bg, view.opacity), line, StrokeKind::Inside);
+    let moves = frame.editing && !frame.pinned;
+    let body = rect.shrink2(vec2(PAD, 4.0));
+    let alone = View {
+        parts: Parts::only(Pane::Dashboard),
+        tabs: None,
+        tab: Pane::Dashboard,
+        anchored: (false, false),
+        ..*view
+    };
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+    parts_body(&mut content, &alone, &mut out);
+    if frame.editing {
+        // The buttons do nothing now, and the ground is taken hold of through the tiles.
+        (out.control, out.unlock, out.lock_on) = (None, None, false);
+        if moves {
+            let cover = ui.interact(rect, ui.make_persistent_id("overlay-gruppe-decke"), Sense::drag());
+            if cover.drag_started() {
+                out.drag = Some(Drag::Move);
+                out.head_drag = true;
+            }
+            cover.on_hover_cursor(CursorIcon::Grab);
+        }
+    }
+    if ui.rect_contains_pointer(rect) || frame.editing {
+        let spot = |at: f32| {
+            let left = rect.right() - (BAR_BUTTON + 2.0) * (at + 1.0);
+            Rect::from_min_size(pos2(left, rect.top() + 2.0), Vec2::splat(BAR_BUTTON))
+        };
+        let button = |ui: &mut Ui, at: Rect, icon: &str, meaning: &str, out: &mut Output| {
+            ui.painter().rect_filled(at, crate::control_radius(s), color(s.bar));
+            bar_button(ui, at, icon, s.sub, s.accent, meaning, ("overlay-gruppe", icon), &mut out.hint).clicked()
+        };
+        let (icon, meaning) =
+            if frame.editing { ("check", t("ov_gruppe_fertig")) } else { ("pencil", t("ov_gruppe_ordnen")) };
+        out.edit_groups = button(ui, spot(0.0), icon, &meaning, &mut out);
+        if frame.editing {
+            out.put_back = button(ui, spot(1.0), "undo-2", &t("ov_gruppe_zurueck"), &mut out);
+        }
+    }
+    if moves {
+        let grip = grip_rect(rect, BarSide::Top, (false, false));
+        out.grip = Some(grip);
+        grip_and_marks(ui, &alone, rect, grip, &mut out);
+    }
+    if let Some(place) = &frame.place {
+        let font = TextStyle::Small.resolve(ui.style());
+        let laid = ui.painter().layout_no_wrap(place.clone(), font, color(s.fg));
+        let ground = Rect::from_min_size(rect.min + vec2(4.0, 4.0), laid.size() + vec2(8.0, 4.0));
+        ui.painter().rect_filled(ground, crate::control_radius(s), color(s.bar));
+        ui.painter().galley(ground.min + vec2(4.0, 2.0), laid, color(s.fg));
+        out.drawn.push(place.clone());
+    }
     out
 }
 
@@ -3936,6 +4063,92 @@ mod tests {
             assert_eq!(run(Vec::new()).tile_rects.len(), 1, "folded, rows {list}");
             click(title);
             assert_eq!(run(Vec::new()).tile_rects.len(), 3, "open again, rows {list}");
+        }
+        language::set_thread_language(language::Choice::De);
+    }
+
+    /// The window of a group: outside of placing its button acts once and nothing moves it; while the player places the
+    /// windows it moves, a pinned one does not, and no button acts. What stands in it leaves the dashboard.
+    #[test]
+    fn the_window_of_a_group_acts_or_moves_but_never_both() {
+        use crate::control_tile::{Reach, Shown as Button};
+        let _language = crate::language_lock();
+        language::set_thread_language(language::Choice::Ru);
+        let scheme = theme::by_id("original").expect("scheme");
+        let (rows, status) = (rows(), Message::Plain("Status".into()));
+        let control = versekit_core::telemetry::controls::of_key("@v_lights").expect("lights");
+        let mut whole = dashboard();
+        let count = whole.tiles.len();
+        whole.lock = Some(Lock { armed: true, can_unlock: true });
+        whole.groups = vec![
+            DashGroup { id: "+gruppe".into(), title: "Свет".into(), folded: true, window: 1, pinned: false },
+            DashGroup { id: "+gruppe#2".into(), title: "Тут".into(), folded: false, window: 2, pinned: false },
+        ];
+        let button = Some(Button { control, status: None, reach: Reach::Ready });
+        for group in 0..2 {
+            whole.tiles.push(DashTile {
+                control: button,
+                decor: Decor { group: Some(group), ..Decor::default() },
+                ..whole.tiles[0].clone()
+            });
+        }
+        let taken = whole.take_groups(&|number| number == 1);
+        assert_eq!((taken.len(), taken[0].number, whole.tiles.len()), (1, 1, count + 1));
+        assert!(whole.lock.is_some() && taken[0].board.lock.is_some(), "both have a button");
+        assert!(whole.clone().take_groups(&|_| false).is_empty());
+
+        let mut shown = view(scheme, &rows, &status, Shown::Open);
+        shown.dashboard = Some(&taken[0].board);
+        let size = vec2(240.0, 160.0);
+        for (editing, pinned) in [(false, false), (true, false), (true, true)] {
+            let how = GroupFrame { editing, pinned, place: None };
+            let ctx = egui::Context::default();
+            crate::install(&ctx);
+            crate::apply(&ctx, scheme);
+            let run = |events: Vec<egui::Event>| {
+                let mut out = Output::default();
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| out = show_group(ui, &shown, &how));
+                output.textures_delta.clear();
+                out
+            };
+            let press = |at: Pos2, pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            run(Vec::new());
+            let at = run(Vec::new()).tile_rects[0].center();
+            let steps = [vec![egui::Event::PointerMoved(at)], vec![press(at, true)], vec![press(at, false)], vec![]];
+            let told: Vec<_> = steps.into_iter().filter_map(|events| run(events).control).collect();
+            let expected: &[&str] = if editing { &[] } else { &["v_lights"] };
+            assert_eq!(told, expected, "editing {editing}");
+            // Pulled from the middle of a tile and from the ground.
+            let mut moved = false;
+            for from in [at, pos2(20.0, size.y - 8.0)] {
+                run(vec![egui::Event::PointerMoved(from)]);
+                moved |= run(vec![press(from, true)]).drag.is_some();
+                for step in 1..5 {
+                    moved |= run(vec![egui::Event::PointerMoved(from + vec2(step as f32 * 6.0, 0.0))]).drag.is_some();
+                }
+                assert_eq!(run(vec![press(from + vec2(24.0, 0.0), false)]).control, None, "a pull is no press");
+            }
+            assert_eq!(moved, editing && !pinned, "editing {editing}, pinned {pinned}");
+            // The pencil begins and ends the placing.
+            let pencil = pos2(size.x - BAR_BUTTON / 2.0 - 2.0, 2.0 + BAR_BUTTON / 2.0);
+            let steps = [
+                vec![egui::Event::PointerMoved(pencil)],
+                vec![],
+                vec![press(pencil, true)],
+                vec![press(pencil, false)],
+                vec![],
+            ];
+            assert_eq!(steps.into_iter().filter(|events| run(events.clone()).edit_groups).count(), 1);
         }
         language::set_thread_language(language::Choice::De);
     }

@@ -1530,3 +1530,21 @@ fn a_strange_list_of_tiles_is_read_without_harm() {
     let shields = preset.tile("schilde").expect("schilde");
     assert_eq!((shields.label.chars().count(), shields.cells, shields.pinned), (board::LABEL_MOST, (1, 1), false));
 }
+
+/// The number of the window of a group is its own: kept after a restart, not taken along by a copy, never shared.
+#[test]
+fn no_two_groups_share_a_window() {
+    let mut board = Board::shipped();
+    let own = board.add_own("Cockpit").expect("room");
+    assert_eq!(board.free_window(), 1);
+    let group = board.presets[own].add_group().expect("room");
+    board.presets[own].tile_mut(&group).expect("the group").window = 1;
+    let copy = board.presets[own].duplicate(&group).expect("a copy");
+    assert_eq!((board.presets[own].tile(&copy).expect("the copy").window, board.free_window()), (0, 2));
+    let mut again = Board::of_value(Some(&board.to_value()));
+    assert_eq!(again, board);
+    again.presets[own].tile_mut(&copy).expect("the copy").window = 1;
+    let read = Board::of_value(Some(&again.to_value()));
+    let windows: Vec<u16> = read.presets[own].tiles.iter().map(|tile| tile.window).collect();
+    assert_eq!(windows, [1, 0]);
+}
