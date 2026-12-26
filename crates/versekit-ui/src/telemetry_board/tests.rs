@@ -1453,13 +1453,14 @@ fn a_group_goes_into_a_window_of_its_own_and_back() {
     board.editing = Some(group.clone());
     let show = |board: &mut TelemetryBoard, events: Vec<egui::Event>| {
         events.into_iter().for_each(|event| drop(frame(&ctx, board, vec![event])));
-        frame(&ctx, board, Vec::new());
+        // The window finds its height and its place first.
+        (0..4).for_each(|_| drop(frame(&ctx, board, Vec::new())));
         frame(&ctx, board, Vec::new())
     };
     let nodes = show(&mut board, Vec::new());
     let switch = |nodes: &[(Role, String, egui::Pos2)]| {
         let wanted = t("tm_ed_fenster");
-        nodes.iter().find(|(role, label, _)| *role != Role::TextRun && *label == wanted).expect("the switch").2
+        nodes.iter().find(|(role, label, _)| *role == Role::CheckBox && *label == wanted).expect("the switch").2
     };
     let nodes = show(&mut board, click(switch(&nodes)));
     let number = board.board.presets[at].tile(&group).expect("the group").window;
@@ -1469,5 +1470,45 @@ fn a_group_goes_into_a_window_of_its_own_and_back() {
     show(&mut board, click(switch(&nodes)));
     let back = Panes::read(&paths).group(number).expect("its place");
     assert_eq!((back.out, back.rect), (false, window.rect));
+    set_thread_language(Choice::De);
+}
+
+/// A tile, a button and a group with a condition show while the game says it holds; without telemetry all stand there,
+/// none with a state.
+#[test]
+fn a_condition_hides_its_tile_while_the_game_says_otherwise() {
+    use versekit_core::telemetry::when::When;
+    let _guard = crate::language_lock();
+    set_thread_language(Choice::Ru);
+    let now = Instant::now();
+    let mut state = State::default();
+    for message in versekit_core::telemetry::sample::flying() {
+        state.take(&message, now);
+    }
+    let mut board = Board::shipped();
+    let at = board.add_own("Пульт").expect("room");
+    let preset = &mut board.presets[at];
+    preset.overlay = true;
+    for key in ["tempo", "@v_lights", "@v_toggle_landing_system", "schilde"] {
+        assert!(preset.show(key));
+    }
+    let group = preset.put_in_group("schilde", None).expect("a group");
+    for (id, when) in [("tempo", When::Foot), ("@v_lights", When::Seated), (group.as_str(), When::Landed)] {
+        preset.tile_mut(id).expect("a tile").when = when;
+    }
+    let board = Board::of_value(Some(&board.to_value()));
+    let shown = |state: &State, link, now| {
+        let dashboard = dashboard_of(&board, at, state, link, now, &Limits::default(), true);
+        let names: Vec<String> = dashboard.tiles.iter().map(|tile| tile.name.clone()).collect();
+        let told = dashboard.tiles.iter().filter(|t| t.control.is_some_and(|c| c.status.is_some())).count();
+        (names, dashboard.groups.len(), told)
+    };
+    let (names, groups, told) = shown(&state, Link::Reading, now);
+    assert_eq!((names.len(), groups, told), (2, 0, 2), "{names:?}");
+    let (names, groups, told) = shown(&state, Link::Waiting, now);
+    assert_eq!((names.len(), groups, told), (4, 1, 0), "{names:?}");
+    let later = now + versekit_core::telemetry::FRESH + std::time::Duration::from_millis(1);
+    let (names, _, told) = shown(&state, Link::Reading, later);
+    assert_eq!((names.len(), told), (1, 0), "old words neither show a tile nor tell a state: {names:?}");
     set_thread_language(Choice::De);
 }
