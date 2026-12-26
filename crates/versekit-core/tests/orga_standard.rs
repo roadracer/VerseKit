@@ -418,9 +418,11 @@ fn two_social_clients_share_a_party_without_warehouse_rights() {
         )
         .unwrap()
     };
-    call(&client_a, &mut a, json!({"action":"create","title":"Test"}));
-    let code = call(&client_a, &mut a, json!({"action":"invite"}))["invite"]["code"].clone();
-    call(&client_b, &mut b, json!({"action":"join","code":code}));
+    let room =
+        call(&client_a, &mut a, json!({"action":"create","title":"Test","expected_room":null}))["room"]["id"].clone();
+    assert!(room.is_string());
+    let code = call(&client_a, &mut a, json!({"action":"invite","expected_room":room}))["invite"]["code"].clone();
+    call(&client_b, &mut b, json!({"action":"join","code":code,"expected_room":null}));
     let group = call(&client_a, &mut a, Value::Null)["room"].clone();
     assert_eq!(group["members"].as_array().unwrap().len(), 2);
     let restored = client();
@@ -428,7 +430,7 @@ fn two_social_clients_share_a_party_without_warehouse_rights() {
     assert_eq!(other["id"], group["id"]);
     assert_eq!(other["members"].as_array().unwrap().len(), 2);
     assert_eq!(restored.org_stock(&mut b, now()).unwrap_err().status, 403);
-    call(&client_b, &mut b, json!({"action":"leave"}));
+    call(&client_b, &mut b, json!({"action":"leave","expected_room":room}));
     assert_eq!(call(&client_a, &mut a, Value::Null)["room"]["members"].as_array().unwrap().len(), 1);
-    assert!(call(&client_a, &mut a, json!({"action":"leave"}))["room"].is_null());
+    assert!(call(&client_a, &mut a, json!({"action":"leave","expected_room":room}))["room"].is_null());
 }
