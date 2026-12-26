@@ -18,7 +18,6 @@ try {
     $env:GIT_TERMINAL_PROMPT = '0'
     $source = Join-Path $Folder 'src'
     $program = Join-Path $Folder 'HoboKit.exe'
-    $sample = Join-Path $Folder 'HoboKit-sample.exe'
     $copy = Join-Path $Folder 'data'
     function Stop-Here($text) { Write-Output "FAILED: $text"; exit 1 }
 
@@ -33,7 +32,6 @@ try {
         $Folder = Join-Path $source "target/preview/$head"
         New-Item -ItemType Directory -Force -Path $Folder | Out-Null
         $program = Join-Path $Folder 'HoboKit.exe'
-        $sample = Join-Path $Folder 'HoboKit-sample.exe'
         $copy = Join-Path $Folder 'local-preview-data'
     } else {
         if (-not (Test-Path $source)) {
@@ -64,19 +62,16 @@ try {
     Push-Location $source
     cmd /c "cargo build --release --locked -p versekit-app 2>&1" | Select-Object -Last 3
     $code = $LASTEXITCODE
-    cmd /c "cargo build --release --locked -p versekit-ui --example vorschau 2>&1" | Select-Object -Last 3
-    $code = $code + $LASTEXITCODE
     Pop-Location
     if ($code) { Stop-Here 'build' }
 
     $built = Join-Path $env:CARGO_TARGET_DIR 'release\versekit.exe'
     if (-not (Test-Path $built)) { Stop-Here "no $built" }
 
-    if (Get-Process HoboKit, HoboKit-sample -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $program, $sample }) {
+    if (Get-Process HoboKit -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program }) {
         Stop-Here 'this preview is already running'
     }
     Copy-Item $built $program -Force -ErrorAction Stop
-    Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release\examples\vorschau.exe') $sample -Force -ErrorAction Stop
     # Every run owns a new data directory, including repeated previews of one commit.
     $copy = "$copy-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $copy -ErrorAction Stop | Out-Null
@@ -86,20 +81,17 @@ try {
     }
     Set-Content (Join-Path $Folder 'BUILD.txt') "$Branch $commit"
 
-    # The overlay first, as in an ordinary start; the second start asks it for the main window.
+    # Launch just the main window on the isolated copy. The simulator lives in Telemetry.
     $env:VERSEKIT_ORGA_ORDNER = Join-Path $copy 'main-orga'
-    $start = @{ FilePath = $program; ArgumentList = '--daten', "`"$copy`""; WorkingDirectory = $Folder }
-    Start-Process @start
-    Start-Sleep 5
-    Start-Process @start
-    # Without the game there is no telemetry and so no hologram: the same commit with sample telemetry beside it.
-    $env:VERSEKIT_ORGA_ORDNER = Join-Path $copy 'sample-orga'
-    Start-Process $sample -WorkingDirectory $Folder
-    Start-Sleep 8
-    $shown = Get-Process HoboKit, HoboKit-sample -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $program, $sample }
-    if (@($shown | Group-Object Path).Count -ne 2) { Stop-Here 'the program did not stay open' }
+    $shown = Start-Process -FilePath $program -ArgumentList '--hauptfenster', '--daten', "`"$copy`"" `
+        -WorkingDirectory $Folder -PassThru -ErrorAction Stop
+    for ($i = 0; $i -lt 60 -and -not $shown.HasExited -and $shown.MainWindowHandle -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 500
+        $shown.Refresh()
+    }
+    if ($shown.HasExited -or $shown.MainWindowHandle -eq [IntPtr]::Zero) { Stop-Here 'the main window did not open' }
     Write-Output "SHOWN $commit"
-    $shown | ForEach-Object { Write-Output "$($_.Id) $($_.MainWindowTitle)" }
+    Write-Output "$($shown.Id) $($shown.MainWindowTitle)"
 } finally {
     foreach ($name in $savedEnvironment.Keys) {
         if ($null -eq $savedEnvironment[$name]) {
