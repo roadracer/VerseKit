@@ -68,7 +68,7 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
             rect.center(),
             egui::Align2::CENTER_CENTER,
             label,
-            egui::FontId::proportional(11.0),
+            egui::TextStyle::Small.resolve(ui.style()),
             ui.visuals().weak_text_color(),
         )
     };
@@ -78,11 +78,11 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
             return;
         }
         solid::FleetTexture::Missing => {
-            status("Нет модели");
+            status(versekit_core::language::t("hk_party_no_model"));
             return;
         }
         solid::FleetTexture::Wait => {
-            status("Загрузка модели");
+            status(versekit_core::language::t("hk_party_load_model"));
             return;
         }
         solid::FleetTexture::Load => {}
@@ -130,8 +130,8 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
         }
     } else if model == draw::Model::Missing {
         solid::fleet_missing(&texture_key);
-        status("Нет модели");
+        status(versekit_core::language::t("hk_party_no_model"));
     } else {
-        status("Загрузка модели");
+        status(versekit_core::language::t("hk_party_load_model"));
     }
 }

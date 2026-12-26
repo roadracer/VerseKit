@@ -7645,7 +7645,7 @@ impl SamplePage {
                 let social = if demo { &mut self.demo_party } else { &mut self.operations };
                 social.panel(ui, panel, hub, demo, scheme.id);
             } else {
-                ui.label("Пати доступна в HoboSec");
+                ui.label(t("hk_party_available"));
             }
         };
         if let Some(target) = self.telemetry.show_desk(&mut inner, scheme, &mut party) {

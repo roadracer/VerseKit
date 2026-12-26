@@ -24,10 +24,11 @@ use super::*;
 
 #[test]
 fn party_location_checks_only_the_last_name() {
-    let path = format!("{} › Hurston › Lorville", "private parent ".repeat(20));
-    assert_eq!(party_text("ort", Reading::Text(path)).as_deref(), Some("Lorville"));
+    let destination = "Lorville";
+    let path = ["private parent ".repeat(20).as_str(), "Hurston", destination].join(" › ");
+    assert_eq!(party_text("ort", Reading::Text(path)).as_deref(), Some(destination));
     for last in ["x".repeat(121), "bad\nname".into()] {
-        assert!(party_text("ort", Reading::Text(format!("Parent › {last}"))).is_none());
+        assert!(party_text("ort", Reading::Text(["Parent", &last].join(" › "))).is_none());
     }
 }
 

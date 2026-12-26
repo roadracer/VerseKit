@@ -1,7 +1,22 @@
-// HoboKit — companion for Star Citizen.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::{Operations, Ui, Value, flag, list, live::Live, metrics_line, model_name, readings, role, txt};
+use versekit_core::language::{Arg, t, tf};
 
 struct Vessel<'a> {
     key: String,
@@ -120,15 +135,15 @@ fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> Stri
     if foot {
         "FPS".into()
     } else if seat == Some("turret") || m.is_some_and(|m| m["role"] == "gunner") {
-        "На турели".into()
+        t("hk_party_turret")
     } else if let Some(class) = m.and_then(|m| m["ship"].as_str()).or(class) {
         model_name(class)
     } else if seat == Some("vehicle") {
-        "Техника".into()
+        t("hk_party_vehicle")
     } else if seat == Some("ship") {
-        "Корабль".into()
+        t("sd_art_gelb")
     } else if !flag(member, "online") {
-        "Нет связи".into()
+        t("hk_party_no_contact")
     } else {
         "—".into()
     }
@@ -139,7 +154,7 @@ fn percent(value: Option<&Value>, field: &str) -> String {
 }
 
 fn row_text(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32, end: bool) {
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::TextStyle::Small.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap.max_width = rect.width().max(1.0);
     job.wrap.max_rows = 1;
@@ -149,10 +164,10 @@ fn row_text(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32, end: bo
 }
 
 const ALARMS: [(&str, &str, &str); 4] = [
-    ("hit", "Попадание", "Попадание по кораблю"),
-    ("missile", "Ракета", "Входящая ракетная угроза"),
-    ("radar", "Радар", "Предупреждение радара · возможен захват"),
-    ("injured", "Травма", "Активная травма участника"),
+    ("hit", "hk_party_hit", "hk_party_hit_detail"),
+    ("missile", "s_wr_art_missile", "hk_party_missile_detail"),
+    ("radar", "he_art_radar", "hk_party_radar_detail"),
+    ("injured", "hk_party_injured", "hk_party_injury_detail"),
 ];
 
 #[derive(Default, Copy, Clone)]
@@ -190,13 +205,13 @@ impl Alerts {
                     rect.min + egui::vec2(w * col as f32, row as f32 * 15.0),
                     egui::vec2(w, 15.0),
                 );
-                caption(ui, cell, label, 11.0, ui.visuals().warn_fg_color);
+                caption(ui, cell, &t(label), ui.visuals().warn_fg_color);
             }
         }
     }
 
     fn detail(self) -> String {
-        ALARMS.iter().zip(self.0).filter_map(|((_, _, name), on)| on.then_some(*name)).collect::<Vec<_>>().join(" · ")
+        ALARMS.iter().zip(self.0).filter_map(|((_, _, name), on)| on.then(|| t(name))).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -259,8 +274,9 @@ impl Formation {
     }
 }
 
-fn caption(ui: &Ui, rect: egui::Rect, text: &str, points: f32, color: egui::Color32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(points), color);
+fn caption(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color);
     job.wrap.max_width = rect.width().max(1.0);
     job.wrap.max_rows = 1;
     let galley = ui.painter().layout_job(job);
@@ -273,8 +289,14 @@ impl Operations {
         let members = list(room, "members");
         let ships = vessels(room, &self.live, demo);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Состав");
-            ui.small(format!("{} из {} на связи", members.iter().filter(|s| flag(s, "online")).count(), members.len()));
+            ui.strong(t("hk_party_roster"));
+            ui.small(tf(
+                "hk_party_online_count",
+                &[
+                    ("0", Arg::from(members.iter().filter(|s| flag(s, "online")).count())),
+                    ("1", Arg::from(members.len())),
+                ],
+            ));
         });
         let width = ui.available_width().max(222.0);
         let columns = [0.0, 0.235, 0.535, 0.687, 0.827, 1.0];
@@ -285,7 +307,11 @@ impl Operations {
             )
         };
         let (header, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
-        for (i, title) in ["Имя", "Статус", "Корп.", "Щит", "Здор."].iter().enumerate() {
+        for (i, title) in
+            [t("s_mu_sort_name"), t("status"), t("hk_party_hull_col"), t("kat_unter_schild"), t("hk_party_health_col")]
+                .iter()
+                .enumerate()
+        {
             row_text(ui, cell(header, i), title, ui.visuals().weak_text_color(), i >= 2);
         }
         let space = ui.spacing().item_spacing.y;
@@ -334,7 +360,10 @@ impl Operations {
                 alerts.paint(ui, area);
                 hover.on_hover_text(format!("{who} · {}", alerts.detail()));
             }
-            response.on_hover_text(format!("{who} · {status} · {}", if online { "На связи" } else { "Нет связи" }));
+            response.on_hover_text(format!(
+                "{who} · {status} · {}",
+                if online { t("hk_party_online") } else { t("hk_party_no_contact") }
+            ));
         }
         ui.spacing_mut().item_spacing.y = space;
     }
@@ -342,12 +371,12 @@ impl Operations {
     pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
         let ships = vessels(room, &self.live, demo);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(room["title"].as_str().unwrap_or("Голограмма пати"));
-            ui.small(format!("Корабли · {} · условная схема", ships.len()));
+            ui.strong(room["title"].as_str().unwrap_or(&t("hk_party_hologram")));
+            ui.small(tf("hk_party_ship_count", &[("0", Arg::from(ships.len()))]));
         });
         let objects = scene_objects(&ships, room, &self.live, demo);
         if objects.is_empty() {
-            ui.small("Нет данных о составе");
+            ui.small(t("hk_party_empty_roster"));
             return;
         }
         let index = objects.iter().position(|o| o.key == self.fleet_ship).unwrap_or(0);
@@ -402,10 +431,10 @@ impl Operations {
                     )
                 };
                 let color = if *key == self.fleet_ship { tint } else { ui.visuals().strong_text_color() };
-                caption(ui, label(0.0), title, 12.0, color);
-                caption(ui, label(15.0), crew, 10.0, ui.visuals().weak_text_color());
+                caption(ui, label(0.0), title, color);
+                caption(ui, label(15.0), crew, ui.visuals().weak_text_color());
                 if !place.is_empty() {
-                    caption(ui, label(30.0), place, 10.0, ui.visuals().text_color());
+                    caption(ui, label(30.0), place, ui.visuals().text_color());
                 }
                 alerts.paint(ui, label(if places { 45.0 } else { 30.0 }));
                 if ui
@@ -421,7 +450,7 @@ impl Operations {
 
     pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool, me: &str, cmd: &mut Option<Value>) {
         if let Some(v) = vessels(room, &self.live, demo).into_iter().find(|v| v.key == self.fleet_ship) {
-            ui.small("Выбранный корабль");
+            ui.small(t("hk_party_selected_ship"));
             ui.strong(model_name(v.class));
             let metrics = metrics_line(v.pilot, v.class, "");
             if !metrics.is_empty() {
@@ -433,7 +462,12 @@ impl Operations {
                     ui.label(name(s, m));
                     ui.small(role(m.and_then(|r| r["role"].as_str()).unwrap_or(txt(s, "role"))));
                     if room["leader"] == me && s["id"] != me {
-                        super::action(ui, "Исключить", cmd, serde_json::json!({"action":"kick","member":s["id"]}));
+                        super::action(
+                            ui,
+                            &t("hk_party_kick"),
+                            cmd,
+                            serde_json::json!({"action":"kick","member":s["id"]}),
+                        );
                     }
                 });
             }
@@ -442,7 +476,10 @@ impl Operations {
         {
             let m = readings(&self.live, room, id, demo);
             ui.strong(name(s, m));
-            ui.small(format!("{} · здоровье {}", member_status(s, m, None), percent(m, "health")));
+            ui.small(tf(
+                "hk_party_status_health",
+                &[("0", Arg::from(member_status(s, m, None))), ("1", Arg::from(percent(m, "health")))],
+            ));
         }
     }
 }
@@ -526,15 +563,20 @@ mod tests {
 
     #[test]
     fn member_status_uses_the_reported_seat_without_a_known_class() {
+        use versekit_core::language::{Choice, set_thread_language};
+        set_thread_language(Choice::Ru);
         let member = json!({"online":true});
         assert_eq!(member_status(&member, Some(&json!({"seat":"vehicle"})), None), "Техника");
         assert_eq!(member_status(&member, Some(&json!({"seat":"ship"})), None), "Корабль");
         assert_eq!(member_status(&member, None, None), "—");
         assert_eq!(member_status(&json!({"online":false}), None, None), "Нет связи");
+        set_thread_language(Choice::Auto);
     }
 
     #[test]
     fn unassigned_gunner_and_assigned_walker_each_have_one_personal_display() {
+        use versekit_core::language::{Choice, set_thread_language};
+        set_thread_language(Choice::Ru);
         let room = json!({"ships":{"assigned":"Gladius"},"members":[
             {"id":"a","name":"Walker","ship":"assigned"},{"id":"b","name":"Gunner"}],"preview_metrics":{
             "a":{"seat":"foot","health":84,"injured":true,"place":"Lorville"},
@@ -555,6 +597,7 @@ mod tests {
             ]
         );
         assert!(ships.iter().all(|v| v.crew.is_empty()));
+        set_thread_language(Choice::Auto);
     }
 
     #[test]

@@ -749,7 +749,8 @@ fn vitals_row(ui: &mut Ui, scheme: &Scheme, state: &State, now: Instant, limits:
     let shown = beats.map_or_else(|| "–".to_string(), |b| format!("{b:.0}"));
     let ink = color(scheme.fg);
     let name = ui.painter().layout_no_wrap(entry.name(), small.clone(), color(scheme.sub));
-    let value = ui.painter().layout_no_wrap(shown, crate::fonts::bold(crate::HEADING_SIZE * 1.35), ink);
+    let value =
+        ui.painter().layout_no_wrap(shown, crate::fonts::bold(egui::TextStyle::Heading.resolve(ui.style()).size), ink);
     let unit = ui.painter().layout_no_wrap("bpm".to_string(), small, color(scheme.sub));
     let top = rest.top() + ((rest.height() - name.size().y - value.size().y) / 2.0).max(0.0);
     let (line, bottom) = (top + name.size().y, top + name.size().y + value.size().y);

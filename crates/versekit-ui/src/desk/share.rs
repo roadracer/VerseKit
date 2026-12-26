@@ -190,11 +190,12 @@ impl Desk {
                         ui.separator();
                         ui.label(format!("{name} · {}", items.len()));
                         for item in items {
-                            let name = &item.def().name;
-                            if item.label() == name {
-                                ui.label(name.as_str());
+                            let kind = &item.def().name;
+                            let kind_label = super::words::tr(kind);
+                            if item.label() == kind {
+                                ui.label(kind_label.as_ref());
                             } else {
-                                ui.label(format!("{} · {}", item.label(), name));
+                                ui.label(format!("{} · {kind_label}", item.label()));
                             }
                         }
                     }

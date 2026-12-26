@@ -1,26 +1,38 @@
-// HoboKit — companion for Star Citizen.
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 HoboKit contributors
+//
 // SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Fixtures used exclusively by the explicitly labelled offline preview.
 use super::*;
 pub(super) fn snapshot() -> Value {
-    let t = now();
+    let time = now();
+    let ships: Value = serde_json::from_str(include_str!("sample_ships.json")).expect("party preview ships");
     let seat = |id: &str, ship: Option<&str>, r: &str, online: bool| {
         json!({
             "id":id,"name":id,"ship":ship,"role":r,"online":online,
-            "updated":t-100,"last_contact":if online{t}else{t-65},"place":null
+            "updated":time-100,"last_contact":if online{time}else{time-65},"place":null
         })
     };
     json!({
-        "me":"Mira","room":{"id":"example","title":"Группа Mira","leader":"Mira","open_invites":false,
+        "me":"Mira","room":{"id":"example","title":t("hk_party_mira_group"),"leader":"Mira","open_invites":false,
           "members":[seat("Mira",Some("a"),"pilot",true),seat("Arden",Some("b"),"pilot",true),seat("Vega",Some("b"),"gunner",true),seat("Nova",None,"",true),seat("Iris",Some("c"),"pilot",true),seat("Rook",None,"",true),seat("Vale",None,"",true),seat("Atlas",None,"",false)],
-          "ships":{"a":"C2 Hercules","b":"Hurricane","c":"Vulture"},
-          "preview_metrics":{"Mira":{"seat":"ship","health":100,"ship":"CRUS_Starlifter_C2","role":"pilot","shields":94,"hull":100,"place":"Orison","hit":true,"missile":true},
-          "Arden":{"seat":"ship","health":91,"ship":"ANVL_Hurricane","role":"pilot","shields":82,"hull":96,"speed":240,"place":"Yela"},
-          "Vega":{"seat":"turret","role":"gunner","health":75},"Iris":{"seat":"ship","health":100},"Rook":{"seat":"foot","health":64,"place":"Lorville","injured":true},"Vale":{"seat":"foot","health":100},"Nova":{"seat":"ship","health":83,"ship":"AEGS_Gladius","role":"pilot","shields":76,"hull":91,"radar":true}}},
+          "ships":ships["ships"], "preview_metrics":ships["preview_metrics"]},
         "invitations":[],"sent":[],
         "directory":[{"id":"Nova","name":"Nova","online":true},{"id":"Iris","name":"Iris","online":true},{"id":"Atlas","name":"Atlas","online":false}],
-        "listings":{"Nova":"Патруль у Crusader","Iris":"Разбор обломков","Atlas":"Грузовой рейс"},
-        "openings":{"Nova":{"role":"Пилот","ship":"Gladius","assembly":"Сейчас"},"Iris":{"role":"Оператор","ship":"Vulture","assembly":"Через 20 мин"},"Atlas":{"role":"Стрелок","ship":"Caterpillar","assembly":"Сейчас"}}
+        "listings":{"Nova":t("hk_party_patrol"),"Iris":t("hk_party_salvage"),"Atlas":t("hk_party_cargo_run")},
+        "openings":{"Nova":{"role":t("tm_c_pilot"),"ship":"Gladius","assembly":t("s_bc_k_jetzt")},"Iris":{"role":t("hk_party_operator"),"ship":"Vulture","assembly":t("hk_party_in_twenty")},"Atlas":{"role":t("tm_c_schuetze"),"ship":"Caterpillar","assembly":t("s_bc_k_jetzt")}}
     })
 }

@@ -1201,10 +1201,6 @@ const HEAD_GAP: f32 = 5.0;
 const GAUGE_TALL: f32 = 5.0;
 const GAUGE_SEGMENTS: usize = 10;
 const GAUGE_SEGMENT_GAP: f32 = 2.0;
-/// The writing of a value at most, in points, and its share of the height of the tile.
-const VALUE_MOST: f32 = 54.0;
-const VALUE_OF_HEIGHT: f32 = 0.27;
-const VALUE_OF_WIDE: f32 = 0.36;
 /// How much of a row of writing lies below its line (the tails of its letters).
 const TAIL_OF_ROW: f32 = 0.17;
 /// A tile at least this tall names the ends of its scale below the bar.
@@ -1524,7 +1520,6 @@ fn value_galley(
     reading: Option<&Reading>,
     (whole, short): (&str, &str),
     room: egui::Vec2,
-    most: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let size_of = |style: egui::TextStyle| style.resolve(ui.style()).size;
     let (heading, body) = (size_of(egui::TextStyle::Heading), size_of(egui::TextStyle::Body));
@@ -1541,7 +1536,7 @@ fn value_galley(
         let number_font = crate::fonts::bold(size);
         job.append(number, 0.0, format(number_font.clone(), scheme.fg));
         if !unit.is_empty() {
-            let unit_font = egui::FontId::new((size * 0.55).max(small.size), small.family.clone());
+            let unit_font = small.clone();
             // Raised by what the tails of the large writing reach deeper, so both stand on one line.
             let tall = |font: &egui::FontId| {
                 ui.painter().layout_no_wrap("0".to_string(), font.clone(), egui::Color32::WHITE).size().y
@@ -1554,12 +1549,11 @@ fn value_galley(
         job.wrap.max_width = f32::INFINITY;
         ui.painter().layout_job(job)
     };
-    let most = most.max(heading);
-    let large: Vec<f32> = (0..=4).map(|step| most + (heading - most) * step as f32 / 4.0).collect();
+    let large = [heading, body * crate::widgets::CARD_TITLE_SCALE];
     let tries = large
-        .iter()
-        .map(|size| (whole, *size))
-        .chain(large.iter().map(|size| (short, *size)))
+        .into_iter()
+        .map(|size| (whole, size))
+        .chain(large.into_iter().map(|size| (short, size)))
         .chain([(whole, body), (short, body)]);
     for (text, size) in tries {
         let laid = lay(text, size);
@@ -1625,20 +1619,18 @@ fn reading_tile_named(
     let mut head = named.as_ref().map_or(HEAD_ICON, |g| g.size().y.max(HEAD_ICON)) + TILE_GAP;
     let barred = gauge.is_some() && !compass && form != Form::Ring;
     let mut foot = if barred { GAUGE_TALL + TILE_GAP * 2.0 } else { 0.0 };
-    let value_in = |tall: f32, most: f32| {
+    let value_in = |tall: f32| {
         let forms = (whole_main.as_str(), short_main.as_str());
-        value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)), most)
+        value_galley(ui, scheme, entry, reading.as_ref(), forms, vec2(room.width(), tall.max(1.0)))
     };
-    let share = if rect.width() > rect.height() * 1.6 { VALUE_OF_WIDE } else { VALUE_OF_HEIGHT };
-    let most = if compass { 0.0 } else { (rect.height() * share).min(VALUE_MOST) };
-    let mut value = value_in(room.height() - head - foot, most);
+    let mut value = value_in(room.height() - head - foot);
     // A tile too low for all of them keeps the value: the name goes first, then the bar.
     if head + value.size().y + foot > room.height() {
         head = 0.0;
-        value = value_in(room.height() - foot, most);
+        value = value_in(room.height() - foot);
         if value.size().y + foot > room.height() {
             foot = 0.0;
-            value = value_in(room.height(), most);
+            value = value_in(room.height());
         }
     }
     if head > 0.0 {

@@ -1,0 +1,58 @@
+{
+  "ships": {
+    "a": "C2 Hercules",
+    "b": "Hurricane",
+    "c": "Vulture"
+  },
+  "preview_metrics": {
+    "Mira": {
+      "seat": "ship",
+      "health": 100,
+      "ship": "CRUS_Starlifter_C2",
+      "role": "pilot",
+      "shields": 94,
+      "hull": 100,
+      "place": "Orison",
+      "hit": true,
+      "missile": true
+    },
+    "Arden": {
+      "seat": "ship",
+      "health": 91,
+      "ship": "ANVL_Hurricane",
+      "role": "pilot",
+      "shields": 82,
+      "hull": 96,
+      "speed": 240,
+      "place": "Yela"
+    },
+    "Vega": {
+      "seat": "turret",
+      "role": "gunner",
+      "health": 75
+    },
+    "Iris": {
+      "seat": "ship",
+      "health": 100
+    },
+    "Rook": {
+      "seat": "foot",
+      "health": 64,
+      "place": "Lorville",
+      "injured": true
+    },
+    "Vale": {
+      "seat": "foot",
+      "health": 100
+    },
+    "Nova": {
+      "seat": "ship",
+      "health": 83,
+      "ship": "AEGS_Gladius",
+      "role": "pilot",
+      "shields": 76,
+      "hull": 91,
+      "radar": true
+    }
+  }
+}
