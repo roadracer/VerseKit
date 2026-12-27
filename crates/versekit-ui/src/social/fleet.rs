@@ -192,6 +192,7 @@ impl Alerts {
         ((width / 56.0) as usize).clamp(1, ALARMS.len())
     }
 
+    #[cfg(test)]
     fn height(self, width: f32) -> f32 {
         self.count().div_ceil(Self::columns(width)) as f32 * 15.0
     }
@@ -206,6 +207,52 @@ impl Alerts {
                     egui::vec2(w, 15.0),
                 );
                 caption(ui, cell, &t(label), ui.visuals().warn_fg_color);
+            }
+        }
+    }
+
+    fn effects(self, painter: &egui::Painter, pic: egui::Rect, phase: f32, shield: bool) {
+        let c = pic.center();
+        let r = pic.width().min(pic.height()) * 0.42;
+        let tint = egui::Color32::from_rgb;
+        if self.0[0] {
+            let color = if shield { tint(88, 209, 255) } else { tint(255, 137, 61) };
+            if shield {
+                painter.add(egui::Shape::ellipse_stroke(
+                    c,
+                    egui::vec2(r * 1.25, r) * (0.72 + phase * 0.28),
+                    egui::Stroke::new(2.0, color),
+                ));
+            } else {
+                for n in 0..8 {
+                    let dir = egui::Vec2::angled(n as f32 * std::f32::consts::TAU / 8.0);
+                    painter.line_segment(
+                        [c + dir * r * (0.2 + phase * 0.5), c + dir * r * (0.4 + phase * 0.6)],
+                        egui::Stroke::new(2.0, color),
+                    );
+                }
+            }
+        }
+        if self.0[2] {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    let corner = c + egui::vec2(x, y) * r * (1.0 - phase * 0.35);
+                    let stroke = egui::Stroke::new(2.0, tint(255, 188, 58));
+                    painter.line_segment([corner, corner - egui::vec2(x * r * 0.3, 0.0)], stroke);
+                    painter.line_segment([corner, corner - egui::vec2(0.0, y * r * 0.3)], stroke);
+                }
+            }
+        }
+        if self.0[1] {
+            let head = c + egui::vec2(r, -r) * (1.0 - phase);
+            painter.line_segment([head, head + egui::vec2(r, -r) * 0.45], egui::Stroke::new(2.0, tint(255, 108, 58)));
+            painter.circle_filled(head, 3.0, tint(255, 224, 145));
+        }
+        if self.0[3] {
+            let arm = r * (0.25 + phase * 0.16);
+            let stroke = egui::Stroke::new(3.0, tint(255, 93, 104));
+            for delta in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                painter.line_segment([c - delta, c + delta], stroke);
             }
         }
     }
@@ -352,14 +399,6 @@ impl Operations {
                 row_text(ui, line, place, ui.visuals().weak_text_color(), false);
                 hover.on_hover_text(format!("{who} · {place}"));
             }
-            let mut alerts = Alerts::default();
-            alerts.include(m);
-            if alerts.count() > 0 {
-                let (area, hover) =
-                    ui.allocate_exact_size(egui::vec2(width, alerts.height(width)), egui::Sense::hover());
-                alerts.paint(ui, area);
-                hover.on_hover_text(format!("{who} · {}", alerts.detail()));
-            }
             response.on_hover_text(format!(
                 "{who} · {status} · {}",
                 if online { t("hk_party_online") } else { t("hk_party_no_contact") }
@@ -409,13 +448,36 @@ impl Operations {
                 }
             }
             for (i, Object { key, class, title, crew, place, alerts, note }) in objects.iter().enumerate() {
-                let slot = layout.slot(i, area.min);
+                let mut slot = layout.slot(i, area.min);
+                let mut scale = 1.0;
+                let mut picture = layout.picture_size();
+                let reduced = versekit_core::motion::reduced();
+                if let Some((step, time)) = self.scene_frame
+                    && matches!(step, 1 | 10)
+                {
+                    let mut progress = if reduced { 1.0 } else { (time as f32 / 2.0).clamp(0.0, 1.0) };
+                    if step == 10 {
+                        progress = 1.0 - progress;
+                    }
+                    if i == 0 {
+                        let shift = (progress * 2.0).min(1.0);
+                        let solo = Formation::new(1, area.size(), max_alerts, places);
+                        let from = solo.slot(0, area.min);
+                        slot = egui::Rect::from_min_max(from.min.lerp(slot.min, shift), from.max.lerp(slot.max, shift));
+                        picture = solo.picture_size() * (1.0 - shift) + picture * shift;
+                    } else {
+                        scale = (progress * 2.0 - 1.0).max(0.0);
+                        if scale < 0.02 {
+                            continue;
+                        }
+                    }
+                }
                 if !ui.is_rect_visible(slot) {
                     continue;
                 }
-                let egui::Vec2 { x: w, y: h } = layout.picture_size();
+                let egui::Vec2 { x: w, y: h } = picture;
                 let at = slot.center() - egui::vec2(0.0, 15.0 + layout.alert_space * 0.5);
-                let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
+                let pic = egui::Rect::from_center_size(at, egui::vec2(w, h) * scale);
                 if self.fleet_ship == *key {
                     painter.add(egui::Shape::ellipse_stroke(
                         pic.center() + egui::vec2(0.0, h * 0.22),
@@ -423,7 +485,27 @@ impl Operations {
                         egui::Stroke::new(1.2, tint),
                     ));
                 }
-                crate::desk::fleet_picture(ui, pic, key, *class, theme);
+                let clock = self.scene_frame.map_or_else(|| ui.input(|s| s.time), |(_, time)| time);
+                let phase = if reduced { 0.5 } else { (clock * 1.4).fract() as f32 };
+                let level = if reduced { 1.0 } else { 0.62 + 0.38 * (clock * 6.0).cos() };
+                let damage = if alerts.0[0] && class.is_some() {
+                    if self.scene_frame.is_some_and(|(step, _)| step == 2) {
+                        Some(crate::desk::FleetDamage::Shield(level))
+                    } else {
+                        Some(crate::desk::FleetDamage::Hull(level))
+                    }
+                } else if alerts.0[3] && class.is_none() && self.scene_frame.is_some_and(|(step, _)| step == 8) {
+                    Some(crate::desk::FleetDamage::SimulatedArm(level))
+                } else {
+                    None
+                };
+                crate::desk::fleet_picture(ui, pic, key, *class, theme, damage);
+                if alerts.count() > 0 {
+                    if !reduced && self.scene_frame.is_none() {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    alerts.effects(&painter, pic, phase, self.scene_frame.is_some_and(|(step, _)| step == 2));
+                }
                 let label = |offset| {
                     egui::Rect::from_min_size(
                         egui::pos2(slot.left(), pic.bottom() + offset),

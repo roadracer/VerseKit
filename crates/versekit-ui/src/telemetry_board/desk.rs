@@ -26,7 +26,7 @@ impl TelemetryBoard {
         &mut self,
         ui: &mut Ui,
         scheme: &Scheme,
-        party: &mut dyn FnMut(&mut Ui, &str, bool),
+        party: &mut crate::desk::PartyPanel<'_>,
     ) -> Option<&'static str> {
         self.start(ui.ctx());
         let (state, link) = self.snapshot();

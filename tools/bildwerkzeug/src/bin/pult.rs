@@ -111,6 +111,10 @@ fn whole(dir: &str, clicks: &str) {
 }
 
 fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk> {
+    let party_time = std::env::var("PULT_PARTY_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0);
     let state = create_render_state(default_wgpu_setup(), egui_wgpu::RendererOptions::default());
     versekit_ui::desk::remember(Some(&state));
     Harness::builder()
@@ -127,7 +131,14 @@ fn window(size: egui::Vec2, scheme: String, desk: Desk) -> Harness<'static, Desk
                 let room = ui.ctx().content_rect();
                 let mut whole = ui.new_child(egui::UiBuilder::new().max_rect(room));
                 whole.set_clip_rect(room);
-                desk.show(&mut whole, &feed, &mut |_, _, _| {});
+                desk.show(&mut whole, &feed, &mut |ui, panel, _, frame| {
+                    versekit_ui::desk::preview_party(
+                        ui,
+                        panel,
+                        frame.map(|(step, time)| (step, party_time.unwrap_or(time))),
+                        &scheme,
+                    )
+                });
             },
             desk,
         )

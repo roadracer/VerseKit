@@ -68,7 +68,7 @@ fn of(desk: Desk) -> Drill {
                 let body = Body::default();
                 let live = seen.live.then_some((seen.telemetry.as_ref().unwrap_or(&state), &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _| {
+                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _, _| {
                     ui.label(format!("party-body-{panel}"));
                 }));
             },

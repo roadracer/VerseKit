@@ -277,10 +277,10 @@ impl Desk {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
-    pub(super) fn boxes(&mut self, ctx: &Context, env: &Env, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
+    pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
         self.answered(env);
         if self.panel.open && self.sim.on {
-            self.sim_box(ctx, env, party);
+            self.sim_box(ctx, env);
         }
         match std::mem::replace(&mut self.pop, Pop::None) {
             Pop::None => {}
@@ -731,7 +731,7 @@ impl Desk {
 
     // The simulator.
 
-    fn sim_box(&mut self, ctx: &Context, env: &Env, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
+    fn sim_box(&mut self, ctx: &Context, env: &Env) {
         let t = &env.tints;
         let height = if self.panel.fold {
             44.0
@@ -794,12 +794,8 @@ impl Desk {
             ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
                 let top = ui.cursor().min;
                 let bottom = self.sim_rows(ui, env, top + vec2(14.0, 10.0));
-                ui.allocate_rect(
-                    Rect::from_min_size(top, vec2(ui.max_rect().width(), bottom + 8.0 - top.y)),
-                    Sense::hover(),
-                );
-                ui.collapsing(versekit_core::language::t("hk_party_sim"), |ui| party(ui, "partySimulator", true));
-                end = ui.min_rect().bottom() + 8.0 - top.y;
+                end = bottom + 14.0 - top.y;
+                ui.allocate_rect(Rect::from_min_size(top, vec2(ui.max_rect().width(), end)), Sense::hover());
             });
         });
         if !self.panel.fold && end > 0.0 && (self.panel.height - end - 44.0).abs() > 0.5 {
@@ -886,7 +882,9 @@ impl Desk {
             ui.allocate_rect(Rect::from_min_size(top, vec2(348.0, steps.len() as f32 * 27.0 - 1.0)), Sense::hover());
         });
         chips.y += tall + 9.0;
-        self.sim_events(ui, &mut chips);
+        if self.sim.scene().id != "party" {
+            self.sim_events(ui, &mut chips);
+        }
         let scene = self.sim.scene();
         let there = self.tabs.saved.tabs.iter().position(|tab| tab.kind == scene.tab);
         if self.tabs.tab().kind != scene.tab

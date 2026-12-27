@@ -7621,10 +7621,13 @@ impl SamplePage {
         let mut inner = page.new_child(egui::UiBuilder::new().max_rect(room));
         let preview = !self.real();
         let hub = self.orgs.hub();
-        let mut party = |ui: &mut egui::Ui, panel: &str, simulated: bool| {
+        let mut party = |ui: &mut egui::Ui, panel: &str, simulated: bool, frame: Option<(usize, f64)>| {
             let demo = preview || simulated;
             if demo || self.hobosec {
                 let social = if demo { &mut self.demo_party } else { &mut self.operations };
+                if demo {
+                    social.preview_frame(frame);
+                }
                 social.panel(ui, panel, hub, demo, scheme.id);
             } else {
                 ui.label(t("hk_party_available"));

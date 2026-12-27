@@ -38,7 +38,7 @@ pub struct Operations {
     location_opted_out: bool,
     preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
-    sim_member: String,
+    scene_frame: Option<(usize, f64)>,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
     next: Option<Instant>,
@@ -251,10 +251,6 @@ impl Operations {
         if demo && self.data.is_null() {
             self.data = sample::snapshot();
             self.selected = "Nova".into();
-        }
-        if demo && panel == "partySimulator" {
-            self.simulator(ui);
-            return;
         }
         if demo {
             ui.small(t("hk_party_demo"));
@@ -548,5 +544,16 @@ mod tests {
         assert!(restarted.opted_out && restarted.location_opted_out);
         assert!(!std::fs::read_to_string(paths.settings_file()).unwrap().contains("first-member"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)>, scheme: &str) {
+    let mut ops = Operations::default();
+    ops.preview_frame(frame);
+    let room = if ops.data.is_null() { sample::snapshot()["room"].clone() } else { ops.data["room"].take() };
+    match panel {
+        "partyRoster" => ops.roster(ui, &room, true),
+        "partyScene" => ops.fleet_map(ui, &room, scheme, true),
+        _ => {}
     }
 }

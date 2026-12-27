@@ -382,7 +382,7 @@ impl Desk {
         })
     }
 
-    pub fn show(&mut self, ui: &mut Ui, feed: &Feed, party: &mut dyn FnMut(&mut Ui, &str, bool)) -> Option<Asked> {
+    pub fn show(&mut self, ui: &mut Ui, feed: &Feed, party: &mut crate::desk::PartyPanel<'_>) -> Option<Asked> {
         let page = ui.available_rect_before_wrap();
         ui.advance_cursor_after_rect(page);
         let colors = Colors::of(feed.scheme);
@@ -412,7 +412,7 @@ impl Desk {
         self.keys(&ctx, &env);
         self.canvas(ui, &env, fast, party);
         self.top(ui, &env);
-        self.boxes(&ctx, &env, party);
+        self.boxes(&ctx, &env);
         self.toast(&ctx, &env);
         if self.hold.is_some() || !matches!(self.drag, Drag::None) {
             ctx.request_repaint();
@@ -568,6 +568,13 @@ impl Desk {
             self.tabs.tab_mut().vw.remove(kind);
         }
         if self.tabs.choose(at) {
+            if self.sim.on
+                && self.tabs.tab().kind == "party"
+                && self.sim.scene().id != "party"
+                && let Some(scene) = super::state::data().scenes.iter().position(|s| s.id == "party")
+            {
+                self.sim.set_scene(scene, 0, &mut self.watch);
+            }
             self.pop = Pop::None;
             self.quiet = now + 250.0;
         }
@@ -669,6 +676,11 @@ impl Desk {
     pub(super) fn start_sim(&mut self) {
         if !self.sim.on {
             self.sim.on = true;
+            if self.tabs.tab().kind == "party"
+                && let Some(scene) = super::state::data().scenes.iter().position(|s| s.id == "party")
+            {
+                self.sim.set_scene(scene, 0, &mut self.watch);
+            }
             self.pending.clear();
             self.watch = Watch::default();
             self.trails.clear();
@@ -679,7 +691,7 @@ impl Desk {
 
     // The elements.
 
-    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>, party: &mut dyn FnMut(&mut Ui, &str, bool)) {
+    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>, party: &mut crate::desk::PartyPanel<'_>) {
         let painter = ui.painter_at(env.canvas);
         let ctx = ui.ctx().clone();
         let items: Vec<Item> = self.tabs.list().to_vec();
@@ -745,7 +757,13 @@ impl Desk {
                             panel.set_clip_rect(rect.intersect(ui.clip_rect()));
                             egui::Frame::group(panel.style()).show(&mut panel, |ui| {
                                 ui.set_min_size(ui.available_size());
-                                party(ui, &it.t, self.sim.on);
+                                party(
+                                    ui,
+                                    &it.t,
+                                    self.sim.on,
+                                    (self.sim.on && self.sim.scene().id == "party")
+                                        .then_some((self.sim.step, self.sim.t)),
+                                );
                             });
                         }
                     } else {
