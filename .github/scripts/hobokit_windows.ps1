@@ -31,7 +31,7 @@ if ((Get-FileHash -LiteralPath $payloadExe).Hash -cne (Get-FileHash -LiteralPath
 # stays small: the program fetches them itself where they are missing.
 $models = Get-Content -LiteralPath 'crates/versekit-core/hobokit-models.json' -Raw | ConvertFrom-Json
 $pack = Join-Path $stage $models.asset
-Invoke-WebRequest -Uri "https://github.com/roadracer/VerseKit/releases/download/$($models.tag)/$($models.asset)" -OutFile $pack
+Invoke-WebRequest -Uri "https://github.com/adsyde/HoboKit-Models/releases/download/$($models.tag)/$($models.asset)" -OutFile $pack
 python -B tools/hobokit-release/models.py unpack $pack (Join-Path $payload 'holo')
 Remove-Item -LiteralPath $pack
 
