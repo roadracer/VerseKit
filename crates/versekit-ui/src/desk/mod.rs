@@ -47,7 +47,8 @@ pub use tabs::SETTING;
 pub(crate) enum FleetDamage {
     Shield(f64),
     Hull(f64),
-    SimulatedArm(f64),
+    Injury(f64),
+    SimulatedWounds(f64, f64),
 }
 
 /// Draw one stationary, identified ship using the same mesh and projection as the desk.
@@ -135,17 +136,22 @@ pub(crate) fn fleet_picture(
         let mut colors = draw::Colors::of(theme);
         match damage {
             Some(FleetDamage::Shield(level)) => {
-                mesh.sides = 4;
-                mesh.flash = [level, 0.0, level * 0.4, 0.0];
-                colors.bad = "#62dfff".into();
+                mesh.sides = 2;
+                mesh.flash = [level, 0.0, 0.0, 0.0];
+                colors.bad = "#ff2844".into();
             }
             Some(FleetDamage::Hull(level)) => {
                 mesh.sides = 4;
                 mesh.heat = [level; 4];
             }
-            Some(FleetDamage::SimulatedArm(level)) => {
+            Some(FleetDamage::Injury(level)) => {
                 mesh.sides = 6;
-                mesh.parts[2] = [level, level * 0.18, level * 0.08];
+                mesh.parts = [[level, level * 0.18, level * 0.08]; 6];
+            }
+            Some(FleetDamage::SimulatedWounds(arm, leg)) => {
+                mesh.sides = 6;
+                mesh.parts[2] = [arm, arm * 0.18, arm * 0.08];
+                mesh.parts[5] = [leg, leg * 0.60, leg * 0.03];
             }
             None => {}
         }
@@ -170,3 +176,8 @@ pub fn preview_party(ui: &mut egui::Ui, panel: &str, frame: Option<(usize, f64)>
 
 /// Paints a party panel with the simulator step and elapsed seconds when selected.
 pub type PartyPanel<'a> = dyn FnMut(&mut egui::Ui, &str, bool, Option<(usize, f64)>) + 'a;
+
+pub(crate) fn patrol_elapsed(step: usize, time: f64) -> f64 {
+    let scene = state::data().scenes.iter().find(|s| s.id == "party").expect("party scene");
+    scene.steps.iter().take(step).map(|s| s.dur).sum::<f64>() + time
+}

@@ -279,7 +279,10 @@ impl Desk {
 
     pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
         self.answered(env);
-        if self.panel.open && self.sim.on {
+        if self.panel.open
+            && self.sim.on
+            && !(self.sim.scene().id == "party" && self.tabs.list().iter().any(|i| i.t == "partyManage"))
+        {
             self.sim_box(ctx, env);
         }
         match std::mem::replace(&mut self.pop, Pop::None) {

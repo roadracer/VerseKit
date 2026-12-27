@@ -122,6 +122,22 @@ fn pass(drill: &mut Drill, seconds: f64) {
 }
 
 #[test]
+fn patrol_panel_steps_and_playback_are_clickable_without_sending_game_actions() {
+    let mut scene = Desk::new(None, false);
+    scene.pose(4, false, "party", 0);
+    let mut drill = of(scene);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_next"));
+    assert_eq!(drill.state().desk.sim.step, 1);
+    click_on(&mut drill, &format!("03  {}", versekit_core::language::t("hk_patrol_step_shields")));
+    assert_eq!(drill.state().desk.sim.step, 2);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_play"));
+    assert!(drill.state().desk.sim.play);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_play"));
+    assert!(!drill.state().desk.sim.play);
+    assert!(drill.state().asked.is_empty());
+}
+
+#[test]
 fn party_editor_exposes_only_layout_controls() {
     let mut drill = desk(&["partyManage"]);
     assert!(drill.query_all_by_label("party-body-partyManage").next().is_some());

@@ -52,61 +52,64 @@ impl Operations {
             self.data = snapshot();
             return;
         };
-        let progress = (time / 3.0).clamp(0.0, 1.0);
-        let room = &mut self.data["room"];
-        if !room["members"].is_array() {
+        let t = crate::desk::patrol_elapsed(step, time);
+        if self.data.is_null() {
             self.data = snapshot();
         }
         let room = &mut self.data["room"];
-        let mut members = vec![json!({"id":"Mira","name":"Mira","online":true,"ship":"a","role":"pilot"})];
-        room["ships"] = json!({"a":SHIPS["ships"]["a"]});
-        let mut mira = SHIPS["preview_metrics"]["Mira"].clone();
-        mira["hit"] = json!(false);
-        mira["missile"] = json!(false);
-        room["preview_metrics"] = json!({"Mira":mira});
-        if (1..=10).contains(&step) {
-            let seat = match step {
-                6 => "turret",
-                7 | 8 => "foot",
-                _ => "ship",
-            };
-            let aboard = seat != "foot";
-            let online = step < 9;
-            members.push(json!({"id":"Nova","name":"Nova","online":online}));
-            if !online {
-                members[1]["ship"] = json!("b");
-                room["ships"]["b"] = json!(model_name(txt(&SHIPS["preview_metrics"]["Nova"], "ship")));
-            }
-            if online {
-                let mut m = json!({"seat":seat,"health":100,"place":"Yela"});
-                if aboard {
-                    let ship = &SHIPS["preview_metrics"]["Nova"]["ship"];
-                    m["ship"] = ship.clone();
-                    m["role"] = json!(if seat == "turret" { "gunner" } else { "pilot" });
-                    members[1]["ship"] = json!("b");
-                    room["ships"]["b"] = json!(model_name(ship.as_str().unwrap_or_default()));
-                    let value = |event: usize, loss: f64| {
-                        if step < event {
-                            100
-                        } else if step == event {
-                            (100.0 - progress * loss).round() as u64
-                        } else {
-                            100 - loss as u64
-                        }
-                    };
-                    m["shields"] = json!(value(2, 65.0));
-                    m["hull"] = json!(value(3, 40.0));
-                    m["hit"] = json!(matches!(step, 2 | 3));
-                    m["radar"] = json!(step == 4);
-                    m["missile"] = json!(step == 5);
-                } else if step == 8 {
-                    m["health"] = json!((100.0 - 55.0 * progress).round() as u64);
-                    m["injured"] = json!(true);
-                }
-                room["preview_metrics"]["Nova"] = m;
-            }
+        let phase = |at: f64, d: f64| {
+            let f = ((t - at) / d).clamp(0.0, 1.0);
+            f * f * (3.0 - 2.0 * f)
+        };
+        let hit = |at, loss| loss * phase(at, 0.32);
+        let heal = phase(46.0, 2.4);
+        let recover = |v: f64| (v + (100.0 - v) * heal).round() as u64;
+        let flash = |at: f64| if t >= at { (-(t - at) * 2.65).exp() } else { 0.0 };
+        let shield_flash = flash(6.32).max(flash(7.7)).max(flash(9.26));
+        let hull_flash = flash(11.25).max(flash(12.9)).max(flash(14.55));
+        let foot = (28.0..48.8).contains(&t);
+        let ship = |id: &str, place: &str, front: u64, rear: u64, hull: u64, hp: u64| {
+            json!({
+                "ship":SHIPS["preview_metrics"][id]["ship"],"seat":"ship","role":"pilot","place":place,
+                "front":front,"rear":rear,"shields":(front+rear).div_ceil(2),"hull":hull,"health":hp
+            })
+        };
+        let mut nova = ship(
+            "Nova",
+            "Yela",
+            recover(100.0 - hit(6.32, 32.0) - hit(7.7, 39.0) - hit(9.26, 29.0)),
+            recover(100.0 - hit(9.26, 22.0)),
+            recover(100.0 - hit(11.25, 18.0) - hit(12.9, 19.0) - hit(14.55, 9.0)),
+            100,
+        );
+        if foot {
+            nova = json!({"seat":"foot","place":SHIPS["surface_place"],"health":recover(100.0-hit(32.12,23.0)-hit(36.15,25.0)),
+                "leg":phase(32.12,0.32)*(1.0-heal),"arm":phase(36.15,0.32)*(1.0-heal)});
+        } else {
+            nova["impact"] = json!(hull_flash);
+            nova["shield_hit"] = json!(shield_flash);
+            nova["hit"] = json!(shield_flash + hull_flash > 0.13);
+            nova["radar"] = json!((16.0..20.0).contains(&t));
+            nova["missile"] = json!((20.0..25.0).contains(&t));
         }
+        let seat = |id: &str, online| json!({"id":id,"name":id,"online":online});
+        let mut members = vec![seat("Mira", true), seat("Nova", true), seat("Rook", true)];
+        let mut metrics = json!({"Mira":ship("Mira","Orison",100,88,100,100),"Nova":nova,"Rook":{"seat":"foot","place":"Lorville","health":100}});
+        if (2.5..45.15).contains(&t) {
+            members.push(seat("Arden", t < 40.0));
+            let mut arden = ship("Arden", "Daymar", 92, 72, 96, 91);
+            if (25.0..28.0).contains(&t) {
+                arden["seat"] = json!("turret");
+                arden["role"] = json!("gunner");
+            }
+            if t >= 40.0 {
+                arden = json!({"last_model":SHIPS["preview_metrics"]["Arden"]["ship"]});
+            }
+            metrics["Arden"] = arden;
+        }
+        room["ships"] = json!({});
         room["members"] = json!(members);
+        room["preview_metrics"] = metrics;
     }
 }
 
@@ -114,17 +117,24 @@ impl Operations {
 mod tests {
     use super::*;
     #[test]
-    fn native_party_scene_seeks_and_repeats_without_carrying_damage() {
+    fn patrol_seeks_across_independent_shields_wounds_departure_and_recovery() {
         let mut ops = Operations::default();
-        for (step, field, end) in [(2, "shields", 35), (3, "hull", 60), (8, "health", 45)] {
-            ops.preview_frame(Some((step, 3.0)));
-            assert_eq!(ops.data["room"]["preview_metrics"]["Nova"][field], end);
-            ops.preview_frame(Some((step, 0.0)));
-            assert_eq!(ops.data["room"]["preview_metrics"]["Nova"][field], 100);
+        for (step, time, count, hp) in
+            [(0, 0.0, 3, 100), (2, 2.1, 4, 100), (9, 1.0, 4, 52), (11, 3.0, 3, 52), (12, 4.0, 3, 100)]
+        {
+            ops.preview_frame(Some((step, time)));
+            let room = &ops.data["room"];
+            assert_eq!(list(room, "members").len(), count);
+            let nova = &room["preview_metrics"]["Nova"];
+            assert_eq!(nova["health"], hp);
+            if step == 2 {
+                assert_eq!(nova["front"], 29);
+                assert_eq!(nova["rear"], 100);
+            }
+            if step == 9 {
+                assert_eq!(nova["arm"], 1.0);
+                assert_eq!(nova["leg"], 1.0);
+            }
         }
-        ops.preview_frame(Some((9, 0.0)));
-        assert_eq!(ops.data["room"]["members"][1]["online"], false);
-        ops.preview_frame(Some((11, 0.0)));
-        assert_eq!(ops.data["room"]["members"].as_array().unwrap().len(), 1);
     }
 }

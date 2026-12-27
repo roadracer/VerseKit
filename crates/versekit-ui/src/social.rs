@@ -27,6 +27,7 @@ use versekit_core::orgstd::{
 
 mod fleet;
 mod live;
+mod patrol;
 mod sample;
 const TABS: [&str; 3] = ["s_js_gruppe", "hk_party_friends", "hk_party_find_group"];
 
@@ -38,6 +39,7 @@ pub struct Operations {
     location_opted_out: bool,
     preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
+    patrol_focus: String,
     scene_frame: Option<(usize, f64)>,
     account: Option<(String, u64)>,
     pending: Option<Receiver<Result<Value, OrgError>>>,
@@ -252,7 +254,7 @@ impl Operations {
             self.data = sample::snapshot();
             self.selected = "Nova".into();
         }
-        if demo {
+        if demo && self.scene_frame.is_none() {
             ui.small(t("hk_party_demo"));
         }
         let snapshot = std::mem::take(&mut self.data);
@@ -549,6 +551,8 @@ mod tests {
 
 pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)>, scheme: &str) {
     let mut ops = Operations::default();
+    let focus_id = egui::Id::unique("party-screenshot-focus");
+    ops.patrol_focus = ui.ctx().data(|d| d.get_temp::<String>(focus_id)).unwrap_or_default();
     ops.preview_frame(frame);
     let room = if ops.data.is_null() { sample::snapshot()["room"].clone() } else { ops.data["room"].take() };
     match panel {
@@ -556,4 +560,5 @@ pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)
         "partyScene" => ops.fleet_map(ui, &room, scheme, true),
         _ => {}
     }
+    ui.ctx().data_mut(|d| d.insert_temp(focus_id, ops.patrol_focus));
 }

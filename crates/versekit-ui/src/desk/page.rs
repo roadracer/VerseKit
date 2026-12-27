@@ -297,6 +297,126 @@ impl Desk {
         self.tabs.auto = situation(self.readings(), true).into();
     }
 
+    #[doc(hidden)]
+    pub fn pose_party_seconds(&mut self, time: f64) {
+        if self.sim.on && self.sim.scene().id == "party" {
+            self.sim.t = time.clamp(0.0, self.sim.now().dur);
+        }
+    }
+
+    fn patrol_controls(&mut self, ui: &mut Ui) {
+        use versekit_core::language::t;
+        let steps = &self.sim.scene().steps;
+        let total: f64 = steps.iter().map(|s| s.dur).sum();
+        let clock = |s: f64| format!("{:02}:{:02}", s as u64 / 60, s as u64 % 60);
+        let mut time = super::patrol_elapsed(self.sim.step, self.sim.t);
+        egui::ScrollArea::vertical().id_salt("patrol-controls").show(ui, |ui| {
+            ui.heading(t("hk_patrol_simulator"));
+            ui.separator();
+            ui.strong(t("hk_patrol_name"));
+            ui.horizontal(|ui| {
+                ui.label(clock(time));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(clock(total)));
+            });
+            ui.spacing_mut().slider_width = ui.available_width().max(1.0);
+            if ui.add(egui::Slider::new(&mut time, 0.0..=total).show_value(false)).changed() {
+                let mut start = 0.0;
+                for (i, s) in steps.iter().enumerate() {
+                    if time < start + s.dur || i + 1 == steps.len() {
+                        self.sim.set_scene(self.sim.scene, i, &mut self.watch);
+                        self.sim.t = time - start;
+                        break;
+                    }
+                    start += s.dur;
+                }
+            }
+            let amber = Color32::from_rgb(227, 164, 50);
+            ui.visuals_mut().selection.bg_fill = amber.gamma_multiply(0.65);
+            ui.horizontal(|ui| {
+                let width = ((ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0).max(1.0);
+                let mut control = |path, caption: &str, lit| {
+                    let name = t(caption);
+                    let (_, r) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+                    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+                    let fill = if lit {
+                        amber
+                    } else if r.hovered() {
+                        ui.visuals().widgets.hovered.bg_fill
+                    } else {
+                        ui.visuals().widgets.inactive.bg_fill
+                    };
+                    ui.painter().rect_filled(r.rect, 4.0, fill);
+                    symbol(
+                        ui.painter(),
+                        r.rect.center(),
+                        path,
+                        17.0,
+                        if lit { Color32::BLACK } else { ui.visuals().strong_text_color() },
+                    );
+                    r.on_hover_text(name).clicked()
+                };
+                let reset = control(paint::RESET, "hk_patrol_restart", false);
+                let prev = control("M17 5l-10 7 10 7zM5 5v14", "hk_patrol_prev", false);
+                let play = control(if self.sim.play { paint::PAUSE } else { paint::PLAY }, "hk_patrol_play", true);
+                let next = control("M7 5l10 7-10 7zM19 5v14", "hk_patrol_next", false);
+                let repeat = control(paint::LOOP, "hk_patrol_repeat", self.sim.repeat);
+                if reset {
+                    self.sim.set_scene(self.sim.scene, 0, &mut self.watch);
+                }
+                if prev || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+                    self.sim.set_scene(self.sim.scene, self.sim.step.saturating_sub(1), &mut self.watch);
+                }
+                if play || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                    if time >= total {
+                        self.sim.set_scene(self.sim.scene, 0, &mut self.watch);
+                    }
+                    self.sim.play = !self.sim.play;
+                }
+                if next || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+                    self.sim.set_scene(self.sim.scene, (self.sim.step + 1).min(steps.len() - 1), &mut self.watch);
+                }
+                if repeat {
+                    self.sim.repeat = !self.sim.repeat;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for rate in [0.25, 0.5, 1.0, 2.0, 4.0] {
+                    ui.selectable_value(&mut self.sim.rate, rate, format!("{rate}×"));
+                }
+            });
+            ui.separator();
+            ui.small(t("hk_patrol_steps"));
+            let mut start = 0.0;
+            let titles = [
+                "hk_patrol_step_assemble",
+                "hk_patrol_step_join",
+                "hk_patrol_step_shields",
+                "hk_patrol_step_hull",
+                "hk_patrol_step_lock",
+                "hk_patrol_step_missile",
+                "hk_patrol_step_turret",
+                "hk_patrol_step_fps",
+                "hk_patrol_step_leg",
+                "hk_patrol_step_arm",
+                "hk_patrol_step_disconnect",
+                "hk_patrol_step_leave",
+                "hk_patrol_step_recover",
+            ];
+            for (i, step) in steps.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(23.0);
+                    if ui.selectable_label(self.sim.step == i, format!("{:02}  {}", i + 1, t(titles[i]))).clicked() {
+                        self.sim.set_scene(self.sim.scene, i, &mut self.watch);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.small(clock(start)));
+                });
+                start += step.dur;
+            }
+            ui.separator();
+            ui.small(t("hk_patrol_local"));
+        });
+    }
+
     /// For the pictures: the tab `at` without the game.
     #[doc(hidden)]
     pub fn pose_idle(&mut self, at: usize) {
@@ -757,6 +877,10 @@ impl Desk {
                             panel.set_clip_rect(rect.intersect(ui.clip_rect()));
                             egui::Frame::group(panel.style()).show(&mut panel, |ui| {
                                 ui.set_min_size(ui.available_size());
+                                if it.t == "partyManage" && self.sim.on && self.sim.scene().id == "party" {
+                                    self.patrol_controls(ui);
+                                    return;
+                                }
                                 party(
                                     ui,
                                     &it.t,
