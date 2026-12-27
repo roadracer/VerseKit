@@ -123,7 +123,11 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
             crew: member_status(m, reading, None),
             place: live_place(reading).unwrap_or_default().into(),
             alerts,
-            note: alerts.detail(),
+            note: if alerts.count() > 0 {
+                format!("{} · {}", name(m, reading), alerts.detail())
+            } else {
+                String::new()
+            },
         });
     }
     objects
@@ -450,7 +454,7 @@ impl Operations {
                     list(room, "members").iter().any(|s| Some(txt(s, "id")) == member_id && flag(s, "online"))
                 };
                 let title = if vessel.is_some() && !obj.crew.is_empty() { &obj.crew } else { &obj.title };
-                cards.push(serde_json::json!({"id":obj.key,"name":title,"online":online}));
+                cards.push(serde_json::json!({"id":obj.key,"name":title,"online":online,"alert_details":obj.note}));
                 metrics[&obj.key] = m;
             }
             if cards.is_empty() {
@@ -668,6 +672,24 @@ mod tests {
         assert!(narrow.picture_size().y >= 48.0);
         let crowded = Formation::new(12, egui::vec2(200.0, 285.0), 0, false);
         assert!(crowded.height() > 285.0 && crowded.picture_size().y >= 48.0);
+    }
+
+    #[test]
+    fn fleet_alarm_details_keep_each_crew_members_events_separate() {
+        let room = json!({"ships":{"one":"Hurricane"},"members":[
+            {"id":"a","name":"Pilot","ship":"one"},{"id":"b","name":"Gunner","ship":"one"}],
+            "preview_metrics":{"a":{"seat":"ship","role":"pilot","missile":true,"hit":true},
+                               "b":{"seat":"turret","role":"gunner","health":48,"injured":true}}});
+        let live = Live::default();
+        let ships = vessels(&room, &live, true);
+        let object = scene_objects(&ships, &room, &live, true).remove(0);
+        assert_eq!(object.alerts.0, [true, true, false, true]);
+        let lines: Vec<_> = object.note.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].starts_with("Pilot") && lines[0].contains(&t(ALARMS[1].2)) && lines[0].contains(&t(ALARMS[0].2))
+        );
+        assert!(lines[1].starts_with("Gunner") && lines[1].contains(&t(ALARMS[3].2)));
     }
 
     #[test]

@@ -73,6 +73,28 @@ fn shields(ui: &Ui, c: Pos2, r: Vec2, m: &Value, cyan: Color32, red: Color32) {
         label(ui, at + vec2(0.0, 7.0), &format!("{v}%"), ui.visuals().strong_text_color(), 12.0);
     }
 }
+fn alarm_labels(metrics: &Value) -> Vec<&'static str> {
+    [
+        ("missile", "hk_patrol_missile"),
+        ("radar", "hk_patrol_lock"),
+        ("hit", "hk_patrol_hit"),
+        ("injured", "hk_party_injured"),
+    ]
+    .into_iter()
+    .filter_map(|(field, label)| flag(metrics, field).then_some(label))
+    .collect()
+}
+
+fn live_surface(metrics: &Value, person: bool, level: f64) -> Option<crate::desk::FleetDamage> {
+    if flag(metrics, "hit") {
+        Some(crate::desk::FleetDamage::Impact(level))
+    } else if person && flag(metrics, "injured") {
+        Some(crate::desk::FleetDamage::Injury(level))
+    } else {
+        None
+    }
+}
+
 impl Operations {
     pub(super) fn toggle_patrol_focus(focus: &mut String, id: &str) {
         if *focus == id { focus.clear() } else { *focus = id.into() }
@@ -144,17 +166,8 @@ impl Operations {
             let arm = event("arm");
             let shield = event("shield_hit");
             let impact = event("impact");
-            let alert = if flag(m, "missile") {
-                Some("hk_patrol_missile")
-            } else if flag(m, "radar") {
-                Some("hk_patrol_lock")
-            } else if flag(m, "hit") {
-                Some("hk_patrol_hit")
-            } else if flag(m, "injured") {
-                Some("hk_party_injured")
-            } else {
-                None
-            };
+            let alarms = alarm_labels(m);
+            let alert = alarms.first().copied();
             let pulse = if reduced { 0.85 } else { (0.75 + 0.24 * (time * 9.0).cos()) as f32 };
             let rim = if alert.is_some() {
                 red.gamma_multiply(pulse)
@@ -182,8 +195,41 @@ impl Operations {
                     );
                 }
             }
-            let c = r.center();
-            let body = r.shrink2(vec2(4.0, 22.0));
+            let mut body = r.shrink2(vec2(4.0, 22.0));
+            if !training && !alarms.is_empty() {
+                let top = body.top();
+                body.min.y += 19.0;
+                let width = body.width() / alarms.len() as f32;
+                for (i, key) in alarms.iter().enumerate() {
+                    let center = pos2(body.left() + (i as f32 + 0.5) * width, top + 8.0);
+                    let badge = Rect::from_center_size(center, vec2((width - 2.0).clamp(1.0, 110.0), 15.0));
+                    let title = t(key);
+                    let font = egui::TextStyle::Small.resolve(ui.style());
+                    let full = ui.painter().layout_no_wrap(title.clone(), font.clone(), red);
+                    let text =
+                        if full.size().x + 6.0 <= badge.width() { title } else { title.chars().take(1).collect() };
+                    plate(ui, badge, 3.0, rim, Color32::from_rgb(58, 19, 30));
+                    ui.painter_at(badge).text(center, egui::Align2::CENTER_CENTER, text, font, red);
+                }
+            }
+            let details = txt(seat, "alert_details");
+            if !training && (focused || body.width() >= 270.0) && !details.is_empty() {
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let line_height = ui.text_style_height(&egui::TextStyle::Small);
+                let limit = (body.height() * 0.22 / line_height) as usize;
+                for line in details.lines().take(limit) {
+                    let row = Rect::from_min_size(body.min, vec2(body.width(), line_height));
+                    ui.painter_at(row).text(
+                        row.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        line,
+                        font.clone(),
+                        ui.visuals().text_color(),
+                    );
+                    body.min.y += line_height;
+                }
+            }
+            let c = body.center();
             if !body.is_positive() {
                 continue;
             }
@@ -208,10 +254,8 @@ impl Operations {
             };
             let damage = if arm + leg > 0.0 {
                 Some(crate::desk::FleetDamage::SimulatedWounds(arm * pulse as f64, leg * pulse as f64))
-            } else if !training && flag(m, "injured") && class.is_none() {
-                Some(crate::desk::FleetDamage::Injury(pulse as f64))
-            } else if !training && flag(m, "hit") {
-                Some(crate::desk::FleetDamage::Hull(pulse as f64))
+            } else if !training {
+                live_surface(m, class.is_none(), pulse as f64)
             } else if impact > 0.06 {
                 Some(crate::desk::FleetDamage::Hull(impact))
             } else if shield > 0.06 {
@@ -250,9 +294,11 @@ impl Operations {
                         ui.painter().circle_filled(head, 2.4, red);
                     }
                 }
-                let badge = Rect::from_center_size(pos2(c.x, rr.top()), vec2(82.0, 17.0));
-                plate(ui, badge, 5.0, rim, Color32::from_rgb(58, 19, 30));
-                label(ui, badge.center(), &t(key), red, 12.0);
+                if training {
+                    let badge = Rect::from_center_size(pos2(c.x, rr.top()), vec2(82.0, 17.0));
+                    plate(ui, badge, 5.0, rim, Color32::from_rgb(58, 19, 30));
+                    label(ui, badge.center(), &t(key), red, 12.0);
+                }
             }
             for (v, dir, y, tier, col) in [
                 (arm, 1.0, -0.13, "T2", Color32::from_rgb(255, 116, 43)),
@@ -269,12 +315,26 @@ impl Operations {
                 plate(ui, tag, 3.0, col, ui.visuals().panel_fill);
                 label(ui, end, tier, col, 11.0);
             }
-            if ui.interact(r, ui.scope_id().with(id), egui::Sense::click()).clicked() {
+            let response = ui.interact(r, ui.scope_id().with(id), egui::Sense::click());
+            let response = if !training && !details.is_empty() { response.on_hover_text(details) } else { response };
+            if response.clicked() {
                 Self::toggle_patrol_focus(&mut self.patrol_focus, id);
                 if !training {
                     self.fleet_ship = id.into();
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn simultaneous_live_events_include_neutral_impact_even_with_a_missile_and_injury() {
+        let m = json!({"hit":true,"radar":true,"missile":true,"injured":true});
+        assert_eq!(alarm_labels(&m), ["hk_patrol_missile", "hk_patrol_lock", "hk_patrol_hit", "hk_party_injured"]);
+        assert!(matches!(live_surface(&m, false, 0.8), Some(crate::desk::FleetDamage::Impact(_))));
+        assert!(matches!(live_surface(&m, true, 0.8), Some(crate::desk::FleetDamage::Impact(_))));
     }
 }

@@ -47,6 +47,7 @@ pub use tabs::SETTING;
 pub(crate) enum FleetDamage {
     Shield(f64),
     Hull(f64),
+    Impact(f64),
     Injury(f64),
     SimulatedWounds(f64, f64),
 }
@@ -139,6 +140,12 @@ pub(crate) fn fleet_picture(
                 mesh.sides = 2;
                 mesh.flash = [level, 0.0, 0.0, 0.0];
                 colors.bad = "#ff2844".into();
+            }
+            Some(FleetDamage::Impact(level)) => {
+                // A live hit reports contact, without a damage location or severity.
+                let brightness = (160.0 + 95.0 * level.clamp(0.0, 1.0)).round() as u8;
+                colors.holo = format!("#{brightness:02x}{brightness:02x}{brightness:02x}");
+                colors.rim = colors.holo.clone();
             }
             Some(FleetDamage::Hull(level)) => {
                 mesh.sides = 4;
