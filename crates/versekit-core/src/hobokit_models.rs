@@ -16,7 +16,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The models of the holograms. The installer brings them; an update from a release without them fetches them once,
-//! from the releases of the fork. Which file it is and its sum stand in the program, whose own release is signed.
+//! from the public HoboKit-Models repository. Which file it is and its sum stand in the program, whose own release is signed.
 //!
 //! The file: `HOLOS`, the version (one byte, 1), the length of the list (u32, little endian), the list as JSON
 //! (`[["name", size], …]`), then the files one after the other. `tools/hobokit-release/models.py` makes it.
@@ -32,6 +32,7 @@ use serde::Deserialize;
 
 use crate::{hobokit_release, hobosec, holo, paths::Host};
 
+const DOWNLOAD: &str = "https://github.com/adsyde/HoboKit-Models/releases/download";
 const HEAD: &[u8] = b"HOLOS\x01";
 /// The name of the file that tells which models lie in a folder: their sum.
 const MARK: &str = "models.txt";
@@ -140,7 +141,7 @@ fn fetch(pack: &Pack, folder: &Path) -> io::Result<()> {
 }
 
 fn load(agent: &ureq::Agent, pack: &Pack, part: &Path, have: u64) -> io::Result<()> {
-    let mut url = format!("{}/{}/{}", hobokit_release::DOWNLOAD, pack.tag, pack.asset);
+    let mut url = format!("{DOWNLOAD}/{}/{}", pack.tag, pack.asset);
     for _ in 0..=3 {
         let asked = agent.get(&url).header("Range", format!("bytes={have}-"));
         let mut answer = asked.call().map_err(io::Error::other)?;
@@ -166,7 +167,7 @@ fn load(agent: &ureq::Agent, pack: &Pack, part: &Path, have: u64) -> io::Result<
             301 | 302 | 303 | 307 | 308 => {
                 let to = answer.headers().get("Location").and_then(|to| to.to_str().ok());
                 url = to
-                    .and_then(|to| hobokit_release::redirect(to, &pack.asset, |tag| tag == pack.tag))
+                    .and_then(|to| hobokit_release::release_redirect(DOWNLOAD, to, &pack.asset, |tag| tag == pack.tag))
                     .ok_or_else(|| io::Error::other("a redirect to another place"))?;
             }
             code => return Err(io::Error::other(format!("status {code}"))),
@@ -301,6 +302,22 @@ mod tests {
         assert!(written.tag.strip_prefix("hobokit-models-").is_some_and(|n| n.parse::<u32>().is_ok()));
         assert_eq!(written.asset, format!("HoboKit-{}.bin", written.tag.trim_start_matches("hobokit-")));
         assert!(written.sha256.len() == 64 && written.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    #[ignore = "downloads the complete public model pack"]
+    fn public_pack_installs_in_an_empty_folder() {
+        let root = Scratch::new("public");
+        let folder = root.path().join("holo");
+        let pack = pack().unwrap();
+        fetch(&pack, &folder).unwrap();
+        assert!(holds(&folder, &pack));
+        let kit: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("kit.json")).unwrap()).unwrap();
+        let ships = kit["ships"].as_object().unwrap();
+        assert!(!ships.is_empty());
+        for model in ships.values() {
+            assert!(folder.join(format!("{}.holo", model.as_str().unwrap())).metadata().unwrap().len() > 0);
+        }
     }
 
     #[test]

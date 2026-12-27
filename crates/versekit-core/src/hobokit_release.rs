@@ -29,7 +29,7 @@ const KEY: &[u8; 65] = include_bytes!("../hobokit-release-p256.pub");
 const MANIFEST: &str = "hobokit-update.json";
 const SIGNATURE: &str = "hobokit-update.json.sig";
 const LATEST: &str = "https://github.com/roadracer/VerseKit/releases/latest/download";
-pub(crate) const DOWNLOAD: &str = "https://github.com/roadracer/VerseKit/releases/download";
+const DOWNLOAD: &str = "https://github.com/roadracer/VerseKit/releases/download";
 const CDN: &str = "https://release-assets.githubusercontent.com";
 pub const MANIFEST_LIMIT: usize = 2_048;
 pub const ARCHIVE_LIMIT: usize = 128 * 1024 * 1024;
@@ -137,19 +137,20 @@ fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseEr
 }
 
 /// The place a release of the fork sends to for `file`: the release `known` accepts, or the store behind it.
-pub(crate) fn redirect(location: &str, file: &str, known: impl Fn(&str) -> bool) -> Option<String> {
-    let location = if location.starts_with("/roadracer/VerseKit/releases/download/") {
-        format!("https://github.com{location}")
-    } else {
-        location.to_owned()
-    };
+fn redirect(location: &str, file: &str, known: impl Fn(&str) -> bool) -> Option<String> {
+    release_redirect(DOWNLOAD, location, file, known)
+}
+
+pub(crate) fn release_redirect(base: &str, location: &str, file: &str, known: impl Fn(&str) -> bool) -> Option<String> {
+    let location =
+        if location.starts_with('/') { format!("https://github.com{location}") } else { location.to_owned() };
     if location.len() > 8_192
         || !location.bytes().all(|byte| matches!(byte, b'!'..=b'~') && !matches!(byte, b'\\' | b'#'))
     {
         return None;
     }
     let uri = location.parse::<ureq::http::Uri>().ok()?;
-    if let Some(path) = location.strip_prefix(DOWNLOAD).and_then(|path| path.strip_prefix('/')) {
+    if let Some(path) = location.strip_prefix(base).and_then(|path| path.strip_prefix('/')) {
         let (tag, name) = path.split_once('/')?;
         return (name == file && known(tag)).then_some(location);
     }
@@ -409,6 +410,7 @@ mod tests {
             "https://release-assets.githubusercontent.com.evil/github-production-release-asset/42/a",
             "https://release-assets.githubusercontent.com@outside.invalid/github-production-release-asset/42/a", // privacy-ok: invalid URL in an allowlist test
             "https://release-assets.githubusercontent.com/github-production-release-asset/42/%2e%2e",
+            "https://github.com/adsyde/HoboKit-Models/releases/download/hobokit-5.13.2-r1/hobokit-update.json",
             "https://github.com/Xharig/VerseKit/releases/download/hobokit-5.13.2-r1/hobokit-update.json",
             "https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.2-r1/other.zip",
             "//github.com/roadracer/VerseKit/releases/download/hobokit-5.13.2-r1/hobokit-update.json",
