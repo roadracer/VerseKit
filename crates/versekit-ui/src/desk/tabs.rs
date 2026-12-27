@@ -619,7 +619,9 @@ impl Tabs {
             next.set("iw", Some(iw.into()));
             next.set("ih", Some(ih.into()));
         }
-        (w, h) = (w.min(cols), h.min(rows));
+        if it.def().deco() {
+            (w, h) = (w.min(cols), h.min(rows));
+        }
         // The middle is remembered from the first turn, so a full turn brings the element back to its place.
         let kept: Vec<f64> =
             it.more.get("rc").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).collect();
@@ -627,7 +629,7 @@ impl Tabs {
         let (cx, cy) = if same { (kept[0], kept[1]) } else { (it.x + it.w / 2.0, it.y + it.h / 2.0) };
         let alone = BTreeSet::from([id.to_string()]);
         let mut place = None;
-        if !it.flag("keep") {
+        if !it.flag("keep") && w <= cols && h <= rows {
             let (x0, y0) = (self.snap(cx - w / 2.0), self.snap(cy - h / 2.0));
             let mut tries: Vec<(i32, i32)> = (-5..=5).flat_map(|i| (-5..=5).map(move |j| (i, j))).collect();
             tries.sort_by_key(|(i, j)| i * i + j * j);

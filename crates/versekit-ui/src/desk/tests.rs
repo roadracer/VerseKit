@@ -68,7 +68,7 @@ fn of(desk: Desk) -> Drill {
                 let body = Body::default();
                 let live = seen.live.then_some((seen.telemetry.as_ref().unwrap_or(&state), &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _| {
+                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _, _| {
                     ui.label(format!("party-body-{panel}"));
                 }));
             },
@@ -119,6 +119,22 @@ fn pass(drill: &mut Drill, seconds: f64) {
         std::thread::sleep(Duration::from_millis(50));
         drill.run_steps(1);
     }
+}
+
+#[test]
+fn patrol_panel_steps_and_playback_are_clickable_without_sending_game_actions() {
+    let mut scene = Desk::new(None, false);
+    scene.pose(4, false, "party", 0);
+    let mut drill = of(scene);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_next"));
+    assert_eq!(drill.state().desk.sim.step, 1);
+    click_on(&mut drill, &format!("03  {}", versekit_core::language::t("hk_patrol_step_shields")));
+    assert_eq!(drill.state().desk.sim.step, 2);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_play"));
+    assert!(drill.state().desk.sim.play);
+    click_on(&mut drill, &versekit_core::language::t("hk_patrol_play"));
+    assert!(!drill.state().desk.sim.play);
+    assert!(drill.state().asked.is_empty());
 }
 
 #[test]

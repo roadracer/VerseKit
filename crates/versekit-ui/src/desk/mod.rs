@@ -43,16 +43,33 @@ pub(crate) use paint::{MEDIUM, SEMI};
 pub use solid::{forget, remember};
 pub use tabs::SETTING;
 
+#[derive(Clone, Copy)]
+pub(crate) enum FleetDamage {
+    Shield(f64),
+    Hull(f64),
+    Impact(f64),
+    Injury(f64),
+    SimulatedWounds(f64, f64),
+}
+
 /// Draw one stationary, identified ship using the same mesh and projection as the desk.
-pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name: Option<&str>, theme: &str) {
+pub(crate) fn fleet_picture(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    object: &str,
+    name: Option<&str>,
+    theme: &str,
+    damage: Option<FleetDamage>,
+) {
     let size = rect.size();
     let ctx = ui.ctx();
     let key = format!("fleet:{}", name.unwrap_or("fps"));
     let pixels = (size * ctx.pixels_per_point()).ceil();
     let pixels = [pixels.x as u32, pixels.y as u32];
     let texture_key = format!(
-        "fleet-picture:{:?}:{object}:{key}:{theme}:{}",
+        "fleet-picture:{:?}:{object}:{key}:{theme}:{}:{}",
         ui.scope_id(),
+        damage.is_some(),
         versekit_core::hobokit_models::arrived()
     );
     let image = |texture| {
@@ -73,7 +90,7 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
         )
     };
     match solid::fleet_texture(&texture_key, pixels) {
-        solid::FleetTexture::Ready(texture) => {
+        solid::FleetTexture::Ready(texture) if damage.is_none() => {
             image(texture);
             return;
         }
@@ -85,7 +102,7 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
             status(versekit_core::language::t("hk_party_load_model"));
             return;
         }
-        solid::FleetTexture::Load => {}
+        solid::FleetTexture::Ready(_) | solid::FleetTexture::Load => {}
     }
     let pilot = name.is_none();
     let model = match name {
@@ -103,7 +120,7 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
         let half_width: f64 = (0..3).map(|i| half[i] * rot[i].abs()).sum();
         let half_height: f64 = (0..3).map(|i| half[i] * (rot[6 + i] * tilt[1] - rot[3 + i] * tilt[0]).abs()).sum();
         let fit = (f64::from(size.x) / half_width.max(0.01)).min(f64::from(size.y) / half_height.max(0.01));
-        let mesh = draw::Solid {
+        let mut mesh = draw::Solid {
             pilot,
             cx: f64::from(size.x) * 0.5,
             cy: f64::from(size.y) * if pilot { 0.94 } else { 0.5 },
@@ -117,15 +134,37 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
             flash: [0.0; 4],
             parts: [[0.0; 3]; 6],
         };
-        if let Some(texture) = solid::draw(
-            ctx,
-            &texture_key,
-            &key,
-            &mesh,
-            &draw::Colors::of(theme),
-            [size.x.into(), size.y.into()],
-            pixels,
-        ) {
+        let mut colors = draw::Colors::of(theme);
+        match damage {
+            Some(FleetDamage::Shield(level)) => {
+                mesh.sides = 2;
+                mesh.flash = [level, 0.0, 0.0, 0.0];
+                colors.bad = "#ff2844".into();
+            }
+            Some(FleetDamage::Impact(level)) => {
+                // A live hit reports contact, without a damage location or severity.
+                let brightness = (160.0 + 95.0 * level.clamp(0.0, 1.0)).round() as u8;
+                colors.holo = format!("#{brightness:02x}{brightness:02x}{brightness:02x}");
+                colors.rim = colors.holo.clone();
+            }
+            Some(FleetDamage::Hull(level)) => {
+                mesh.sides = 4;
+                mesh.heat = [level; 4];
+            }
+            Some(FleetDamage::Injury(level)) => {
+                mesh.sides = 6;
+                mesh.parts = [[level, level * 0.18, level * 0.08]; 6];
+            }
+            Some(FleetDamage::SimulatedWounds(arm, leg)) => {
+                mesh.sides = 6;
+                mesh.parts[2] = [arm, arm * 0.18, arm * 0.08];
+                mesh.parts[5] = [leg, leg * 0.60, leg * 0.03];
+            }
+            None => {}
+        }
+        if let Some(texture) =
+            solid::draw(ctx, &texture_key, &key, &mesh, &colors, [size.x.into(), size.y.into()], pixels)
+        {
             image(texture);
         }
     } else if model == draw::Model::Missing {
@@ -134,4 +173,18 @@ pub(crate) fn fleet_picture(ui: &egui::Ui, rect: egui::Rect, object: &str, name:
     } else {
         status(versekit_core::language::t("hk_party_load_model"));
     }
+}
+
+/// Draw the offline party panels used by the desk screenshot tool.
+#[doc(hidden)]
+pub fn preview_party(ui: &mut egui::Ui, panel: &str, frame: Option<(usize, f64)>, scheme: &str) {
+    crate::social::preview_party(ui, panel, frame, scheme);
+}
+
+/// Paints a party panel with the simulator step and elapsed seconds when selected.
+pub type PartyPanel<'a> = dyn FnMut(&mut egui::Ui, &str, bool, Option<(usize, f64)>) + 'a;
+
+pub(crate) fn patrol_elapsed(step: usize, time: f64) -> f64 {
+    let scene = state::data().scenes.iter().find(|s| s.id == "party").expect("party scene");
+    scene.steps.iter().take(step).map(|s| s.dur).sum::<f64>() + time
 }

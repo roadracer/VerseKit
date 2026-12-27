@@ -279,7 +279,10 @@ impl Desk {
 
     pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
         self.answered(env);
-        if self.panel.open && self.sim.on {
+        if self.panel.open
+            && self.sim.on
+            && !(self.sim.scene().id == "party" && self.tabs.list().iter().any(|i| i.t == "partyManage"))
+        {
             self.sim_box(ctx, env);
         }
         match std::mem::replace(&mut self.pop, Pop::None) {
@@ -882,7 +885,9 @@ impl Desk {
             ui.allocate_rect(Rect::from_min_size(top, vec2(348.0, steps.len() as f32 * 27.0 - 1.0)), Sense::hover());
         });
         chips.y += tall + 9.0;
-        self.sim_events(ui, &mut chips);
+        if self.sim.scene().id != "party" {
+            self.sim_events(ui, &mut chips);
+        }
         let scene = self.sim.scene();
         let there = self.tabs.saved.tabs.iter().position(|tab| tab.kind == scene.tab);
         if self.tabs.tab().kind != scene.tab

@@ -980,6 +980,10 @@ pub(crate) mod tests {
             let filter = place(&texts, &language::t("hf_menue_filtern")).expect("the filter is drawn");
             assert!(foot.y < height && filter.y < foot.y, "{points}: filter {filter:?} launcher {foot:?}");
             assert!(overflow < 0.5 && page.frame_overflow_y < 0.5, "{points}: {overflow} {}", page.frame_overflow_y);
+            let discord = place(&texts, &language::t("hf_discord")).expect("Discord is visible");
+            let github = place(&texts, &language::t("hf_github")).expect("GitHub is visible");
+            assert!(discord.x < github.x && (discord.y - github.y).abs() < 1.0, "links share the bottom row");
+            assert!(discord.y > foot.y && height - discord.y < 90.0, "links below the launcher at {points}");
             assert!(place(&texts, "Seite 01").is_some(), "the first page is listed");
         }
     }

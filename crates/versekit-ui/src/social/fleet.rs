@@ -123,7 +123,11 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
             crew: member_status(m, reading, None),
             place: live_place(reading).unwrap_or_default().into(),
             alerts,
-            note: alerts.detail(),
+            note: if alerts.count() > 0 {
+                format!("{} · {}", name(m, reading), alerts.detail())
+            } else {
+                String::new()
+            },
         });
     }
     objects
@@ -192,6 +196,7 @@ impl Alerts {
         ((width / 56.0) as usize).clamp(1, ALARMS.len())
     }
 
+    #[cfg(test)]
     fn height(self, width: f32) -> f32 {
         self.count().div_ceil(Self::columns(width)) as f32 * 15.0
     }
@@ -206,6 +211,52 @@ impl Alerts {
                     egui::vec2(w, 15.0),
                 );
                 caption(ui, cell, &t(label), ui.visuals().warn_fg_color);
+            }
+        }
+    }
+
+    fn effects(self, painter: &egui::Painter, pic: egui::Rect, phase: f32, shield: bool) {
+        let c = pic.center();
+        let r = pic.width().min(pic.height()) * 0.42;
+        let tint = egui::Color32::from_rgb;
+        if self.0[0] {
+            let color = if shield { tint(88, 209, 255) } else { tint(255, 137, 61) };
+            if shield {
+                painter.add(egui::Shape::ellipse_stroke(
+                    c,
+                    egui::vec2(r * 1.25, r) * (0.72 + phase * 0.28),
+                    egui::Stroke::new(2.0, color),
+                ));
+            } else {
+                for n in 0..8 {
+                    let dir = egui::Vec2::angled(n as f32 * std::f32::consts::TAU / 8.0);
+                    painter.line_segment(
+                        [c + dir * r * (0.2 + phase * 0.5), c + dir * r * (0.4 + phase * 0.6)],
+                        egui::Stroke::new(2.0, color),
+                    );
+                }
+            }
+        }
+        if self.0[2] {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    let corner = c + egui::vec2(x, y) * r * (1.0 - phase * 0.35);
+                    let stroke = egui::Stroke::new(2.0, tint(255, 188, 58));
+                    painter.line_segment([corner, corner - egui::vec2(x * r * 0.3, 0.0)], stroke);
+                    painter.line_segment([corner, corner - egui::vec2(0.0, y * r * 0.3)], stroke);
+                }
+            }
+        }
+        if self.0[1] {
+            let head = c + egui::vec2(r, -r) * (1.0 - phase);
+            painter.line_segment([head, head + egui::vec2(r, -r) * 0.45], egui::Stroke::new(2.0, tint(255, 108, 58)));
+            painter.circle_filled(head, 3.0, tint(255, 224, 145));
+        }
+        if self.0[3] {
+            let arm = r * (0.25 + phase * 0.16);
+            let stroke = egui::Stroke::new(3.0, tint(255, 93, 104));
+            for delta in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                painter.line_segment([c - delta, c + delta], stroke);
             }
         }
     }
@@ -323,11 +374,21 @@ impl Operations {
             let foot = m.is_some_and(|v| v["seat"] == "foot");
             let status = member_status(member, m, vessel.map(|v| v.class));
             let key = vessel.map_or_else(|| format!("member:{id}"), |v| v.key.clone());
-            let (r, response) = ui.allocate_exact_size(egui::vec2(width, 21.0), egui::Sense::click());
-            if key == self.fleet_ship {
+            let (r, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+            let selected = if self.scene_frame.is_some() {
+                self.patrol_focus == id
+            } else if !demo {
+                self.patrol_focus == key
+            } else {
+                self.fleet_ship == key
+            };
+            if selected {
                 ui.painter().rect_filled(r, 2, ui.visuals().selection.bg_fill);
             }
             if response.clicked() {
+                if self.scene_frame.is_some() || !demo {
+                    Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
+                }
                 self.fleet_ship = key;
             }
             let online = flag(member, "online");
@@ -342,23 +403,20 @@ impl Operations {
             if !foot {
                 for (i, field) in [(2, "hull"), (3, "shields")] {
                     let source = m.filter(|v| v[field].is_u64()).or(vessel.and_then(|v| v.pilot));
-                    row_text(ui, cell(r, i), &percent(source, field), ui.visuals().text_color(), true);
+                    let color = match source.and_then(|m| m[field].as_u64()) {
+                        Some(0..=34) => ui.visuals().error_fg_color,
+                        Some(35..=69) => ui.visuals().warn_fg_color,
+                        _ => ui.visuals().strong_text_color(),
+                    };
+                    row_text(ui, cell(r, i), &percent(source, field), color, true);
                 }
             }
             row_text(ui, cell(r, 4), &percent(m, "health"), ui.visuals().text_color(), true);
             ui.painter().hline(r.x_range(), r.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
             if let Some(place) = live_place(m) {
-                let (line, hover) = ui.allocate_exact_size(egui::vec2(width, 15.0), egui::Sense::hover());
-                row_text(ui, line, place, ui.visuals().weak_text_color(), false);
+                let (line, hover) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
+                row_text(ui, line, place, ui.visuals().text_color(), false);
                 hover.on_hover_text(format!("{who} · {place}"));
-            }
-            let mut alerts = Alerts::default();
-            alerts.include(m);
-            if alerts.count() > 0 {
-                let (area, hover) =
-                    ui.allocate_exact_size(egui::vec2(width, alerts.height(width)), egui::Sense::hover());
-                alerts.paint(ui, area);
-                hover.on_hover_text(format!("{who} · {}", alerts.detail()));
             }
             response.on_hover_text(format!(
                 "{who} · {status} · {}",
@@ -369,9 +427,57 @@ impl Operations {
     }
 
     pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
+        if let Some((step, time)) = self.scene_frame {
+            self.patrol_map(ui, room, theme, crate::desk::patrol_elapsed(step, time), &room["preview_metrics"]);
+            return;
+        }
         let ships = vessels(room, &self.live, demo);
+        if !demo {
+            let objects = scene_objects(&ships, room, &self.live, false);
+            let mut cards = Vec::new();
+            let mut metrics = serde_json::json!({});
+            for obj in objects {
+                let vessel = ships.iter().find(|v| v.key == obj.key);
+                let member_id = obj.key.strip_prefix("member:");
+                let raw = vessel.and_then(|v| v.pilot).or_else(|| member_id.and_then(|id| self.live.metrics(id)));
+                let mut m = raw.cloned().unwrap_or_else(|| serde_json::json!({}));
+                if let Some(class) = obj.class {
+                    m["ship"] = serde_json::json!(class);
+                }
+                m["place"] = serde_json::json!(obj.place);
+                for ((key, _, _), active) in ALARMS.iter().zip(obj.alerts.0) {
+                    m[*key] = serde_json::json!(active);
+                }
+                let online = if let Some(v) = vessel {
+                    v.crew.iter().any(|s| flag(s, "online"))
+                } else {
+                    list(room, "members").iter().any(|s| Some(txt(s, "id")) == member_id && flag(s, "online"))
+                };
+                let title = if vessel.is_some() && !obj.crew.is_empty() { &obj.crew } else { &obj.title };
+                cards.push(serde_json::json!({"id":obj.key,"name":title,"online":online,"alert_details":obj.note}));
+                metrics[&obj.key] = m;
+            }
+            if cards.is_empty() {
+                ui.small(t("hk_party_empty_roster"));
+                return;
+            }
+            let height = if self.patrol_focus.is_empty() {
+                ui.available_height().max(cards.len().div_ceil(2) as f32 * 110.0)
+            } else {
+                ui.available_height()
+            }
+            .max(1.0);
+            let state = serde_json::json!({"members":cards});
+            egui::ScrollArea::vertical().id_salt("live-party-map").show(ui, |ui| {
+                let width = ui.available_width();
+                ui.allocate_ui(egui::vec2(width, height), |ui| {
+                    self.patrol_map(ui, &state, theme, ui.input(|s| s.time), &metrics)
+                });
+            });
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.strong(room["title"].as_str().unwrap_or(&t("hk_party_hologram")));
+            ui.strong(t("hk_party_hologram"));
             ui.small(tf("hk_party_ship_count", &[("0", Arg::from(ships.len()))]));
         });
         let objects = scene_objects(&ships, room, &self.live, demo);
@@ -409,13 +515,36 @@ impl Operations {
                 }
             }
             for (i, Object { key, class, title, crew, place, alerts, note }) in objects.iter().enumerate() {
-                let slot = layout.slot(i, area.min);
+                let mut slot = layout.slot(i, area.min);
+                let mut scale = 1.0;
+                let mut picture = layout.picture_size();
+                let reduced = versekit_core::motion::reduced();
+                if let Some((step, time)) = self.scene_frame
+                    && matches!(step, 1 | 10)
+                {
+                    let mut progress = if reduced { 1.0 } else { (time as f32 / 2.0).clamp(0.0, 1.0) };
+                    if step == 10 {
+                        progress = 1.0 - progress;
+                    }
+                    if i == 0 {
+                        let shift = (progress * 2.0).min(1.0);
+                        let solo = Formation::new(1, area.size(), max_alerts, places);
+                        let from = solo.slot(0, area.min);
+                        slot = egui::Rect::from_min_max(from.min.lerp(slot.min, shift), from.max.lerp(slot.max, shift));
+                        picture = solo.picture_size() * (1.0 - shift) + picture * shift;
+                    } else {
+                        scale = (progress * 2.0 - 1.0).max(0.0);
+                        if scale < 0.02 {
+                            continue;
+                        }
+                    }
+                }
                 if !ui.is_rect_visible(slot) {
                     continue;
                 }
-                let egui::Vec2 { x: w, y: h } = layout.picture_size();
+                let egui::Vec2 { x: w, y: h } = picture;
                 let at = slot.center() - egui::vec2(0.0, 15.0 + layout.alert_space * 0.5);
-                let pic = egui::Rect::from_center_size(at, egui::vec2(w, h));
+                let pic = egui::Rect::from_center_size(at, egui::vec2(w, h) * scale);
                 if self.fleet_ship == *key {
                     painter.add(egui::Shape::ellipse_stroke(
                         pic.center() + egui::vec2(0.0, h * 0.22),
@@ -423,7 +552,27 @@ impl Operations {
                         egui::Stroke::new(1.2, tint),
                     ));
                 }
-                crate::desk::fleet_picture(ui, pic, key, *class, theme);
+                let clock = self.scene_frame.map_or_else(|| ui.input(|s| s.time), |(_, time)| time);
+                let phase = if reduced { 0.5 } else { (clock * 1.4).fract() as f32 };
+                let level = if reduced { 1.0 } else { 0.62 + 0.38 * (clock * 6.0).cos() };
+                let damage = if alerts.0[0] && class.is_some() {
+                    if self.scene_frame.is_some_and(|(step, _)| step == 2) {
+                        Some(crate::desk::FleetDamage::Shield(level))
+                    } else {
+                        Some(crate::desk::FleetDamage::Hull(level))
+                    }
+                } else if alerts.0[3] && class.is_none() && self.scene_frame.is_some_and(|(step, _)| step == 8) {
+                    Some(crate::desk::FleetDamage::SimulatedWounds(level, 0.0))
+                } else {
+                    None
+                };
+                crate::desk::fleet_picture(ui, pic, key, *class, theme, damage);
+                if alerts.count() > 0 {
+                    if !reduced && self.scene_frame.is_none() {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    alerts.effects(&painter, pic, phase, self.scene_frame.is_some_and(|(step, _)| step == 2));
+                }
                 let label = |offset| {
                     egui::Rect::from_min_size(
                         egui::pos2(slot.left(), pic.bottom() + offset),
@@ -448,7 +597,7 @@ impl Operations {
         });
     }
 
-    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool, me: &str, cmd: &mut Option<Value>) {
+    pub(super) fn fleet_details(&self, ui: &mut Ui, room: &Value, demo: bool) {
         if let Some(v) = vessels(room, &self.live, demo).into_iter().find(|v| v.key == self.fleet_ship) {
             ui.small(t("hk_party_selected_ship"));
             ui.strong(model_name(v.class));
@@ -461,14 +610,6 @@ impl Operations {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(name(s, m));
                     ui.small(role(m.and_then(|r| r["role"].as_str()).unwrap_or(txt(s, "role"))));
-                    if room["leader"] == me && s["id"] != me {
-                        super::action(
-                            ui,
-                            &t("hk_party_kick"),
-                            cmd,
-                            serde_json::json!({"action":"kick","member":s["id"]}),
-                        );
-                    }
                 });
             }
         } else if let Some(id) = self.fleet_ship.strip_prefix("member:")
@@ -531,6 +672,24 @@ mod tests {
         assert!(narrow.picture_size().y >= 48.0);
         let crowded = Formation::new(12, egui::vec2(200.0, 285.0), 0, false);
         assert!(crowded.height() > 285.0 && crowded.picture_size().y >= 48.0);
+    }
+
+    #[test]
+    fn fleet_alarm_details_keep_each_crew_members_events_separate() {
+        let room = json!({"ships":{"one":"Hurricane"},"members":[
+            {"id":"a","name":"Pilot","ship":"one"},{"id":"b","name":"Gunner","ship":"one"}],
+            "preview_metrics":{"a":{"seat":"ship","role":"pilot","missile":true,"hit":true},
+                               "b":{"seat":"turret","role":"gunner","health":48,"injured":true}}});
+        let live = Live::default();
+        let ships = vessels(&room, &live, true);
+        let object = scene_objects(&ships, &room, &live, true).remove(0);
+        assert_eq!(object.alerts.0, [true, true, false, true]);
+        let lines: Vec<_> = object.note.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].starts_with("Pilot") && lines[0].contains(&t(ALARMS[1].2)) && lines[0].contains(&t(ALARMS[0].2))
+        );
+        assert!(lines[1].starts_with("Gunner") && lines[1].contains(&t(ALARMS[3].2)));
     }
 
     #[test]
