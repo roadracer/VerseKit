@@ -8356,8 +8356,8 @@ const NAV: [(&str, &[(&str, &str)]); 9] = [
     (
         "hf_gruppe_flotte",
         &[
-            ("s_atlas_title", "map"),
             ("hf_hangar", "plane"),
+            ("s_atlas_title", "map"),
             ("hf_meinlager", "package"),
             ("hf_staffellager", "boxes"),
             (ORG_STOCK_PAGE, "warehouse"),
@@ -10234,6 +10234,8 @@ fn usage_page_id(key: &str) -> Option<&'static str> {
         "hf_tastaturkarte" | "hf_joystickkarte" => usage_page_id("hf_joysticks"),
         "hf_spieldaten" => Some("ordner"),
         "hf_verbindungen" | "hf_auftraege_bt" => Some("basetool"),
+        // The star map used to be a tab of Contested Zones. Keep its existing counter.
+        "s_atlas_title" => usage_page_id("hf_contested"),
         // Any other page by its name in the overview, where the receiver knows that name; otherwise none.
         _ => versekit_core::overview::page_name(key).filter(|id| versekit_core::usage::PAGES.contains(id)),
     }

@@ -5837,6 +5837,7 @@
   "k_liste": "Every blueprint in the game to search, filter and tick off, with source and contract.",
   "k_fortschritt": "How much you already have per area and category, at a glance.",
   "k_auftragslog": "Which contract you played when, and which blueprints it hands out.",
+  "k_atlas": "Find locations and plan your route on the star map.",
   "k_hangar": "Your ships and their loadout. So HoboKit knows whether a blueprint fits one of them.",
   "k_einkaufsliste": "Everything your ships are still missing: buy or build, with a total.",
   "k_herstellung": "What an item needs to craft and what you are missing.",

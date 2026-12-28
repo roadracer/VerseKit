@@ -1882,6 +1882,7 @@ pub const PAGES: &[&str] = &[
     "hf_finanzen",
     "hf_bank",
     "hf_hangar",
+    "s_atlas_title",
     "hf_meinlager",
     "hf_staffellager",
     "s_ol_seite",
