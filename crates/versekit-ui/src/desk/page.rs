@@ -1113,10 +1113,21 @@ impl Desk {
             let key_down = i.key_down(Key::Space) || i.key_down(Key::Enter);
             (i.pointer.primary_pressed(), i.pointer.primary_down(), fresh, key_down)
         });
-        let by_pointer = response.is_pointer_button_down_on()
-            && down
-            && pointer
-            && (!env.mfd || ui.input(|i| i.pointer.total_drag_delta().is_none_or(|delta| delta.length() < 8.)));
+        // A stationary hold outlasts egui's click timeout. Check all movement, even a
+        // drag that returned to its origin within the same frame.
+        let stationary = !env.mfd || !hold || {
+            let limit = ui.ctx().options(|o| o.input_options.max_click_dist);
+            ui.input(|i| {
+                i.pointer.press_origin().is_some_and(|origin| {
+                    i.pointer.latest_pos().is_some_and(|p| origin.distance(p) <= limit)
+                        && !i
+                            .events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::PointerMoved(p) if origin.distance(*p) > limit))
+                })
+            })
+        };
+        let by_pointer = response.is_pointer_button_down_on() && down && pointer && stationary;
         let focused = response.has_focus() && focus_visible(ui, &response);
         if !enabled {
             if self.hold.as_ref().is_some_and(|h| h.id == spot.id) {
@@ -1145,7 +1156,7 @@ impl Desk {
                     let still = if keyboard {
                         focused && key_down
                     } else if env.mfd {
-                        down && pointer && ui.input(|i| i.pointer.total_drag_delta().is_some_and(|d| d.length() < 8.))
+                        down && pointer && stationary
                     } else {
                         by_pointer
                     };
@@ -1441,7 +1452,7 @@ impl Desk {
                 ("speed", "tm_w_tempo", "m/s"),
                 ("alt", "h_absolute_altitude", "m"),
                 ("heading", "tm_w_kurs", "°"),
-                ("boost", "tm_w_boost_vorrat", "%"),
+                ("boost", "tm_w_boost_an", "%"),
             ]
         };
         let mut metrics = metrics.to_vec();

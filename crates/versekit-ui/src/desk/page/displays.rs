@@ -52,6 +52,16 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
     };
     paint::frame(ui.painter(), rect, 3.0, fill, Stroke::new(1.0, if active { c.acc } else { c.line2 }));
     let painter = ui.painter_at(rect);
+    let mut rect = rect;
+    if key == "page" {
+        let tip = rect.right_center() - vec2(10., 0.);
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip + vec2(-4., -2.), tip + vec2(4., -2.), tip + vec2(0., 3.)],
+            c.text,
+            Stroke::NONE,
+        ));
+        rect.max.x -= 18.;
+    }
     let mut size = if key == "page" { 17.0 } else { 14.0 };
     while size > 10.0 && wide(&painter, label, semi(size)) > rect.width() - 6.0 {
         size -= 1.0;
@@ -84,8 +94,10 @@ fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, groups: &[(f32, &[&str])
     }
 }
 
-fn switch_columns(width: f32) -> usize {
-    if width >= 240. { 2 } else { 1 }
+const TWO_SWITCH_COLUMNS: f32 = 336.;
+
+fn switch_columns(area: Rect, count: usize) -> usize {
+    if area.width() >= TWO_SWITCH_COLUMNS && area.height() < count as f32 * 48. { 2 } else { 1 }
 }
 
 fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
@@ -175,7 +187,7 @@ impl Desk {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut scroll, |ui| {
             let h = if cols == 4 { viewport.height().max(440.) } else { (viewport.height() / 2.).max(440.) };
             let w = ui.available_width() / cols as f32;
-            let h = if switch_columns(w - 16.) == 1
+            let h = if w - 16. < TWO_SWITCH_COLUMNS
                 && (0..4).any(|slot| CONFIG.contains(&selected(slot, self.tabs.saved.displays.get(&slot))))
             {
                 h.max(95. + 48. * def("setFly").acts.len() as f32 * 9. / 8.)
@@ -238,7 +250,7 @@ impl Desk {
                         next = PAGES[(at + delta) % PAGES.len()];
                     }
                 }
-                if button(ui, env, slot, "page", bar.shrink2(vec2(42., 0.)), &format!("{}  ▾", title(page)), true) {
+                if button(ui, env, slot, "page", bar.shrink2(vec2(42., 0.)), &title(page), true) {
                     self.display_menu = (self.display_menu != Some(slot)).then_some(slot);
                     self.reactor = None;
                     self.hold = None;
@@ -345,7 +357,7 @@ impl Desk {
                 let row = [0., 3., 2., 1.][i];
                 Rect::from_min_size(area.min + vec2(0., step * row), vec2(area.width(), step))
             } else if d.kind == "switches" {
-                let cols = switch_columns(area.width());
+                let cols = switch_columns(area, hits.len());
                 let rows = hits.len().div_ceil(cols);
                 let step = area.height() / rows as f32;
                 let width = area.width() / cols as f32;
@@ -424,15 +436,16 @@ impl Desk {
         let status = (q.wait || q.off || q.moving || armed.is_some()).then(|| note.clone());
         let toggle = switch && !q.wait && armed.is_none() && !q.off;
         if toggle {
-            let narrow = r.width() < 122. && r.height() >= 42.;
+            let narrow = r.width() < 122.;
             let center = if narrow {
-                label.max.y -= 19.;
-                r.center_bottom() - vec2(0., 12.)
+                label.min.y = r.top();
+                label.max.y = r.bottom() - 14.;
+                r.center_bottom() - vec2(0., 7.)
             } else {
                 label.max.x -= 44.;
                 r.right_center() - vec2(25., 0.)
             };
-            let rail = Rect::from_center_size(center, vec2(36., 16.));
+            let rail = Rect::from_center_size(center, vec2(36., if narrow { 12. } else { 16. }));
             ui.painter().rect_filled(rail, 8., if active { c.acc } else { c.line3 });
             let target = match q.on {
                 Some(true) => 1.,
@@ -441,12 +454,13 @@ impl Desk {
             };
             let x =
                 ui.ctx().animate_value_with_time(response.id.with("knob"), target, if env.calm { 0. } else { 0.15 });
-            ui.painter().circle_filled(center + vec2(10. * x, 0.), 6., if active { c.bg } else { c.text });
+            ui.painter().circle_filled(
+                center + vec2(10. * x, 0.),
+                if narrow { 4. } else { 6. },
+                if active { c.bg } else { c.text },
+            );
             if q.on.is_none() {
                 caption(ui, rail, "?", c.bg, 12.);
-            }
-            if note.is_empty() && r.height() > 55. && !narrow {
-                note = tr(&q.word).into_owned();
             }
         }
         if !note.is_empty() {
@@ -463,7 +477,7 @@ impl Desk {
         if switch {
             label.min.x += 6.;
             let name = tr(&d.name);
-            let mut size = 16.;
+            let mut size = (label.height() * 0.75).clamp(10., 16.);
             while size > 10. && wide(ui.painter(), &name, semi(size)) > label.width() {
                 size -= 1.;
             }
