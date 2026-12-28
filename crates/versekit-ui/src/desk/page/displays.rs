@@ -50,7 +50,11 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
     } else {
         c.field
     };
-    paint::frame(ui.painter(), rect, 3.0, fill, Stroke::new(1.0, if active { c.acc } else { c.line2 }));
+    if key == "toggle" {
+        paint::frame(ui.painter(), rect, 3., fill, Stroke::new(1., c.line2));
+    } else {
+        keycap(ui.painter(), rect, fill, if active { c.acc } else { c.line2 });
+    }
     let painter = ui.painter_at(rect);
     let mut rect = rect;
     if key == "page" {
@@ -70,15 +74,16 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
     focus_visible(ui, &response) && response.clicked()
 }
 
-fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, groups: &[(f32, &[&str])]) {
+fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, page: &str) {
+    let groups = content(page);
     let unit = body.height() / groups.iter().map(|g| g.0).sum::<f32>();
     let mut y = body.top();
     for &(weight, keys) in groups {
         let w = body.width() / keys.len() as f32;
         for (i, key) in keys.iter().enumerate() {
             items.push(Item {
-                id: if keys == ["eW", "eS", "eT"] {
-                    format!("display-{slot}-{key}-column")
+                id: if page == "energy" && matches!(*key, "eW" | "eS" | "eT") {
+                    format!("display-{slot}-{key}-channel")
                 } else {
                     format!("display-{slot}-{key}")
                 },
@@ -103,15 +108,18 @@ fn switch_columns(area: Rect, count: usize) -> usize {
 fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
     match page {
         "status" => &[(1., &["hull", "shields"]), (6., &["holo"]), (1., &["hydrogen", "quantum"]), (1., &["systems"])],
-        "energy" => &[(2., &["pwr"]), (5., &["eW", "eS", "eT"]), (1.4, &["power", "ready"])],
+        "energy" => {
+            &[(2.6, &["pwr"]), (2., &["eW"]), (2., &["eS"]), (2., &["eT"]), (1.4, &["power", "eReset", "ready"])]
+        }
         "flight" => &[(8., &["setFly"]), (1., &["modeFly", "modeQt"])],
         "weapons" => &[(6., &["setGun"]), (1., &["modeGuns"])],
-        "hud" => &[(1., &["setView"])],
+        "hud" => &[(2., &["pwr"]), (1., &["hull", "shields"]), (3., &["setView"])],
         "guns" => &[
-            (1., &["wpset"]),
-            (1., &["weapons"]),
+            (1.6, &["wpset", "weapons"]),
             (1., &["modeGuns", "gimbal"]),
-            (2., &["eW"]),
+            (1., &["stagger", "onepip"]),
+            (1., &["lines", "lag"]),
+            (1., &["eW"]),
             (1., &["decoys", "noise"]),
         ],
         "shields" => {
@@ -125,6 +133,9 @@ fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
             (1., &["docking", "atc"]),
         ],
         "scan" => &[
+            (1., &["qtState", "qtTarget"]),
+            (1., &["hydrogen", "quantum"]),
+            (1., &["spool", "calib"]),
             (1., &["mode"]),
             (1., &["modeScan", "radarPing"]),
             (1., &["modeMine", "modeSalv"]),
@@ -209,7 +220,7 @@ impl Desk {
                     body.min.y += 36.;
                 }
                 if self.display_menu != Some(slot) {
-                    rows(&mut items, slot, body, content(page));
+                    rows(&mut items, slot, body, page);
                 }
                 frames.push((frame.translate(grid.min.to_vec2()), page));
             }
@@ -293,7 +304,7 @@ impl Desk {
 }
 pub(super) fn native(it: &Item) -> bool {
     matches!(it.def().kind.as_str(), "button" | "strip" | "switches")
-        || matches!(it.t.as_str(), "hull" | "shields" | "hydrogen" | "quantum")
+        || matches!(it.t.as_str(), "hull" | "shields" | "hydrogen" | "quantum" | "weapons" | "wpset" | "pwr")
 }
 
 fn caption(ui: &Ui, rect: Rect, label: &str, color: Color32, max: f32) {
@@ -310,6 +321,10 @@ impl Desk {
         let area = env.place(Room::of(it));
         let c = &env.tints;
         let d = it.def();
+        if matches!(it.t.as_str(), "pwr" | "weapons" | "wpset") {
+            self.with_cx(ui.ctx(), env, false, |cx| readout(ui, c, area.shrink(4.), cx, it));
+            return;
+        }
         if d.kind == "num" {
             let r = area.shrink(4.);
             let (v, value, level) = self.with_cx(ui.ctx(), env, false, |cx| {
@@ -349,13 +364,20 @@ impl Desk {
             }
             return;
         }
-        let vertical = matches!(it.t.as_str(), "eW" | "eS" | "eT") && it.id.ends_with("-column");
+        let mut area = area;
+        if it.id.ends_with("-channel") && area.height() >= 67. {
+            let mut line = area.shrink(3.);
+            line.max.y = area.top() + (area.height() - 48.).min(area.height() * 0.49);
+            self.with_cx(ui.ctx(), env, false, |cx| channel(ui, c, line, cx, &it.t));
+            area.min.y = line.bottom();
+        }
         let hits = hits_of(it, area.width().into(), area.height().into());
         for (i, hit) in hits.iter().enumerate() {
-            let r = if vertical {
-                let step = area.height() / 4.;
-                let row = [0., 3., 2., 1.][i];
-                Rect::from_min_size(area.min + vec2(0., step * row), vec2(area.width(), step))
+            let r = if matches!(it.t.as_str(), "eW" | "eS" | "eT") && (214.0..285.).contains(&area.width()) {
+                let w = area.width();
+                let first = (w - 166.).max(0.);
+                let (x, width) = [(0., first), (first, 48.), (first + 48., 48.), (first + 96., 70.)][i];
+                Rect::from_min_size(area.min + vec2(x, 0.), vec2(width, area.height()))
             } else if d.kind == "switches" {
                 let cols = switch_columns(area, hits.len());
                 let rows = hits.len().div_ceil(cols);
@@ -369,6 +391,7 @@ impl Desk {
                 Rect::from_min_size(area.min + vec2(hit.x as f32, hit.y as f32), vec2(hit.w as f32, hit.h as f32))
             }
             .shrink(2.);
+            let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(72.)));
             let id = ui.scope_id().with((&it.id, &hit.act));
             seen.insert(id);
             let spot = Spot {
@@ -415,7 +438,7 @@ impl Desk {
             ui.painter().rect_filled(r, 0., bg);
             ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1., c.line2));
         } else {
-            paint::frame(ui.painter(), r, 5., bg, Stroke::new(1., border));
+            keycap(ui.painter(), r, bg, border);
         }
         let mut label = r.shrink(3.);
         if q.off {
@@ -431,7 +454,7 @@ impl Desk {
         } else if q.wait || q.off || q.moving {
             note = if q.word.is_empty() { "—".into() } else { tr(&q.word).into_owned() };
         } else if hold {
-            note = tr("Удерживайте").into_owned();
+            note = tr(if r.width() < 86. { "Удержание" } else { "Удерживайте" }).into_owned();
         }
         let status = (q.wait || q.off || q.moving || armed.is_some()).then(|| note.clone());
         let toggle = switch && !q.wait && armed.is_none() && !q.off;
@@ -499,4 +522,159 @@ impl Desk {
         );
         status
     }
+}
+
+fn keycap(p: &Painter, r: Rect, fill: Color32, border: Color32) {
+    let cut = vec2(7., 0.);
+    let down = vec2(0., 7.);
+    p.add(Shape::convex_polygon(
+        vec![
+            r.left_top() + cut,
+            r.right_top(),
+            r.right_bottom() - down,
+            r.right_bottom() - cut,
+            r.left_bottom(),
+            r.left_top() + down,
+        ],
+        fill,
+        Stroke::new(1., border),
+    ));
+    p.line_segment([r.left_bottom() + vec2(8., -3.), r.right_bottom() - vec2(11., 3.)], Stroke::new(2., border));
+}
+
+fn ready(s: &S) -> String {
+    let (n, total) = (s.n("guns"), s.n("gunsAll"));
+    if s.b("pwW") == Some(false) {
+        tr("Нет питания").into_owned()
+    } else if !n.is_finite() {
+        "—".into()
+    } else if total.is_finite() {
+        format!("{n:.0} / {total:.0}")
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+fn channel(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, key: &str) {
+    let s = cx.s;
+    let name = match key {
+        "eW" => "weapons",
+        "eS" => "shields",
+        _ => "boost",
+    };
+    let shields_off = name == "shields" && s.b("pwS") == Some(false);
+    let reading = match name {
+        "weapons" => None,
+        "shields" if !super::super::state::shields_up(s) => None,
+        _ => Some(cx.value(name)).filter(|v| v.is_finite()),
+    };
+    let value = match reading {
+        Some(v) => format!("{v:.0}%"),
+        None if name == "weapons" => ready(s),
+        None if shields_off => tr("Выкл.").into_owned(),
+        None => "—".into(),
+    };
+    let mut left = r;
+    left.max.x = r.center().x;
+    let mut right = r;
+    right.min.x = left.max.x;
+    ui.painter().rect_filled(r, 0., faint(c.acc, 0.07));
+    let label = match name {
+        "shields" => "Заряд щитов",
+        "boost" => "Запас форсажа",
+        _ => &def(name).name,
+    };
+    caption(ui, left, &tr(label), c.mute, 16.);
+    let linked = cx.on && s.link && s.in_ship();
+    let mut color = c.acc;
+    if let Some(v) = reading.filter(|_| linked) {
+        color = match cx.level(name, v) {
+            "bad" => c.bad,
+            "warn" => c.warn,
+            _ => c.acc,
+        };
+        let line =
+            Rect::from_min_size(r.left_bottom() - vec2(0., 2.), vec2(r.width() * (v as f32 / 100.).clamp(0., 1.), 2.));
+        ui.painter().rect_filled(line, 0., color);
+    }
+    caption(ui, right, if linked { &value } else { "—" }, color, 22.);
+}
+
+fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
+    let s = cx.s;
+    let linked = cx.on && s.link && s.in_ship();
+    let p = ui.painter_at(r);
+    let mut header = r;
+    header.max.y = header.top() + r.height().min(21.);
+    caption(ui, header, &tr(&it.def().name), c.mute, 15.);
+    let mut body = r;
+    body.min.y = header.bottom();
+    if it.t == "pwr" {
+        for (i, (key, name)) in [
+            ("power", "Реактор"),
+            ("pwCool", "Охлаждение"),
+            ("pwW", "Оружие"),
+            ("pwSens", "Сенсоры"),
+            ("pwS", "Щиты"),
+            ("pwLife", "Кислород"),
+            ("pwT", "Двигатели"),
+            ("pwGrav", "Гравитация"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let size = vec2(body.width() / 2., body.height() / 4.);
+            let row =
+                Rect::from_min_size(body.min + vec2(size.x * (i % 2) as f32, size.y * (i / 2) as f32), size).shrink(1.);
+            let state = if linked { s.b(key).or_else(|| if cx.sim { s.b("power") } else { None }) } else { None };
+            let (word, color) = match state {
+                Some(true) => ("Вкл.", c.acc),
+                Some(false) => ("Выкл.", c.warn),
+                None => ("—", c.mute),
+            };
+            p.rect_filled(row, 0., c.field);
+            p.line_segment([row.left_top(), row.left_bottom()], Stroke::new(2., color));
+            let mut label = row;
+            label.max.x -= row.width() * 0.34;
+            let mut value = row;
+            value.min.x = label.right();
+            caption(ui, label, &tr(name), c.text, 15.);
+            caption(ui, value, &tr(word), color, 14.);
+        }
+        return;
+    }
+    let guns = it.t == "weapons";
+    let value = if !linked {
+        "—".into()
+    } else if guns {
+        ready(s)
+    } else {
+        let set = s.said("wpset");
+        if !set.is_empty() {
+            tr(set).into_owned()
+        } else if cx.sim {
+            tr("Все орудия").into_owned()
+        } else {
+            "—".into()
+        }
+    };
+    p.rect_filled(body, 0., c.field);
+    if guns && linked && s.b("pwW") != Some(false) {
+        let (n, total) = (s.n("guns"), s.n("gunsAll"));
+        // A missing capacity permits a tally, never an inferred maximum.
+        let total = if total.is_finite() { total } else { n };
+        if n >= 0. && n <= total && total <= 32. && total > 0. && total.fract() == 0. && n.fract() == 0. {
+            let step = (body.width() / total as f32).min(32.);
+            let offset = (body.width() - step * total as f32) / 2.;
+            let h = (body.height() * 0.33).min(40.);
+            for i in 0..total as usize {
+                let cell = Rect::from_min_size(body.left_bottom() + vec2(offset + i as f32 * step, -h), vec2(step, h))
+                    .shrink(2.);
+                let color = if i < n as usize { c.acc } else { c.line2 };
+                p.rect_filled(cell, 1., color);
+            }
+            body.max.y -= h;
+        }
+    }
+    caption(ui, body, &value, c.text, 22.);
 }

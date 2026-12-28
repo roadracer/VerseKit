@@ -53,7 +53,7 @@ pub struct Command {
     pub direct: &'static str,
 }
 
-const COMMANDS: [(&str, &str); 77] = [
+const COMMANDS: [(&str, &str); 78] = [
     ("gear", "v_toggle_landing_system"),
     ("doors", "v_toggle_all_doors"),
     ("locks", "v_toggle_all_doorlocks"),
@@ -90,6 +90,7 @@ const COMMANDS: [(&str, &str); 77] = [
     ("eWT", "v_power_toggle_weapons"),
     ("eWL", "v_engineering_assignment_weapons_decrease"),
     ("eWM", "v_engineering_assignment_weapons_increase"),
+    ("eReset", "v_engineering_assignment_reset"),
     ("eWX", "v_engineering_assignment_weapons_max"),
     ("eST", "v_power_toggle_shields"),
     ("eSL", "v_engineering_assignment_shields_decrease"),

@@ -660,3 +660,7 @@ MedPen: травмы остались = MedPen: injuries remain
 Хлопать = Clap
 Привет = Greet
 Махнуть = Wave
+Заряд щитов = Shield charge
+Запас форсажа = Boost reserve
+Сброс энергии = Reset power
+Сбросить распределение энергии = Reset power allocation

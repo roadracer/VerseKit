@@ -601,6 +601,24 @@ fn mfd_menu_escape_and_drag_do_not_activate_power_controls() {
 }
 
 #[test]
+fn mfd_reset_needs_a_stationary_hold_and_uses_the_assignment_binding() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    let reset = middle(&drill, "eReset");
+    click(&mut drill, reset);
+    pass(&mut drill, 1.2);
+    assert!(sent(&drill).is_empty());
+    down(&mut drill, reset);
+    pass(&mut drill, 0.9);
+    drill.drop_at(reset);
+    drill.run_steps(2);
+    assert_eq!(sent(&drill), ["eReset"]);
+    assert_eq!(super::reach::command("eReset").unwrap().key, Some("v_engineering_assignment_reset"));
+}
+
+#[test]
 fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
