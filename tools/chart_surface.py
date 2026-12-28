@@ -23,7 +23,8 @@ Example (PowerShell):
 
 Use north-up equirectangular images with longitude zero at the centre.
 The colour file stem must match the chart name (or supply --name).
-Place surfaces/ next to HoboKit.exe or set HOBOKIT_SURFACES to that directory.
+Place surfaces/ next to HoboKit.exe or in the working directory for cargo run.
+HOBOKIT_SURFACES overrides both directories.
 Restart after import. Only use files you have rights to use. Do not bundle
 third-party data. Height is relative, for illustration only, never altitude.
 """

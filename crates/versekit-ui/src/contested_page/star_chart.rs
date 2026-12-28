@@ -746,11 +746,11 @@ impl Atlas {
             .copied()
             .filter(|&i| {
                 let o = &self.objects[i];
-                if Some(&o.system) != self.system.as_ref() || o.kind == "Star" {
+                if Some(&o.system) != self.system.as_ref() || o.kind == "Star" || self.surfaces.missing(&o.name) {
                     return false;
                 }
                 let radius = (flight::dimensions(o).0 / cam.extent) as f32 * side;
-                radius >= 28. && radius <= side * 4. && rect.expand(radius).contains(center + cam.project(o.pos, side))
+                radius >= 28. && rect.distance_to_pos(center + cam.project(o.pos, side)) <= radius
             })
             .max_by_key(|&i| (Some(i) == self.focus, flight::dimensions(&self.objects[i]).0 as u64));
         for &i in &self.bodies {

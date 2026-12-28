@@ -227,7 +227,7 @@ impl Camera {
         let r = dimensions(o).0;
         let px = (r / self.extent) as f32 * side;
         let c = center + self.project(o.pos, side);
-        if px < 5. || px > side * 4. || !p.clip_rect().expand(px).contains(c) {
+        if px < 5. || (o.kind == "Star" && px > side * 4.) || p.clip_rect().distance_to_pos(c) > px {
             return;
         }
         let tint = match o.name.as_str() {

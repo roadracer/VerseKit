@@ -27,9 +27,10 @@ struct Surface {
 }
 
 fn read(name: &str) -> Option<Surface> {
-    let dir = std::env::var_os("HOBOKIT_SURFACES")
-        .map(std::path::PathBuf::from)
-        .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("surfaces")))?;
+    let dir = std::env::var_os("HOBOKIT_SURFACES").map(std::path::PathBuf::from).or_else(|| {
+        let beside = std::env::current_exe().ok()?.parent()?.join("surfaces");
+        Some(if beside.is_dir() { beside } else { std::env::current_dir().ok()?.join("surfaces") })
+    })?;
     let mut file = std::fs::File::open(dir.join(format!("{}.surface", name.to_ascii_lowercase()))).ok()?;
     if file.metadata().ok()?.len() != (RGB + HEIGHT) as u64 {
         return None;
@@ -57,6 +58,10 @@ struct Globe {
 }
 
 impl Cache {
+    pub(super) fn missing(&self, name: &str) -> bool {
+        self.absent.contains(name)
+    }
+
     pub(super) fn paint(
         &mut self,
         p: &egui::Painter,
@@ -70,13 +75,18 @@ impl Cache {
                 Err(TryRecvError::Empty) => {}
                 result => {
                     if let Ok(Some(data)) = result {
-                        let texture = p.ctx().load_texture(key.clone(), data.image, egui::TextureOptions::LINEAR);
-                        self.ready = Some((
-                            key.clone(),
-                            Globe { texture, heights: data.heights, grid: vec![], slices: 0, projected: None },
-                        ));
+                        // A late B must never evict A after returning to A.
+                        if key == name {
+                            let texture = p.ctx().load_texture(key.clone(), data.image, egui::TextureOptions::LINEAR);
+                            self.ready = Some((
+                                key.clone(),
+                                Globe { texture, heights: data.heights, grid: vec![], slices: 0, projected: None },
+                            ));
+                        }
                     } else {
                         self.absent.insert(key.clone());
+                        // Select another visible body even when the camera is stationary.
+                        p.ctx().request_repaint();
                     }
                     self.pending = None;
                 }
@@ -102,6 +112,7 @@ impl Cache {
                 self.pending = Some((name.to_owned(), rx));
             } else {
                 self.absent.insert(name.to_owned());
+                p.ctx().request_repaint();
             }
         }
         false
@@ -212,4 +223,40 @@ fn star_chart_surface_culls_far_side_and_reuses_stationary_view() {
         assert!(second.indices.iter().any(|&i| second.vertices[i as usize].uv.y > 0.75));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn star_chart_surface_rejects_late_uploads_and_remembers_misses() {
+    let ctx = egui::Context::default();
+    let mut cache = Cache::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let mut receive = |key: &str, found: bool| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(found.then(|| Surface {
+                image: egui::ColorImage::filled([2, 1], Color32::WHITE),
+                heights: vec![0; HEIGHT],
+            }))
+            .unwrap();
+            cache.pending = Some((key.into(), rx));
+            assert!(cache.paint(ui.painter(), "A", &Camera::default(), egui::pos2(50., 50.), 80.));
+            cache.ready.as_ref().unwrap().1.texture.id()
+        };
+        let id = receive("A", true);
+        assert_eq!(receive("B", true), id);
+        assert_eq!(receive("C", false), id);
+        assert!(cache.missing("C"));
+        assert!(!cache.missing("B"));
+        assert!(cache.pending.is_none());
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+#[ignore = "run from the worktree root with local surface files"]
+fn star_chart_local_surfaces() {
+    assert!(std::env::var_os("HOBOKIT_SURFACES").is_none());
+    for name in ["Pyro IV", "microTech"] {
+        let data = read(name).unwrap();
+        assert!(data.heights.iter().any(|&v| v > 0));
+    }
 }
