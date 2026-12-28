@@ -613,6 +613,10 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     if own && !versekit_core::edition::IS_TEST_BUILD && crate::hobokit_install::available() {
         page.use_hobokit_updates(crate::hobokit_install::prepare, crate::hobokit_install::take_notice());
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if own && !versekit_core::edition::IS_TEST_BUILD && crate::updates::appimage::available() {
+        page.use_hobokit_updates(crate::updates::appimage::prepare, None);
+    }
     // After a restored backup the program starts itself anew (see `restart`).
     page.offer_restart(true);
     page.use_own_frame(own_frame());
@@ -702,6 +706,8 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     // The steps of counting still pending are done before the process ends, for a limited time.
     versekit_core::usage::finish(versekit_core::usage::FINISH_WAIT);
     versekit_core::late_write::finish(versekit_core::late_write::FINISH_WAIT);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    crate::updates::appimage::finish();
     ended
 }
 

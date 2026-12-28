@@ -401,6 +401,9 @@ pub(crate) fn install_at_exit(version: &str) {
     });
 }
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) mod appimage;
+
 /// Starts the new AppImage with a cleaned environment, its output in a file of the data folder. It replaces the
 /// process that holds the single instance (the overlay, also when the main window fetched the update), or this one.
 fn start_new(path: &Path) -> io::Result<Box<dyn Started>> {

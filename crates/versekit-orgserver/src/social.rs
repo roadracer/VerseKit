@@ -580,7 +580,9 @@ mod tests {
         let enable = json!({"op":"enable","location":false});
         assert_eq!(live("c", &a, view.clone(), 13).0, 403);
         assert!(live("b", &b, view.clone(), 13).1["members"].as_object().unwrap().is_empty());
-        let grant = live("a", &a, enable.clone(), 13).1["grant"].clone();
+        let enabled = live("a", &a, enable.clone(), 13).1;
+        assert_eq!(enabled["server_time"], 13);
+        let grant = enabled["grant"].clone();
         let publish = |grant: &Value, at: u64| {
             json!({"op":"publish","grant":grant,"sampled":at,
             "metrics":{"ship":"TEST_PRIVATE_SHIP","shields":82,"speed":240}})
@@ -591,6 +593,8 @@ mod tests {
         with_place["metrics"]["place"] = json!("TEST_PRIVATE_PLACE");
         assert_eq!(live("a", &a, with_place, 14).0, 400);
         let got = live("b", &b, view.clone(), 15).1;
+        assert_eq!(got["server_time"], 15);
+        assert_eq!(got["members"]["a"]["remaining"], 7);
         assert_eq!(got["members"]["a"]["metrics"]["shields"], 82);
         assert!(got["members"]["a"]["metrics"]["place"].is_null());
         // Exercise an unrelated normal save while a current snapshot exists.
@@ -614,8 +618,20 @@ mod tests {
         assert_eq!(live("b", &b, view.clone(), 28).0, 403);
         let new_b = invite_and_accept(&s, "a", "b", 29)["membership"].clone();
         assert_ne!(b, new_b);
-        assert_eq!(live("b", &b, enable, 30).0, 409);
+        assert_eq!(live("b", &b, enable.clone(), 30).0, 409);
         assert_eq!(live("b", &new_b, publish(&b_grant, 30), 30).0, 409);
+
+        // With a sender six seconds behind, even regular 3 s polls see a gap.
+        let enabled = live("b", &new_b, enable, 31).1;
+        let grant = &enabled["grant"];
+        assert_eq!(live("b", &new_b, publish(grant, 26), 32).0, 200);
+        assert_eq!(live("a", &a, view.clone(), 32).1["members"]["b"]["remaining"], 2);
+        assert!(live("a", &a, view.clone(), 34).1["members"]["b"].is_null());
+        // Timestamp the next publication from the server clock. A later poll still sees it.
+        let sampled = enabled["server_time"].as_u64().unwrap() + 4;
+        assert_eq!(live("b", &new_b, publish(grant, sampled), 35).0, 200);
+        assert_eq!(live("a", &a, view.clone(), 38).1["members"]["b"]["remaining"], 5);
+        assert!(live("a", &a, view, 43).1["members"]["b"].is_null());
         std::fs::remove_file(file).unwrap();
     }
 

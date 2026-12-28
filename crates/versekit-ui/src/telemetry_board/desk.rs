@@ -20,7 +20,39 @@
 use super::*;
 use crate::desk::{Asked, Feed};
 
+fn live_rates(state: &State, link: Link, now: Instant) -> (Option<f64>, Option<f64>) {
+    if link != Link::Reading {
+        return (None, None);
+    }
+    let metric = |key| state.received_number(key, now).filter(|n| n.is_finite());
+    (metric("server_fps"), metric("ping"))
+}
+
+#[test]
+fn footer_rates_require_explicit_fresh_values_and_a_live_link() {
+    let now = Instant::now();
+    let mut state = State::default();
+    // Game → debug → ping contains a real 0, server FPS wrapper lacks its float.
+    assert!(state.take(&[74, 11, 42, 9, 58, 5, 13, 0, 0, 0, 0, 66, 0], now));
+    assert_eq!(live_rates(&state, Link::Reading, now), (None, Some(0.0)));
+    // A replacement packet reports only server FPS (30.0).
+    assert!(state.take(&[74, 9, 42, 7, 66, 5, 13, 0, 0, 240, 65], now));
+    assert_eq!(live_rates(&state, Link::Reading, now), (Some(30.0), None));
+    assert_eq!(live_rates(&state, Link::Waiting, now), (None, None));
+    assert_eq!(live_rates(&state, Link::Reading, now + std::time::Duration::from_secs(60)), (None, None));
+}
+
 impl TelemetryBoard {
+    /// Share the desk reader. An absent stream must never display preview data.
+    pub(crate) fn footer_rates(&mut self, ctx: &egui::Context) -> (Option<f64>, Option<f64>) {
+        if !self.saves {
+            return Default::default();
+        }
+        self.start_reader(ctx);
+        let (state, link) = self.snapshot();
+        live_rates(&state, link, Instant::now())
+    }
+
     /// Draws the desk over the whole room of `ui`; tells which page a button of it opens.
     pub fn show_desk(
         &mut self,

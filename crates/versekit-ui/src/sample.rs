@@ -647,6 +647,7 @@ pub struct SamplePage {
     overview_two: bool,
     /// Order of the navigation groups (indices into `NAV`); Basetool order first.
     group_order: Vec<usize>,
+    hidden_links: std::collections::BTreeSet<String>,
     /// The group being dragged (its place in the order).
     dragging_group: Option<usize>,
     mine_first: bool,
@@ -1806,6 +1807,7 @@ impl SamplePage {
             nav_hit: String::new(),
             overview_two: false,
             group_order: (0..NAV.len()).collect(),
+            hidden_links: hidden_links_from(None),
             dragging_group: None,
             mine_first: false,
             update_loaded: false,
@@ -3700,7 +3702,12 @@ impl SamplePage {
     /// A click on the name of the head of group `g`: opens the page of the group opened last, else the one opened
     /// most, else the first one shown, and opens the group so the page stands in it.
     fn open_group_page(&mut self, ctx: &egui::Context, g: usize, route: &'static str) {
-        let pages: Vec<&str> = NAV[g].1.iter().map(|(page, _)| *page).filter(|page| !self.page_hidden(page)).collect();
+        let pages: Vec<&str> = NAV[g]
+            .1
+            .iter()
+            .map(|(page, _)| *page)
+            .filter(|page| !self.page_hidden(page) && !self.link_hidden(page))
+            .collect();
         let Some(page) = self.visits.target(group_id(g), &pages) else { return };
         self.page = page.to_string();
         self.usage_route = Some(route);
@@ -4445,6 +4452,7 @@ impl SamplePage {
         self.ui_language = language::choice_of(&data);
         self.play_head = paths.setting_bool(versekit_core::overview::PLAYTIME_HEAD_SETTING, false);
         self.check_interval = paths.setting_int(versekit_core::overlay::keys::INTERVAL, 3, Some(1), Some(60));
+        self.hidden_links = hidden_links_from(paths.settings().iter().find(|(k, _)| k == HIDDEN_LINKS).map(|(_, v)| v));
         self.groups_closed = GROUP_SETTINGS.map(|(_, key)| paths.setting_bool(key, false));
         self.group_order =
             group_order_from(paths.settings().iter().find(|(k, _)| k == GROUP_ORDER_SETTING).map(|(_, v)| v));
@@ -4711,6 +4719,9 @@ impl SamplePage {
             GROUP_SETTINGS.iter().zip(self.groups_closed).map(|((_, key), closed)| (*key, Value::Bool(closed))),
         );
         values.push((GROUP_ORDER_SETTING, group_order_value(&self.group_order)));
+        if self.hobosec {
+            values.push((HIDDEN_LINKS, Value::Array(self.hidden_links.iter().map(|id| Value::str(id)).collect())));
+        }
         values.extend(self.visits.values());
         values.push((versekit_core::navigation::START_SETTING, Value::str(&self.start_page)));
         values.extend([
@@ -5254,9 +5265,56 @@ impl SamplePage {
         });
     }
 
-    /// The head bar of the window model (4.12): name, version and play time
-    /// at the left, the setup button at the right. No update button:
-    /// the update bar takes its place.
+    /// Navigation visibility never removes a page, its data or its module.
+    fn link_hidden(&self, id: &str) -> bool {
+        self.hobosec && self.hidden_links.contains(id)
+    }
+
+    fn menu_preferences(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing(t("s_ei_seitenleiste"), |ui| {
+            if ui.button(t("s_ml_luecke_alle")).clicked() {
+                self.hidden_links.clear();
+            }
+            let mut entries = vec![(TOP_PAGE.0, false)];
+            for &g in &self.group_order {
+                let (group, pages) = NAV[g];
+                if group == SETTINGS_GROUP {
+                    continue;
+                }
+                let visible: Vec<_> = pages.iter().filter(|(key, _)| !self.page_hidden(key)).collect();
+                if !visible.is_empty() {
+                    entries.push((group, true));
+                    entries.extend(visible.into_iter().map(|(key, _)| (*key, false)));
+                }
+            }
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                for (id, heading) in entries {
+                    if heading {
+                        ui.separator();
+                        ui.strong(t(id));
+                    } else {
+                        self.link_choice(ui, id);
+                    }
+                }
+                ui.separator();
+                for id in ["s_sp_start_knopf", "hf_discord", "hf_github"] {
+                    self.link_choice(ui, id);
+                }
+            });
+        });
+    }
+
+    fn link_choice(&mut self, ui: &mut egui::Ui, id: &str) {
+        let mut shown = !self.link_hidden(id);
+        if ui.checkbox(&mut shown, t(id)).changed() {
+            if shown {
+                self.hidden_links.remove(id);
+            } else {
+                self.hidden_links.insert(id.to_string());
+            }
+        }
+    }
+
     fn head_bar(&mut self, ui: &mut egui::Ui, scheme: &Scheme) {
         use versekit_core::language::t;
         let (rect, _) =
@@ -5279,15 +5337,35 @@ impl SamplePage {
         } else {
             (t("hf_update"), t("hf_hinweis_update"), widgets::Alarm::No)
         };
-        if widgets::bar_action(&mut right, scheme, "download", &word, &hint, alarm).clicked() {
+        let update = if self.hobosec && !self.update_waits() {
+            widgets::icon_button(&mut right, scheme, "download", &hint)
+        } else {
+            widgets::bar_action(&mut right, scheme, "download", &word, &hint, alarm)
+        };
+        if update.clicked() {
             self.page = "hf_ueber".to_string();
             self.usage_route = Some("sprung");
         }
         right.add_space(8.0);
-        if widgets::bar_action(&mut right, scheme, "wand-sparkles", &t("hf_einrichtung"), &t("hf_hinweis_einr"), false)
+        let setup = if self.hobosec {
+            widgets::icon_button(&mut right, scheme, "wand-sparkles", &t("hf_hinweis_einr"))
+        } else {
+            widgets::bar_action(&mut right, scheme, "wand-sparkles", &t("hf_einrichtung"), &t("hf_hinweis_einr"), false)
+        };
+        if setup.clicked() {
+            self.open_setup();
+        }
+        if self.hobosec
+            && widgets::icon_button(
+                &mut right,
+                scheme,
+                "settings",
+                &format!("{} · {}", t("hf_gruppe_einst"), t("hf_allgemein")),
+            )
             .clicked()
         {
-            self.open_setup();
+            self.page = "hf_allgemein".to_string();
+            self.usage_route = Some("sprung");
         }
         // The play time at the right, before the setup button (like 4.12);
         // laid out from the right, so the text comes before its clock. On real
@@ -5300,7 +5378,7 @@ impl SamplePage {
             Some(overview) => overview.head.clone(),
             None => Some(("412 h 30 min  (+1 h 05 min)".to_string(), t("hf_zeit_h").replace("{0}", "04.08.2026"))),
         };
-        if let Some((time, hover)) = played {
+        if let Some((time, hover)) = played.filter(|_| !self.hobosec) {
             let label = egui::Label::new(RichText::new(time).small().color(color(scheme.sub))).selectable(false);
             right.add(label).on_hover_text(hover);
             if let Some(image) = crate::icons::image("clock", scheme.sub, 14.0) {
@@ -5319,6 +5397,13 @@ impl SamplePage {
         let mut left = ui.new_child(
             egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        if self.telemetry_only() {
+            let folded = self.telemetry.desk.menu_folded();
+            let label = t(if folded { "hf_menue_auf" } else { "h_menu_fold" });
+            if widgets::icon_button(&mut left, scheme, "menu", &label).clicked() {
+                self.telemetry.desk.fold_menu(!folded);
+            }
+        }
         // The icon of the program before its name, as tall as the line.
         let icon = crate::window_look::program_texture(left.ctx());
         let side = left.text_style_height(&egui::TextStyle::Body).max(16.0);
@@ -5376,6 +5461,44 @@ impl SamplePage {
             if widgets::bar_action(&mut left, scheme, "flask-conical", &word, &hint, widgets::Alarm::News).clicked() {
                 self.page = "hf_ordner".to_string();
                 self.usage_route = Some("sprung");
+            }
+        }
+        // Wide windows also offer shortcuts to the visible pinned pages.
+        if self.hobosec && self.extension.is_none() {
+            let mut links = vec![("", "gauge", t("hf_telemetrie")), (TOP_PAGE.0, TOP_PAGE.1, t(TOP_PAGE.0))];
+            if !self.page_hidden("hf_contested") {
+                links.push(("hf_contested", "map", t("s_cz_karten")));
+            }
+            links.retain(|(page, _, _)| !self.link_hidden(if page.is_empty() { "hf_telemetrie" } else { page }));
+            let width: f32 = links
+                .iter()
+                .map(|(_, _, title)| widgets::TabSize::Small.width(&left, title) + 25.0 + left.spacing().item_spacing.x)
+                .sum();
+            if left.available_width() >= width + 16.0 {
+                left.add_space(12.0);
+                for (page, icon, title) in links {
+                    let active = self.page == page
+                        && match page {
+                            "" => !self.overview_tiles,
+                            "hf_contested" => self.contested.tab == contested_page::Tab::Maps,
+                            _ => true,
+                        };
+                    let alarm = if active { widgets::Alarm::News } else { widgets::Alarm::No };
+                    let tab = widgets::bar_action(&mut left, scheme, icon, &title, &title, alarm);
+                    if active {
+                        let y = rect.bottom() - 2.0;
+                        left.painter().hline(tab.rect.x_range(), y, egui::Stroke::new(2.0, color(scheme.accent)));
+                    }
+                    if tab.clicked() {
+                        self.page = page.to_string();
+                        self.usage_route = Some("sprung");
+                        if page.is_empty() {
+                            self.overview_tiles = false;
+                        } else if page == "hf_contested" {
+                            self.contested.tab = contested_page::Tab::Maps;
+                        }
+                    }
+                }
             }
         }
         // An embedding program may mark the head bar; a click on its mark can open a page.
@@ -5750,7 +5873,8 @@ impl SamplePage {
             } else {
                 (format!("{} ({})", t("hf_diagnose"), self.error_count), widgets::Alarm::Loud)
             };
-            if widgets::bar_action(bar, scheme, "bug", &word, &t("hf_diagnose"), alarm).clicked() {
+            let report = if self.hobosec && self.error_count == 0 { t("h_report_short") } else { word };
+            if widgets::bar_action(bar, scheme, "bug", &report, &t("hf_diagnose"), alarm).clicked() {
                 open = Some("hf_diagnose");
             }
             if !self.hobosec
@@ -5759,14 +5883,52 @@ impl SamplePage {
             {
                 open = Some("hf_wasistneu");
             }
-            if widgets::bar_action(bar, scheme, "archive-restore", &t("hf_sicherung"), &t("hf_hinweis_sich"), false)
-                .clicked()
-            {
+            let backup = t(if self.hobosec { "h_backup_short" } else { "hf_sicherung" });
+            if widgets::bar_action(bar, scheme, "archive-restore", &backup, &t("hf_hinweis_sich"), false).clicked() {
                 if self.real() {
                     self.open_backup();
                 } else {
                     self.pin_notice = Some((now, t("s_mu_sicherung_angelegt")));
                 }
+            }
+            if self.hobosec {
+                let font = egui::TextStyle::Small.resolve(bar.style());
+                let width =
+                    |text: &str| bar.painter().layout_no_wrap(text.to_owned(), font.clone(), color(scheme.fg)).size().x;
+                let reserve = if failed {
+                    width(&idle)
+                } else if activity.is_some() {
+                    260.0
+                } else {
+                    110.0
+                };
+                let room = bar.available_width() - reserve - 24.0;
+                if room > 75.0 {
+                    let (server, ping) = self.telemetry.footer_rates(bar.ctx());
+                    let number = |value: Option<f64>| value.map_or_else(|| "—".to_string(), |v| format!("{v:.0}"));
+                    let fps = number(server);
+                    let ping = t("ov_ping").replace("{0}", &number(ping));
+                    let full = format!("{} {fps}   ·   {ping}", t("tm_w_server_fps"));
+                    let compact = format!("S-FPS {fps} · {ping}");
+                    if let Some(label) = [&full, &compact].into_iter().find(|text| width(text) <= room) {
+                        bar.add(
+                            egui::Label::new(RichText::new(label).small().color(color(scheme.fg))).selectable(false),
+                        )
+                        .on_hover_text(&full);
+                    }
+                }
+            }
+            if self.hobosec
+                && self.play_head
+                && activity.is_none()
+                && !failed
+                && bar.available_width() > 420.0
+                && let Some((time, hover)) = self.overview.as_ref().and_then(|overview| overview.head.as_ref())
+                && widgets::bar_action(bar, scheme, "clock", time, hover, widgets::Alarm::No).clicked()
+            {
+                self.page.clear();
+                self.overview_tiles = false;
+                self.usage_route = Some("sprung");
             }
         });
         if let Some(page) = open {
@@ -5820,32 +5982,45 @@ impl SamplePage {
         }
         // After the redirects above: the page the window really starts with counts.
         self.count_window_start();
-        widgets::list_frame(ui, scheme, |ui| {
+        let own_frame = self.own_frame;
+        let contents = |ui: &mut egui::Ui| {
             ui.set_min_width(ui.available_width());
             self.head_bar(ui, scheme);
             self.channel_strip(ui, scheme);
             let folded = self.telemetry.desk.menu_folded();
-            let side = if folded { 56.0 } else { 220.0_f32.min(ui.available_width() * 0.45) };
+            let telemetry = self.telemetry_only();
+            let hidden = folded && telemetry;
+            let side = if hidden {
+                0.0
+            } else if folded {
+                56.0
+            } else {
+                220.0_f32.min(ui.available_width() * 0.45)
+            };
             let top = ui.cursor().min;
             let mut nav =
                 ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, egui::vec2(side, height))));
-            if folded {
+            if folded && !hidden {
                 self.nav_rail(&mut nav, scheme, menu_route);
-            } else {
+            } else if !folded {
                 // The desk stays pinned on top, the filter only acts below them.
                 if widgets::nav_entry(&mut nav, scheme, "menu", "HoboKit", false, None).clicked() {
                     self.telemetry.desk.fold_menu(true);
                 }
                 let telemetry = t("hf_telemetrie");
                 let open = self.page.is_empty() && !self.overview_tiles;
-                if widgets::nav_entry(&mut nav, scheme, "gauge", &telemetry, open, None).clicked() {
+                if !self.link_hidden("hf_telemetrie")
+                    && widgets::nav_entry(&mut nav, scheme, "gauge", &telemetry, open, None).clicked()
+                {
                     self.page.clear();
                     self.overview_tiles = false;
                     self.usage_route = Some("seitenleiste");
                 }
                 let (top_page, top_icon) = TOP_PAGE;
                 let top_name = t(top_page);
-                if widgets::nav_entry(&mut nav, scheme, top_icon, &top_name, self.page == top_page, None).clicked() {
+                if !self.link_hidden(top_page)
+                    && widgets::nav_entry(&mut nav, scheme, top_icon, &top_name, self.page == top_page, None).clicked()
+                {
                     self.page = top_page.to_string();
                     self.usage_route = Some("seitenleiste");
                 }
@@ -5902,10 +6077,14 @@ impl SamplePage {
                 if self.starting.is_some_and(|(since, handed)| handed && now - since >= START_SHOWN) {
                     self.starting = None;
                 }
-                let launch = self.starting.is_some() || found.as_ref().is_none_or(|f| f.starter);
+                let launch = self.starting.is_some()
+                    || (!self.link_hidden("s_sp_start_knopf") && found.as_ref().is_none_or(|f| f.starter));
+                let discord = !self.link_hidden("hf_discord");
+                let github = !self.link_hidden("hf_github");
                 let row_height = nav.text_style_height(&egui::TextStyle::Button).max(widgets::BUTTON_ICON_SIZE) + 16.0;
                 let gap = 4.0;
-                let foot = row_height + if launch { row_height + gap } else { 0.0 };
+                let foot =
+                    if discord || github { row_height } else { 0.0 } + if launch { row_height + gap } else { 0.0 };
                 let bottom = nav.max_rect().bottom();
                 let rest = (nav.available_height() - foot - gap - nav.spacing().item_spacing.y).max(0.0);
                 let area =
@@ -5920,7 +6099,7 @@ impl SamplePage {
                         // (page, icon, shown name): the page itself, or a setting or info on it.
                         let mut hits: Vec<(&'static str, &'static str, String)> = Vec::new();
                         for (page, icon) in pages.iter() {
-                            if self.page_hidden(page) {
+                            if self.page_hidden(page) || self.link_hidden(page) {
                                 continue;
                             }
                             let parts: Vec<_> =
@@ -6082,7 +6261,7 @@ impl SamplePage {
                         }
                     }
                 }
-                let (discord_clicked, github_clicked) = nav.columns(2, |cols| {
+                let (discord_clicked, github_clicked) = nav.columns(if discord && github { 2 } else { 1 }, |cols| {
                     let link = |col: &mut egui::Ui, icon, key| {
                         let label = t(key);
                         let mut button = widgets::Button::new(&label, ButtonKind::Normal, scheme).wide();
@@ -6092,9 +6271,12 @@ impl SamplePage {
                         }
                         col.add(button)
                     };
-                    let discord = link(&mut cols[0], "discord", "hf_discord");
-                    let github = link(&mut cols[1], "star", "hf_github").on_hover_text(t("hf_github_tipp"));
-                    (discord.clicked(), github.clicked())
+                    let first = discord && link(&mut cols[0], "discord", "hf_discord").clicked();
+                    let second = github
+                        && link(&mut cols[usize::from(discord)], "star", "hf_github")
+                            .on_hover_text(t("hf_github_tipp"))
+                            .clicked();
+                    (first, second)
                 });
                 if github_clicked {
                     self.follow_link(now, versekit_core::hobosec::REPOSITORY, "hf_github_auf");
@@ -6104,9 +6286,11 @@ impl SamplePage {
                 }
             }
             let line_x = top.x + side + 6.0;
-            ui.painter().vline(line_x, top.y..=top.y + height, egui::Stroke::new(1.0, color(scheme.line)));
+            if !hidden {
+                ui.painter().vline(line_x, top.y..=top.y + height, egui::Stroke::new(1.0, color(scheme.line)));
+            }
             let page_rect = egui::Rect::from_min_max(
-                egui::pos2(line_x + 8.0, top.y),
+                if hidden { top } else { egui::pos2(line_x + 8.0, top.y) },
                 egui::pos2(top.x + ui.available_width(), top.y + height),
             );
             let mut page = ui.new_child(egui::UiBuilder::new().max_rect(page_rect));
@@ -6242,7 +6426,7 @@ impl SamplePage {
                 page.add_space(4.0);
             }
             if self.page.is_empty() && !self.overview_tiles {
-                self.desk_page(&mut page, scheme, line_x);
+                self.desk_page(&mut page, scheme, if hidden { top.x } else { line_x + 1.0 });
                 ui.allocate_rect(
                     egui::Rect::from_min_size(top, egui::vec2(ui.available_width(), height)),
                     egui::Sense::hover(),
@@ -6680,6 +6864,9 @@ impl SamplePage {
                         "hf_allgemein" => {
                             // A setting that needs a restart: the bar at the top of the page.
                             self.gpu_restart_bar(page, scheme);
+                            if self.hobosec {
+                                self.menu_preferences(page);
+                            }
                             self.settings_cards(page, scheme, "hf_allgemein", settings_of("hf_allgemein"));
                         }
                         "hf_toene" | "hf_spieldaten" => {
@@ -7631,15 +7818,24 @@ impl SamplePage {
                 egui::Sense::hover(),
             );
             self.foot(ui, scheme);
-        });
+        };
+        if own_frame {
+            egui::Frame::NONE.fill(color(scheme.field)).show(ui, contents);
+        } else {
+            widgets::list_frame(ui, scheme, contents);
+        }
+    }
+
+    fn telemetry_only(&self) -> bool {
+        self.page.is_empty() && !self.overview_tiles
     }
 
     /// The desk of the telemetry over the whole room beside the menu.
-    fn desk_page(&mut self, page: &mut egui::Ui, scheme: &Scheme, line_x: f32) {
+    fn desk_page(&mut self, page: &mut egui::Ui, scheme: &Scheme, start: f32) {
         self.count_page_view();
         let left = page.available_rect_before_wrap();
         // Close to the line of the menu, as nothing else stands on the page.
-        let room = egui::Rect::from_min_max(egui::pos2(line_x + 1.0, left.top()), left.max);
+        let room = egui::Rect::from_min_max(egui::pos2(start, left.top()), left.max);
         let mut inner = page.new_child(egui::UiBuilder::new().max_rect(room));
         let preview = !self.real();
         let hub = self.orgs.hub();
@@ -7672,12 +7868,18 @@ impl SamplePage {
         let mut groups = Vec::new();
         for &g in &self.group_order {
             let (group, pages) = NAV[g];
-            let Some((_, icon)) = pages.iter().find(|(page, _)| !self.page_hidden(page)) else { continue };
+            let Some((_, icon)) = pages.iter().find(|(page, _)| !self.page_hidden(page) && !self.link_hidden(page))
+            else {
+                continue;
+            };
             let holds = pages.iter().any(|(page, _)| *page == self.page);
             rows.push((icon, t(group), holds));
             groups.push(g);
         }
         for (at, (icon, name, open)) in rows.iter().enumerate() {
+            if (at == 1 && self.link_hidden("hf_telemetrie")) || (at == 2 && self.link_hidden(TOP_PAGE.0)) {
+                continue;
+            }
             if !widgets::nav_symbol(nav, scheme, icon, name, *open).clicked() {
                 continue;
             }
@@ -7994,6 +8196,20 @@ const TOP_PAGE: (&str, &str) = ("hf_notizen", "sticky-note");
 /// (group, [(page, Lucide icon)]), order and icons of 4.12.
 /// The setting that keeps each group of the menu folded, with the names of 4.12 (`gruppe_zu_<id>`).
 /// The order of the groups of the menu, as a list of the ids of [`GROUP_SETTINGS`] (`bauplaene`, `logistik`, …).
+const HIDDEN_LINKS: &str = "hobokit_hidden_menu_links";
+
+fn hidden_links_from(stored: Option<&Value>) -> std::collections::BTreeSet<String> {
+    match stored {
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|&key| key != "hf_telemetrie" && group_of(key) != Some(SETTINGS_GROUP))
+            .map(str::to_owned)
+            .collect(),
+        _ => [TOP_PAGE.0.to_owned()].into_iter().collect(),
+    }
+}
+
 const GROUP_ORDER_SETTING: &str = "menue_gruppen_reihenfolge";
 
 /// The id of a group in the settings: its `gruppe_zu_<id>` without the prefix.
@@ -11394,6 +11610,120 @@ mod tests {
         closed.store(true, Ordering::SeqCst);
         reader.join().expect("the reading ended");
         assert!(!preview_texts(&mut page, &ctx).contains(&said), "the reading went on");
+    }
+
+    #[test]
+    fn hidden_menu_links_survive_restart_and_can_be_restored_from_general_settings() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let _language = crate::language_lock();
+        let data = versekit_core::testdir::Dir::new("hidden-menu-links");
+        let paths = Paths::new(super::real_data::host_apart(data.path()));
+        let mut page = SamplePage::hobosec_window(Some(paths.working_copy()));
+        assert!(page.link_hidden(TOP_PAGE.0));
+        assert!(!page.link_hidden("hf_telemetrie"));
+        page.save_changes();
+        page.hidden_links.extend(NAV.iter().flat_map(|(_, pages)| pages.iter().map(|(key, _)| key.to_string())));
+        page.hidden_links.insert("hf_telemetrie".into());
+        page.save_changes();
+        let page = SamplePage::hobosec_window(Some(paths.working_copy()));
+        assert!(page.link_hidden("hf_liste"));
+        assert!(!page.link_hidden("hf_telemetrie") && !page.link_hidden("hf_allgemein"));
+        let mut drill = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .with_context_setup(crate::install)
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, page: &mut SamplePage| {
+                    page.show(ui);
+                },
+                page,
+            );
+        drill.run_steps(3);
+        drill.get_by_label(&format!("{} · {}", t("hf_gruppe_einst"), t("hf_allgemein"))).click();
+        drill.run_steps(3);
+        assert_eq!(drill.state().page, "hf_allgemein");
+        drill.get_by_label(&t("s_ei_seitenleiste")).click();
+        drill.run_steps(3);
+        drill.get_by_label(&t("s_ml_luecke_alle")).click();
+        drill.run_steps(3);
+        assert!(drill.state().hidden_links.is_empty());
+        drill.state_mut().save_changes();
+        let restored = SamplePage::hobosec_window(Some(paths));
+        assert!(!restored.link_hidden(TOP_PAGE.0) && !restored.link_hidden("hf_liste"));
+    }
+
+    #[test]
+    fn telemetry_menu_toggles_the_whole_column_and_keeps_window_controls() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let _language = crate::language_lock();
+        let data = versekit_core::testdir::Dir::new("telemetry-full-width");
+        let paths = Paths::new(super::real_data::host_apart(data.path()));
+        let mut page = SamplePage::hobosec_window(Some(paths));
+        page.use_own_frame(true);
+        page.page.clear();
+        page.overview_tiles = false;
+        let mut drill = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .with_context_setup(crate::install)
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, page: &mut SamplePage| {
+                    page.show(ui);
+                },
+                page,
+            );
+        for size in [egui::vec2(1280.0, 720.0), egui::vec2(840.0, 640.0)] {
+            drill.set_size(size);
+            drill.run_steps(3);
+            drill.get_by_label(&t("h_menu_fold")).click();
+            drill.run_steps(3);
+            assert!(drill.state().telemetry.desk.menu_folded());
+            let restore = drill.get_by_label(&t("hf_menue_auf")).rect();
+            assert!(restore.center().y < 40.0);
+            for key in ["s_fk_schliessen", "s_fk_gross", "s_fk_klein"] {
+                assert!(drill.get_by_label(&t(key)).rect().center().y < 40.0);
+            }
+            drill.state_mut().page = "hf_notizen".into();
+            drill.run_steps(3);
+            assert!(drill.get_by_label(&t("hf_menue_auf")).rect().center().y > 30.0);
+            drill.state_mut().page.clear();
+            drill.run_steps(3);
+            drill.get_by_label(&t("hf_menue_auf")).click();
+            drill.run_steps(3);
+            assert!(!drill.state().telemetry.desk.menu_folded());
+        }
+    }
+
+    #[test]
+    fn hobokit_header_opens_the_contested_maps_directly() {
+        let _language = crate::language_lock();
+        let (ctx, mut page, _) = framed_page();
+        page.hobosec = true;
+        let mut at = None;
+        for time in [0.2, 0.3] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0))),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                page.show(ui);
+            });
+            output.textures_delta.clear();
+            for clipped in output.shapes {
+                if let egui::Shape::Text(text) = clipped.shape
+                    && text.pos.y < 40.0
+                    && text.galley.text() == t("s_cz_karten")
+                {
+                    at = Some(text.pos + text.galley.size() * 0.5);
+                }
+            }
+        }
+        click_at(&ctx, &mut page, at.expect("Maps tab in the title bar"), 0.4, false);
+        assert_eq!(page.page, "hf_contested");
+        assert_eq!(page.contested.tab, contested_page::Tab::Maps);
     }
 
     /// The head bar shows the icon of the program before its name.

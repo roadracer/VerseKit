@@ -231,7 +231,10 @@ def main():
         stage(args.tag, args.directory, notes, assets)
     else:
         signed = args.mode == "verify-final"
-        verify(args.tag, args.commit, notes, binaries, (*assets, *SIGNED_FILES) if signed else assets,
+        metadata = SIGNED_FILES
+        if not re.fullmatch(r"5\.13\.3-r(?:[1-9]|1[0-3])", slug):
+            metadata += ("hobokit-update-linux.json", "hobokit-update-linux.json.sig")
+        verify(args.tag, args.commit, notes, binaries, (*assets, *metadata) if signed else assets,
                args.directory, signed=signed)
     print(f"HoboKit draft {args.mode} succeeded for {args.tag} at {args.commit}")
 

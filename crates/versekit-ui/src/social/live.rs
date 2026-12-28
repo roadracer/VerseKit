@@ -23,6 +23,7 @@ use std::time::Duration;
 pub(super) struct Live {
     grant: Option<String>,
     granted_location: bool,
+    server_clock: Option<(u64, Instant)>,
     alerts_since: Option<Instant>,
     pending: Option<(Instant, Receiver<Result<Value, OrgError>>)>,
     next: Option<Instant>,
@@ -30,6 +31,14 @@ pub(super) struct Live {
     pub(super) failed: bool,
 }
 impl Live {
+    // Measure from receipt so network delay can only shorten the sample's lifetime.
+    // Older servers omit server_time and still expect the local Unix timestamp.
+    fn sampled(&self, instant: Instant) -> u64 {
+        self.server_clock.map_or_else(now, |(time, received)| {
+            time.saturating_add(instant.saturating_duration_since(received).as_secs())
+        })
+    }
+
     pub(super) fn preferences_changed(&mut self) {
         self.next = None;
     }
@@ -53,6 +62,7 @@ impl Live {
             match pending.try_recv() {
                 Ok(Ok(reply)) => {
                     self.failed = false;
+                    self.server_clock = reply["server_time"].as_u64().map(|time| (time, instant));
                     if let Some(grant) = reply["grant"].as_str() {
                         self.grant = Some(grant.to_owned());
                         self.alerts_since = Some(*sent);
@@ -89,8 +99,9 @@ impl Live {
         }
         let mut body = match (permission, self.grant.as_ref()) {
             (Some(location), Some(grant)) if self.granted_location == location => {
+                let sampled = self.sampled(instant);
                 let since = self.alerts_since.get_or_insert(instant);
-                json!({"op":"publish","grant":grant,"sampled":now(),"metrics":board.party_metrics(ctx, location, since)})
+                json!({"op":"publish","grant":grant,"sampled":sampled,"metrics":board.party_metrics(ctx, location, since)})
             }
             (Some(location), _) => json!({"op":"enable","location":location}),
             (None, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
@@ -108,6 +119,17 @@ impl Live {
 mod tests {
     use super::*;
     use crate::telemetry_board::TelemetryBoard;
+
+    #[test]
+    fn party_sample_survives_the_next_poll_despite_sender_clock_skew() {
+        let received = Instant::now();
+        let live = Live { server_clock: Some((100, received)), ..Live::default() };
+        let sent = received + Duration::from_millis(2800);
+        // Server time 103, sender clock 97. The old timestamp left only 2 s until expiry.
+        let sampled = live.sampled(sent);
+        assert_eq!(sampled, 102);
+        assert!(sampled + 8 > 103 + 3);
+    }
 
     #[test]
     fn sample_readers_never_supply_group_metrics_even_when_location_is_requested() {

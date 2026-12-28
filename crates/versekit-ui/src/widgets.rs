@@ -2211,7 +2211,7 @@ pub fn icon_button_blocked(ui: &mut Ui, scheme: &Scheme, icon: &str, reason: &st
 }
 
 /// Width of a button of the window frame in the head bar.
-pub const CAPTION_WIDTH: f32 = 46.0;
+pub const CAPTION_WIDTH: f32 = 32.0;
 
 /// A button of the window frame (minimize, maximize or restore, close) in the head bar: [`CAPTION_WIDTH`] wide and as
 /// high as the bar; its field lights up on hover, in red for closing. `system_hot`: the system says the pointer

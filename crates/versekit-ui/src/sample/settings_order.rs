@@ -321,7 +321,7 @@ fn hobosec_profile_hides_legacy_connection_surfaces_in_every_language() {
         let mut bench = Bench::new(page);
         // The button at the foot of the window: it once led to the blueprint list.
         bench.settle();
-        bench.click(&t("hf_diagnose"));
+        bench.click(&t("h_report_short"));
         let report = bench.settle();
         assert_eq!(bench.page.page_key(), "hf_diagnose");
         assert!(shows(&report, &t("h_report_description")) && shows(&report, &t("h_report_send")), "{report:?}");

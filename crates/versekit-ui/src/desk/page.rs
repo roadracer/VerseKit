@@ -141,7 +141,54 @@ struct Later {
     asked: bool,
 }
 
+/// A temporary viewport on the existing MFD. Never serialized or used by the editor.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Mfd {
+    #[default]
+    All,
+    Flight,
+    Weapons,
+    Energy,
+    Game,
+}
+
+impl Mfd {
+    const VIEWS: [Self; 5] = [Self::All, Self::Flight, Self::Weapons, Self::Energy, Self::Game];
+
+    fn includes(self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Flight => {
+                item.def().cat == "flight"
+                    || matches!(item.t.as_str(), "setView" | "gear" | "doors" | "locks" | "lights" | "docking" | "atc")
+            }
+            Self::Weapons => item.def().cat == "combat" && !Self::Energy.includes(item),
+            Self::Energy => {
+                matches!(item.t.as_str(), "eW" | "eS" | "eT" | "pwr" | "power" | "ready" | "systems")
+                    || item.t.starts_with("eW")
+                    || item.t.starts_with("eS")
+                    || item.t.starts_with("eT")
+            }
+            Self::Game => item.def().cat == "mfd",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::All => t("s_wn_f_alle"),
+            Self::Flight => t("tm_g_flug"),
+            Self::Weapons => t("tm_g_waffen"),
+            Self::Energy => t("tm_g_energie"),
+            Self::Game if versekit_core::language::current() == versekit_core::language::Lang::De => {
+                "Spiel-MFDs".into()
+            }
+            Self::Game => tr("Игровые MFD").into_owned(),
+        }
+    }
+}
+
 pub struct Desk {
+    mfd: Mfd,
     pub tabs: Tabs,
     pub(super) sim: Sim,
     /// In the simulator: as if the game had started meanwhile.
@@ -207,6 +254,7 @@ impl Desk {
     pub fn new(saved: Option<&str>, follow: bool) -> Desk {
         Desk {
             tabs: Tabs::read(saved, follow),
+            mfd: Mfd::All,
             sim: Sim::default(),
             game_shown: false,
             live: Live::default(),
@@ -510,7 +558,7 @@ impl Desk {
         let tab = self.tabs.tab();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let clock = versekit_core::formats::date_time(versekit_core::language::Lang::Ru, stamp);
-        let env = Env {
+        let mut env = Env {
             tints: Tints::of(&colors),
             colors,
             now: self.begun.elapsed().as_secs_f64() * 1000.0,
@@ -530,7 +578,12 @@ impl Desk {
         ui.set_clip_rect(page.intersect(ui.clip_rect()));
         ui.painter().rect_filled(page, CornerRadius::ZERO, env.tints.bg);
         self.keys(&ctx, &env);
-        self.canvas(ui, &env, fast, party);
+        let items = self.mfd_view(
+            ui,
+            &mut env,
+            versekit_core::theme::by_id(feed.scheme).unwrap_or_else(versekit_core::theme::current),
+        );
+        self.canvas(ui, &env, fast, party, items);
         self.top(ui, &env);
         self.boxes(&ctx, &env);
         self.toast(&ctx, &env);
@@ -688,6 +741,7 @@ impl Desk {
             self.tabs.tab_mut().vw.remove(kind);
         }
         if self.tabs.choose(at) {
+            self.mfd = Mfd::All;
             if self.sim.on
                 && self.tabs.tab().kind == "party"
                 && self.sim.scene().id != "party"
@@ -705,6 +759,7 @@ impl Desk {
     }
 
     pub(super) fn set_edit(&mut self, on: bool) {
+        self.mfd = Mfd::All;
         self.tabs.set_edit(on);
         self.pop = Pop::None;
         self.drag = Drag::None;
@@ -811,10 +866,69 @@ impl Desk {
 
     // The elements.
 
-    fn canvas(&mut self, ui: &mut Ui, env: &Env, due: Option<bool>, party: &mut crate::desk::PartyPanel<'_>) {
+    fn mfd_view(&mut self, ui: &mut Ui, env: &mut Env, scheme: &Scheme) -> Vec<Item> {
+        let tab = self.tabs.tab();
+        let items = self.tabs.list();
+        let mut cols = tab.cols;
+        let mut rows = tab.rows;
+        if tab.kind == "panel" && !self.tabs.edit && env.canvas.height() > 90.0 {
+            let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 32.0));
+            let mut row = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("mfd-view")
+                    .max_rect(bar)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            row.spacing_mut().item_spacing.x = 2.0;
+            let size = widgets::TabSize::Small;
+            let views: Vec<_> =
+                Mfd::VIEWS.into_iter().filter(|v| *v == Mfd::All || items.iter().any(|it| v.includes(it))).collect();
+            if !views.contains(&self.mfd) {
+                self.mfd = Mfd::All;
+            }
+            let width = (bar.width() / views.len() as f32 - 2.0).max(1.0);
+            for view in views {
+                let name = view.label();
+                if widgets::tab_in(&mut row, scheme, view == self.mfd, &name, size, width).on_hover_text(name).clicked()
+                {
+                    self.mfd = view;
+                    self.hold = None;
+                    self.quiet = env.now + 250.0;
+                }
+            }
+            env.canvas.min.y = bar.bottom();
+        } else {
+            self.mfd = Mfd::All;
+        }
+        let mut shown: Vec<_> = items.iter().filter(|it| self.mfd.includes(it)).cloned().collect();
+        if self.mfd != Mfd::All {
+            // Zoom the selected controls as a group. Keep every custom ID, hold flag,
+            // rotation and relative placement. Painting and hit testing use the same list.
+            let left = shown.iter().map(|it| it.x).fold(cols, f64::min);
+            let top = shown.iter().map(|it| it.y).fold(rows, f64::min);
+            cols = 1.0;
+            rows = 1.0;
+            for it in &mut shown {
+                it.x -= left;
+                it.y -= top;
+                cols = cols.max(it.x + it.w);
+                rows = rows.max(it.y + it.h);
+            }
+        }
+        env.cell = (f64::from(env.canvas.width()) / cols, f64::from(env.canvas.height()) / rows);
+        shown
+    }
+
+    fn canvas(
+        &mut self,
+        ui: &mut Ui,
+        env: &Env,
+        due: Option<bool>,
+        party: &mut crate::desk::PartyPanel<'_>,
+        items: Vec<Item>,
+    ) {
         let painter = ui.painter_at(env.canvas);
         let ctx = ui.ctx().clone();
-        let items: Vec<Item> = self.tabs.list().to_vec();
         // What lies there while an element is being made larger.
         let sized = self.drag.sized();
         let mut wanted = Vec::new();
@@ -964,6 +1078,11 @@ impl Desk {
             let rect = Rect::from_center_size(env.place(Room::of(it)).center(), vec2(w as f32, h as f32));
             if matches!(it.def().kind.as_str(), "holo" | "figure") {
                 self.spin(ui, env, it, rect);
+                continue;
+            }
+            // Switch rows can change columns when zoomed. Never hit-test a
+            // different geometry from the texture actually on screen.
+            if !self.pictures.has_size(&it.id, drawn.size) {
                 continue;
             }
             for (at, hit) in hits_of(it, w, h).into_iter().enumerate() {

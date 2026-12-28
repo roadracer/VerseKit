@@ -625,6 +625,34 @@ pub fn write_before_update_counting(paths: &Paths, version: &str, progress: &Pro
     write_rotating(paths, BEFORE_UPDATE_FOLDER, "vor-update", version, BEFORE_UPDATE_KEEP, extras)
 }
 
+/// Complete snapshot for a Linux rollback. The suffix matches the retained AppImage;
+/// unlike rotating backups each rollback keeps its own archive.
+#[cfg(target_os = "linux")]
+pub fn write_before_appimage(paths: &Paths, version: &str, id: u128) -> Result<(), WriteError> {
+    let failed = |e: std::io::Error| WriteError::Failed(e.to_string());
+    if paths.storage_lost().is_some() {
+        return Err(WriteError::Failed("the data folder is unavailable".into()));
+    }
+    let bindings = crate::backup_game::bindings_all_checked(paths, true).map_err(failed)?;
+    let root = paths.app_folder();
+    let extras = Extras { require_complete: true, root: Some(&root), ..Extras::default() };
+    let (_, bytes) = pack_marked_within(paths, version, &bindings, legacy::BACKUP_MARKER, READER_LIMITS, extras)
+        .map_err(WriteError::from)?;
+    let folder = Path::new(&root).join(crate::paths::subfolder(BEFORE_UPDATE_FOLDER)).join(BEFORE_UPDATE_FOLDER);
+    fs::create_dir_all(&folder).map_err(failed)?;
+    if folder.canonicalize().map_err(failed)? != folder {
+        return Err(WriteError::Failed("unexpected backup path".into()));
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = folder.join(format!("hobokit-update-{id}.zip"));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(failed)?;
+    file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(failed)?;
+    if fs::read(path).map_err(failed)? != bytes {
+        return Err(WriteError::Failed("backup verification failed".into()));
+    }
+    Ok(())
+}
+
 /// Keep a restorable backup before HoboKit switches executables. If any file in the backup set cannot be
 /// included, cancel the update and leave the previous archives in place.
 #[cfg(windows)]

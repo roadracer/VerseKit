@@ -36,30 +36,35 @@ $expectedKey = 'C002B071EA24CE72F665CEEFF4C8EF18315AEB880A4B3C663D1252492475E258
 if ($public.Length -ne 65 -or $public[0] -ne 4 -or (Get-FileHash -LiteralPath $publicFile).Hash -cne $expectedKey) {
     throw 'Unexpected release public key'
 }
-$manifestBytes = [IO.File]::ReadAllBytes((Join-Path $directoryPath 'hobokit-update.json'))
-$signature = [IO.File]::ReadAllBytes((Join-Path $directoryPath 'hobokit-update.json.sig'))
-if ($manifestBytes.Length -gt 2048 -or $signature.Length -ne 64) { throw 'Invalid update metadata size' }
-$point = [Security.Cryptography.ECPoint]::new()
-$point.X = [byte[]]$public[1..32]
-$point.Y = [byte[]]$public[33..64]
-$parameters = [Security.Cryptography.ECParameters]::new()
-$parameters.Curve = [Security.Cryptography.ECCurve+NamedCurves]::nistP256
-$parameters.Q = $point
-$verifier = [Security.Cryptography.ECDsa]::Create($parameters)
-try {
-    if (!$verifier.VerifyData($manifestBytes, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256,
-        [Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)) {
-        throw 'Manifest signature did not verify with the public key'
+$platforms = @{ 'hobokit-update.json' = 0 }
+if ($version -cne '5.13.3' -or $revision -ge 14) { $platforms['hobokit-update-linux.json'] = 2 }
+foreach ($name in $platforms.Keys) {
+    $index = $platforms[$name]
+    $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $directoryPath $name))
+    $signature = [IO.File]::ReadAllBytes((Join-Path $directoryPath "$name.sig"))
+    if ($manifestBytes.Length -gt 2048 -or $signature.Length -ne 64) { throw 'Invalid update metadata size' }
+    $point = [Security.Cryptography.ECPoint]::new()
+    $point.X = [byte[]]$public[1..32]
+    $point.Y = [byte[]]$public[33..64]
+    $parameters = [Security.Cryptography.ECParameters]::new()
+    $parameters.Curve = [Security.Cryptography.ECCurve+NamedCurves]::nistP256
+    $parameters.Q = $point
+    $verifier = [Security.Cryptography.ECDsa]::Create($parameters)
+    try {
+        if (!$verifier.VerifyData($manifestBytes, $signature, [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)) {
+            throw 'Manifest signature did not verify with the public key'
+        }
+    } finally {
+        $verifier.Dispose()
     }
-} finally {
-    $verifier.Dispose()
-}
-$manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
-$archive = Get-Item -LiteralPath (Join-Path $directoryPath $files[0])
-$archiveDigest = $digests[0].Split(' ')[0]
-if ($manifest.tag -cne $Tag -or $manifest.asset -cne $archive.Name -or $manifest.size -ne $archive.Length -or
-    $manifest.sha256 -cne $archiveDigest -or $manifest.version -cne $version -or $manifest.revision -ne $revision) {
-    throw 'Signed update metadata does not match the Windows ZIP and tag'
+    $manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
+    $archive = Get-Item -LiteralPath (Join-Path $directoryPath $files[$index])
+    $archiveDigest = $digests[$index].Split(' ')[0]
+    if ($manifest.tag -cne $Tag -or $manifest.asset -cne $archive.Name -or $manifest.size -ne $archive.Length -or
+        $manifest.sha256 -cne $archiveDigest -or $manifest.version -cne $version -or $manifest.revision -ne $revision) {
+        throw 'Signed update metadata does not match the release asset and tag'
+    }
 }
 $digests
 'ECDSA P-256 SHA-256 manifest signature verified'

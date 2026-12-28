@@ -599,15 +599,24 @@ fn maps_section(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
 
 /// The contents of the card of the maps: title, how to use them, the tabs, the chosen map and its maker.
 fn maps_card(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
-    widgets::card_title(ui, scheme, &t("s_cz_karten"));
-    ui.add(egui::Label::new(sub(scheme, t("s_cz_karten_lead"))).wrap());
-    ui.add_space(4.0);
     let names: Vec<&str> = MAPS.iter().map(|map| map.name).collect();
     widgets::tab_bar(ui, scheme, &names, &mut state.map);
     ui.add_space(GAP);
     let chosen = state.map.min(MAPS.len() - 1);
     let map = &MAPS[chosen];
     state.load_map(ui.ctx());
+    ui.horizontal_wrapped(|row| {
+        let view = &mut state.scenes[chosen];
+        for (icon, key, scale) in [("minus", "h_map_out", 1.5), ("plus", "h_map_in", 1.0 / 1.5)] {
+            if widgets::icon_button(row, scheme, icon, &t(key)).clicked() {
+                *view = egui::Rect::from_center_size(view.center(), view.size() * scale);
+            }
+        }
+        if widgets::icon_button(row, scheme, "rotate-ccw", &t("h_map_fit")).clicked() {
+            *view = egui::Rect::ZERO;
+        }
+        row.add(egui::Label::new(sub(scheme, t("s_cz_karten_lead"))).wrap());
+    });
     let height = (ui.available_width() * 0.75).clamp(320.0, 760.0);
     let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     #[cfg(test)]

@@ -3303,11 +3303,11 @@ pub(in crate::sample) mod tests {
         bench.page.go_to("hf_overlay");
         let _ = bench.settle();
         bench.click(&t("h_ov_log"));
-        // The sidebar also has a Notes link; the settings row is the one inside the page.
+        // Ignore the pinned Notes tab in the header and the sidebar link in narrow layouts.
         let notes = bench
             .settle()
             .into_iter()
-            .filter(|(text, _)| text == &t("h_ov_notes"))
+            .filter(|(text, pos)| text == &t("h_ov_notes") && pos.y > crate::widgets::BAR_HEIGHT + 8.0)
             .map(|(_, pos)| pos)
             .max_by(|a, b| a.x.total_cmp(&b.x))
             .unwrap();

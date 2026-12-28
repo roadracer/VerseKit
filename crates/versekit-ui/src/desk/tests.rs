@@ -380,6 +380,41 @@ fn an_element_follows_the_hand_and_its_place_is_kept() {
     assert_eq!(again.tabs.list()[0], after);
 }
 
+#[test]
+fn mfd_weapon_switch_sends_its_own_action_after_zoom() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    click_on(&mut drill, &versekit_core::language::t("tm_g_waffen"));
+    pass(&mut drill, 0.4);
+    let at = middle(&drill, "stagger");
+    click(&mut drill, at);
+    assert_eq!(sent(&drill), ["stagger"]);
+}
+
+#[test]
+fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    let saved = drill.state().desk.tabs.text();
+    for size in [vec2(1280.0, 720.0), vec2(840.0, 640.0)] {
+        drill.set_size(size);
+        drill.run_steps(3);
+        for key in ["tm_g_flug", "tm_g_waffen", "tm_g_energie", "s_wn_f_alle"] {
+            click_on(&mut drill, &versekit_core::language::t(key));
+            assert_eq!(drill.state().desk.tabs.text(), saved);
+        }
+    }
+    click_on(&mut drill, &versekit_core::language::t("tm_g_energie"));
+    drill.state_mut().desk.set_edit(true);
+    drill.run_steps(3);
+    assert_eq!(drill.state().desk.tabs.text(), saved);
+    assert!(sent(&drill).is_empty());
+}
+
 /// Every shipped tab, used and edited, in both sizes of a second screen: nothing panics and nothing is sent.
 #[test]
 fn every_shipped_tab_is_drawn_and_sends_nothing_by_itself() {

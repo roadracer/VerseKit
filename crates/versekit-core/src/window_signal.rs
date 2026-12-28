@@ -573,6 +573,12 @@ pub fn serve_as(hwnd: isize, role: Role, key: &str, on_signal: impl Fn(Signal) +
     imp::serve(hwnd, role, key, on_signal)
 }
 
+/// Let the replacement start its own main window while this process supervises it.
+#[cfg(target_os = "linux")]
+pub fn release_main_for_update() -> std::io::Result<()> {
+    imp::release_main(&key())
+}
+
 /// The window with that role in the run of this process on this desktop, if one runs.
 pub fn find(role: Role) -> Option<isize> {
     imp::find(role, &key())
@@ -1196,6 +1202,17 @@ mod tests {
             let _ = std::fs::remove_file(file);
         }
         assert_eq!(find_as(Role::Overlay, &key), None, "without its socket file the role is gone");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retiring_main_socket_allows_replacement_to_serve_it_immediately() {
+        let key = format!("retire-main-{}", std::process::id());
+        assert!(serve_as(0, Role::Main, &key, |_| {}));
+        imp::release_main(&key).unwrap();
+        assert!(find_as(Role::Main, &key).is_none());
+        assert!(serve_as(0, Role::Main, &key, |_| {}));
+        imp::release_main(&key).unwrap();
     }
 
     /// Hidden top-level windows of this test (never shown, they take no focus) marked in two runs that stand

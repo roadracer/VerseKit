@@ -162,8 +162,8 @@ impl Pictures {
                 Some(texture) => texture.set(image, TextureOptions::LINEAR),
                 none => *none = Some(ctx.load_texture(&wanted.key, image, TextureOptions::LINEAR)),
             }
+            kept.shown = wanted;
         }
-        kept.shown = wanted;
     }
 
     /// Asks for `all` that is shown in this frame. What was never drawn is drawn at once, so no tab opens empty.
@@ -212,6 +212,12 @@ impl Pictures {
         }
         let frame = self.frame;
         self.kept.retain(|_, kept| kept.frame + KEPT > frame);
+    }
+
+    /// A background raster may still be for the previous viewport. A failed
+    /// raster must not make its predecessor appear to have the requested size.
+    pub fn has_size(&self, key: &str, size: (f64, f64)) -> bool {
+        self.kept.get(key).is_some_and(|kept| kept.texture.is_some() && kept.shown.size == [size.0, size.1])
     }
 
     pub fn texture(&self, key: &str) -> Option<TextureId> {

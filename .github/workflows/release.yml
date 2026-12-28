@@ -286,6 +286,40 @@ jobs:
             *)         bash packaging/appimage.sh --pack ;;
           esac
 
+      - name: Проверка подписи, отката и перезапуска AppImage HoboKit
+        if: startsWith(env.TAG, 'hobokit-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          smoke="$(mktemp -d)"
+          trap 'rm -rf -- "$smoke"' EXIT
+          export HOBOKIT_SMOKE="$smoke" HOBOKIT_CANDIDATE="$PWD/dist/VerseKit-x86_64.AppImage"
+          mkdir -m 700 "$smoke/tmp" "$smoke/core-runtime"
+          export TMPDIR="$smoke/tmp" XDG_RUNTIME_DIR="$smoke/core-runtime" VERSEKIT_TESTUMGEBUNG="$smoke/core-machine"
+          cargo +"$RUST_VERSION" test --release --locked -p versekit-core --lib \
+            failed_appimage_launch_stops_the_private_group_even_after_the_wrapper_exits
+          cargo +"$RUST_VERSION" test --release --locked -p versekit-core --lib \
+            sign_and_verify_packaged_appimage -- --ignored
+          cmp "$HOBOKIT_CANDIDATE" "$smoke/verified"
+          cargo +"$RUST_VERSION" test --release --locked -p versekit-app --bin versekit \
+            --no-run --message-format=json > "$smoke/build.jsonl"
+          binary="$(python3 -c 'import json,sys
+          [binary] = [v["executable"] for v in map(json.loads, sys.stdin)
+                      if v.get("executable") and v["target"]["name"] == "versekit" and v["profile"]["test"]]
+          print(binary)' < "$smoke/build.jsonl")"
+          install -D -m 755 "$binary" "$smoke/usr/bin/versekit"
+          chown nobody "$smoke" "$smoke/tmp" "$smoke/verified"
+          cd "$smoke"
+          runuser -u nobody -- env -i PATH=/usr/bin:/bin HOME="$smoke" TMPDIR="$TMPDIR" \
+            XDG_RUNTIME_DIR="$smoke" VERSEKIT_HOME="$smoke/profile" VERSEKIT_TESTUMGEBUNG="$smoke/machine" \
+            HOBOKIT_SMOKE="$smoke" VERSEKIT_NO_NET=1 APPIMAGE_EXTRACT_AND_RUN=1 \
+            APPIMAGE="$smoke/HoboKit.AppImage" APPDIR="$smoke" \
+            xvfb-run -a ./usr/bin/versekit install_verified_appimage_and_recover_after_timeout --ignored
+          cmp "$HOBOKIT_CANDIDATE" "$smoke/HoboKit.AppImage"
+          test -x "$smoke"/HoboKit.AppImage.*.previous
+
       # The packed AppImage has to start where the keyboard libraries of the system are missing (the check of the
       # AppImage catalog runs so): they are removed here, after the build, and the AppImage brings its own.
       - name: Проверка запуска AppImage без системных библиотек клавиатуры

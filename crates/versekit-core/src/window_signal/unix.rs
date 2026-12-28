@@ -40,6 +40,22 @@ const WAIT: Duration = Duration::from_secs(1);
 /// The locked files of this process: the roles it serves and the single instance, held until it ends.
 static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
 
+static ROLES: Mutex<Vec<(isize, std::fs::File)>> = Mutex::new(Vec::new());
+
+/// Unlink only a socket whose role lock we still hold. The detached listener
+/// cannot receive new connections after unlink and exits with the supervisor.
+#[cfg(target_os = "linux")]
+pub fn release_main(key: &str) -> std::io::Result<()> {
+    let handle = handle_of(Role::Main, key);
+    let mut roles = ROLES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = roles.iter().position(|(id, _)| *id == handle) {
+        let path = file(handle, "sock").ok_or_else(|| std::io::Error::other("missing signal directory"))?;
+        std::fs::remove_file(path)?;
+        roles.swap_remove(at);
+    }
+    Ok(())
+}
+
 fn hold(file: std::fs::File) {
     HELD.lock().unwrap_or_else(PoisonError::into_inner).push(file);
 }
@@ -85,7 +101,7 @@ pub fn serve(_hwnd: isize, role: Role, key: &str, on_signal: impl Fn(Signal) + S
     if listening.is_err() {
         return false;
     }
-    hold(locked);
+    ROLES.lock().unwrap_or_else(PoisonError::into_inner).push((handle, locked));
     true
 }
 

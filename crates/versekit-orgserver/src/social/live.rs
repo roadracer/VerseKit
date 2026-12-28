@@ -166,7 +166,7 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
             Some((id, json!({"remaining":TTL.saturating_sub(now.saturating_sub(*at)), "metrics":metrics})))
         })
         .collect();
-    Response::json(200, &json!({"grant":grant,"location":location,"members":members}))
+    Response::json(200, &json!({"grant":grant,"location":location,"members":members,"server_time":now}))
 }
 
 #[cfg(test)]

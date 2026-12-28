@@ -186,6 +186,80 @@ pub fn restart(
     command.spawn()
 }
 
+/// Wait for the replacement's own overlay. Keep the leader unreaped so its PID
+/// cannot be reused while signalling the private process group created by restart.
+/// Err means cleanup could not be confirmed, so do not roll back underneath it.
+#[cfg(target_os = "linux")]
+pub fn restart_verified(target: &Path, timeout: Duration) -> io::Result<Option<std::process::Child>> {
+    let env = crate::updater::clean_environment(std::env::vars());
+    let child = match restart(target, env, std::process::id(), None) {
+        Ok(child) => child,
+        Err(error) => {
+            errors::record("appimage.spawn", &error);
+            return Ok(None);
+        }
+    };
+    supervise(child, timeout)
+}
+
+#[cfg(target_os = "linux")]
+fn supervise(mut child: std::process::Child, timeout: Duration) -> io::Result<Option<std::process::Child>> {
+    use crate::window_signal::{self, Role};
+    let leader = child.id();
+    let group = i32::try_from(leader).map_err(io::Error::other)?;
+    let status = |pid: u32| -> Option<(bool, u32)> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+        let alive = !matches!(fields.next()?, "Z" | "X");
+        Some((alive, fields.nth(1)?.parse().ok()?))
+    };
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(hwnd) = window_signal::find(Role::Overlay)
+            && status(window_signal::process_of(hwnd)) == Some((true, leader))
+        {
+            return Ok(Some(child));
+        }
+        if status(leader) == Some((false, leader)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Never use a PID read from a socket as a signal target.
+    if group <= 1 || !matches!(status(leader), Some((_, id)) if id == leader) {
+        return Err(io::Error::other("cannot verify update process group"));
+    }
+    // SAFETY: this is the private group of our own still-unreaped child.
+    if unsafe { libc::kill(-group, libc::SIGKILL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for _ in 0..50 {
+        let mut running = false;
+        for entry in fs::read_dir("/proc")? {
+            let Ok(pid) = entry?.file_name().to_string_lossy().parse::<u32>() else { continue };
+            if status(pid) == Some((true, leader)) {
+                running = true;
+                break;
+            }
+        }
+        if !running {
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(io::Error::other("update process group did not stop"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn failed_appimage_launch_stops_the_private_group_even_after_the_wrapper_exits() {
+    use std::os::unix::process::CommandExt;
+    let child =
+        std::process::Command::new("/bin/sh").args(["-c", "sleep 15 & exit 1"]).process_group(0).spawn().unwrap();
+    assert!(supervise(child, Duration::from_secs(2)).unwrap().is_none());
+}
+
 /// `env` naming `replaces` as the process the new version replaces ([`REPLACES_PID`]), in place of any value
 /// there was.
 pub fn replacing(env: Vec<(String, String)>, replaces: u32) -> Vec<(String, String)> {

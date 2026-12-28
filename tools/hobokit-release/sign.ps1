@@ -20,23 +20,26 @@ try {
     if ([Convert]::ToBase64String($point) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PublicKey).Path))) {
         throw 'Public key mismatch'
     }
-    $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $manifest = [ordered]@{
-        tag = "hobokit-$version-r$revision"
-        version = $version
-        revision = $revision
-        asset = $file.Name
-        size = $file.Length
-        sha256 = $digest
+    $linux = Get-Item -LiteralPath (Join-Path $file.DirectoryName "HoboKit-$version-r$revision-linux-x86_64.AppImage")
+    foreach ($asset in @($file, $linux)) {
+        $digest = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest = [ordered]@{
+            tag = "hobokit-$version-r$revision"
+            version = $version
+            revision = $revision
+            asset = $asset.Name
+            size = $asset.Length
+            sha256 = $digest
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Compress))
+        $hash = [System.Security.Cryptography.HashAlgorithmName]::SHA256
+        $sig = $signer.SignData($bytes, $hash)
+        if ($sig.Length -ne 64 -or !$signer.VerifyData($bytes, $sig, $hash)) { throw 'Signature verification failed' }
+        $path = Join-Path $asset.DirectoryName $(if ($asset.Name -ceq $linux.Name) { 'hobokit-update-linux.json' } else { 'hobokit-update.json' })
+        [IO.File]::WriteAllBytes($path, $bytes)
+        [IO.File]::WriteAllBytes("$path.sig", $sig)
+        $manifest
     }
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Compress))
-    $hash = [System.Security.Cryptography.HashAlgorithmName]::SHA256
-    $sig = $signer.SignData($bytes, $hash)
-    if ($sig.Length -ne 64 -or !$signer.VerifyData($bytes, $sig, $hash)) { throw 'Signature verification failed' }
-    $path = Join-Path $file.DirectoryName 'hobokit-update.json'
-    [IO.File]::WriteAllBytes($path, $bytes)
-    [IO.File]::WriteAllBytes("$path.sig", $sig)
-    $manifest
 } finally {
     if ($signer) { $signer.Dispose() }
     $key.Dispose()

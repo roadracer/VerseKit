@@ -38,7 +38,7 @@ tools() {
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
-        build-essential pkg-config ca-certificates curl wget file git openssh-client xvfb \
+        build-essential pkg-config ca-certificates curl wget file git openssh-client xvfb xauth \
         libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0 libgl1 libegl1
     if ! command -v rustup >/dev/null 2>&1; then
         fetch_checked "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init" \

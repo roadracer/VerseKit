@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The signed portable Windows release format of the HoboKit fork.
+//! The signed Windows ZIP and Linux AppImage release format of the HoboKit fork.
 
 use std::io::Read;
 use std::time::Duration;
@@ -27,7 +27,9 @@ use crate::{edition, hobosec, paths::Host, zip};
 
 const KEY: &[u8; 65] = include_bytes!("../hobokit-release-p256.pub");
 const MANIFEST: &str = "hobokit-update.json";
-const SIGNATURE: &str = "hobokit-update.json.sig";
+const LINUX_MANIFEST: &str = "hobokit-update-linux.json";
+const WINDOWS: &str = "windows-x64.zip";
+const LINUX: &str = "linux-x86_64.AppImage";
 const LATEST: &str = "https://github.com/roadracer/VerseKit/releases/latest/download";
 const DOWNLOAD: &str = "https://github.com/roadracer/VerseKit/releases/download";
 const CDN: &str = "https://release-assets.githubusercontent.com";
@@ -100,23 +102,23 @@ fn tag_parts(tag: &str) -> Option<(&str, u32)> {
 
 /// Verify the exact bytes before interpreting fields, including when restoring a staged update.
 pub fn verify(encoded: Vec<u8>, sig: &[u8]) -> Result<Option<Release>, ReleaseError> {
-    verify_with_key(encoded, sig, KEY)
+    verify_with_key(encoded, sig, KEY, if cfg!(target_os = "linux") { LINUX } else { WINDOWS })
 }
 
-fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Option<Release>, ReleaseError> {
-    let release = signed(encoded, sig, key)?;
+fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8], platform: &str) -> Result<Option<Release>, ReleaseError> {
+    let release = signed(encoded, sig, key, platform)?;
     let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
     Ok((release.number()? > (current, edition::HOBOKIT_REVISION)).then_some(release))
 }
 
 /// The release this running program came from, by the signed bytes its update left; any other one is refused.
 fn verify_running(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseError> {
-    let release = signed(encoded, sig, key)?;
+    let release = signed(encoded, sig, key, WINDOWS)?;
     let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
     if release.number()? == (current, edition::HOBOKIT_REVISION) { Ok(release) } else { Err(ReleaseError::Invalid) }
 }
 
-fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseError> {
+fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8], platform: &str) -> Result<Release, ReleaseError> {
     if encoded.len() > MANIFEST_LIMIT || sig.len() != 64 {
         return Err(ReleaseError::Invalid);
     }
@@ -126,7 +128,7 @@ fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseEr
     let manifest: Manifest = serde_json::from_slice(&encoded).map_err(|_| ReleaseError::Invalid)?;
     if version(&manifest.version).is_none()
         || tag_parts(&manifest.tag) != Some((&manifest.version, manifest.revision))
-        || manifest.asset != format!("HoboKit-{}-r{}-windows-x64.zip", manifest.version, manifest.revision)
+        || manifest.asset != format!("HoboKit-{}-r{}-{platform}", manifest.version, manifest.revision)
         || !(1..=ARCHIVE_LIMIT).contains(&manifest.size)
         || manifest.sha256.len() != 64
         || !manifest.sha256.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
@@ -210,8 +212,9 @@ pub fn check() -> Result<Option<Release>, ReleaseError> {
         return Err(ReleaseError::Network);
     }
     let agent = hobosec::webpki_agent(Duration::from_secs(20), true);
-    let Some(encoded) = get(&agent, LATEST, MANIFEST, MANIFEST_LIMIT, true)? else { return Ok(None) };
-    let sig = get(&agent, LATEST, SIGNATURE, 64, false)?.ok_or(ReleaseError::Network)?;
+    let file = if cfg!(target_os = "linux") { LINUX_MANIFEST } else { MANIFEST };
+    let Some(encoded) = get(&agent, LATEST, file, MANIFEST_LIMIT, file == MANIFEST)? else { return Ok(None) };
+    let sig = get(&agent, LATEST, &format!("{file}.sig"), 64, false)?.ok_or(ReleaseError::Network)?;
     verify(encoded, &sig)
 }
 
@@ -312,16 +315,20 @@ mod tests {
     use serde_json::json;
 
     fn signed_manifest(encoded: Vec<u8>) -> Result<Option<Release>, ReleaseError> {
+        signed_for(encoded, WINDOWS)
+    }
+
+    fn signed_for(encoded: Vec<u8>, platform: &str) -> Result<Option<Release>, ReleaseError> {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
         let sig = pair.sign(&rng, &encoded).unwrap();
         assert_eq!(verify(encoded.clone(), sig.as_ref()), Err(ReleaseError::Invalid));
         assert_eq!(
-            verify_with_key(b"changed".to_vec(), sig.as_ref(), pair.public_key().as_ref()),
+            verify_with_key(b"changed".to_vec(), sig.as_ref(), pair.public_key().as_ref(), platform),
             Err(ReleaseError::Invalid)
         );
-        verify_with_key(encoded, sig.as_ref(), pair.public_key().as_ref())
+        verify_with_key(encoded, sig.as_ref(), pair.public_key().as_ref(), platform)
     }
 
     fn manifest(zip: &[u8]) -> serde_json::Value {
@@ -335,6 +342,33 @@ mod tests {
             "size": zip.len(),
             "sha256": sha256(zip),
         })
+    }
+
+    #[test]
+    fn linux_requires_its_own_signed_asset_and_matching_digest() {
+        let bytes = b"fixture";
+        let mut data = manifest(bytes);
+        assert_eq!(signed_for(data.to_string().into_bytes(), LINUX), Err(ReleaseError::Invalid));
+        data["asset"] = json!(data["asset"].as_str().unwrap().replace(WINDOWS, LINUX));
+        let encoded = data.to_string().into_bytes();
+        assert_eq!(signed_manifest(encoded.clone()), Err(ReleaseError::Invalid));
+        let release = signed_for(encoded, LINUX).unwrap().unwrap();
+        assert!(check_archive(bytes, &release).is_ok());
+        assert_eq!(check_archive(b"changed", &release), Err(ReleaseError::Invalid));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a packaged candidate and a private staging directory"]
+    fn sign_and_verify_packaged_appimage() {
+        use std::io::Write;
+        let bytes = std::fs::read(std::env::var_os("HOBOKIT_CANDIDATE").unwrap()).unwrap();
+        let mut data = manifest(&bytes);
+        data["asset"] = json!(data["asset"].as_str().unwrap().replace(WINDOWS, LINUX));
+        let release = signed_for(data.to_string().into_bytes(), LINUX).unwrap().unwrap();
+        check_archive(&bytes, &release).unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("HOBOKIT_SMOKE").unwrap());
+        std::fs::File::create_new(root.join("verified")).unwrap().write_all(&bytes).unwrap();
     }
 
     fn archive(entry: &str) -> Vec<u8> {
