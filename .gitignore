@@ -41,3 +41,4 @@ tools/nutzung-worker/node_modules/
 /target
 /target-*/
 /tools/bildwerkzeug/target
+/surfaces/

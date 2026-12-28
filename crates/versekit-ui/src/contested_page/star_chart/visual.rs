@@ -1,0 +1,139 @@
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 Xharig
+//
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use super::*;
+
+pub(super) fn sky(p: &egui::Painter, rect: egui::Rect) {
+    p.rect_filled(rect, 6., Color32::from_rgb(6, 13, 25));
+    // Fixed decorative background, independent of navigation and hit testing.
+    for i in 1..=340 {
+        let x = (i * 197 % 347) as f32 / 347.;
+        let y = (i * i * 31 % 353) as f32 / 353.;
+        let pt = rect.min + rect.size() * vec2(x, y);
+        p.circle_filled(pt, if i % 11 == 0 { 1.1 } else { 0.7 }, Color32::from_rgb(46, 68, 91));
+    }
+}
+
+pub(super) fn sun(p: &egui::Painter, c: egui::Pos2, r: f32, tint: Color32) {
+    for k in (1..=12).rev() {
+        p.circle_filled(c, r * (1. + k as f32 * 0.43), tint.gamma_multiply(0.055));
+    }
+    p.circle_filled(c, r, tint);
+    p.circle_filled(c, r * 0.62, Color32::from_rgb(255, 249, 221));
+}
+
+// Shaded orthographic disk. This represents illumination, never a terrain map.
+pub(super) fn disk(p: &egui::Painter, c: egui::Pos2, r: f32, tint: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let steps = if r < 40. { 8 } else { 24 };
+    let slices = steps * 3;
+    for ring in 0..=steps {
+        let (rho, z) = (std::f32::consts::FRAC_PI_2 * ring as f32 / steps as f32).sin_cos();
+        for j in 0..slices {
+            let (y, x) = (std::f32::consts::TAU * j as f32 / slices as f32).sin_cos();
+            let normal = vec2(x, y) * rho;
+            let light = (0.56 * z - 0.64 * normal.x - 0.52 * normal.y).max(0.);
+            let shade = 0.1 + 0.76 * light + 0.27 * (1. - z).powi(4);
+            let channel = |v: u8, base: f32| (base + v as f32 * shade) as u8;
+            mesh.colored_vertex(
+                c + normal * r,
+                Color32::from_rgb(channel(tint.r(), 3.), channel(tint.g(), 9.), channel(tint.b(), 22.)),
+            );
+            if ring > 0 {
+                let a = ring * slices + j;
+                let b = ring * slices + (j + 1) % slices;
+                mesh.add_triangle(a, b, a - slices);
+                mesh.add_triangle(b, b - slices, a - slices);
+            }
+        }
+    }
+    p.add(mesh);
+}
+
+impl Atlas {
+    pub(super) fn overview(&mut self, ui: &mut Ui, size: Vec2, now: f64, player: Option<usize>) {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let p = ui.painter_at(rect);
+        sky(&p, rect);
+        let systems: Vec<_> = self.systems.iter().cloned().collect();
+        let wide = size.x > 420.;
+        let step = (if wide { size.x } else { size.y - 32. }) / systems.len().max(1) as f32;
+        let radius = (step * 0.36).min(size.min_elem() * 0.22);
+        let mut previous: Vec<(egui::Pos2, &str)> = vec![];
+        for (index, system) in systems.iter().enumerate() {
+            let offset = (index as f32 + 0.5) * step;
+            let c = rect.min
+                + if wide {
+                    vec2(offset, size.y * if index % 2 == 0 { 0.55 } else { 0.34 })
+                } else {
+                    vec2(size.x * 0.5, offset + 24.)
+                };
+            let response = ui.interact(
+                egui::Rect::from_center_size(c, vec2(radius * 2., radius * 1.6)),
+                ui.scope_id().with(system),
+                Sense::click(),
+            );
+            let tint = match system.as_str() {
+                "nyx" => Color32::from_rgb(160, 172, 255),
+                "pyro" => Color32::from_rgb(255, 144, 82),
+                _ => Color32::from_rgb(255, 221, 153),
+            };
+            let objects: Vec<_> = self.objects.iter().filter(|o| &o.system == system).collect();
+            let span = objects.iter().map(|o| distance([0.; 3], o.pos)).fold(1., f64::max);
+            for &(prev, from) in &previous {
+                if self.gate(from, system).is_some() && self.gate(system, from).is_some() {
+                    let inset = (c - prev).normalized() * radius * 0.69;
+                    p.extend(egui::Shape::dashed_line(
+                        &[prev + inset, c - inset],
+                        (1.5, Color32::from_rgb(215, 166, 91)),
+                        7.,
+                        5.,
+                    ));
+                }
+            }
+            previous.push((c, system.as_str()));
+            let hot = response.hovered();
+            for n in 1..=3 {
+                p.add(egui::epaint::EllipseShape::stroke(
+                    c,
+                    vec2(1., 0.52) * radius * n as f32 / 3.,
+                    (1., tint.gamma_multiply(if hot { 0.78 } else { 0.32 })),
+                ));
+            }
+            for o in &objects {
+                let pos = c + vec2((o.pos[0] / span) as f32, (-o.pos[1] / span) as f32 * 0.52) * radius;
+                p.circle_filled(pos, if o.kind == "Planet" { 3.5 } else { 1.4 }, tint);
+            }
+            sun(&p, c, radius * if hot { 0.15 } else { 0.11 }, tint);
+            let color = if player.is_some_and(|i| &self.objects[i].system == system) {
+                Color32::LIGHT_GREEN
+            } else {
+                Color32::WHITE
+            };
+            p.text(
+                c + vec2(0., radius * 0.54),
+                Align2::CENTER_TOP,
+                system.to_uppercase(),
+                FontId::monospace(17.),
+                color,
+            );
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.navigate(Some(system.clone()), None, now);
+            }
+        }
+    }
+}

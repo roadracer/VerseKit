@@ -17,7 +17,10 @@
 
 //! Local, orthographic star chart. System containers have independent metre frames.
 //! Keep all world arithmetic in f64 until the subtraction of the camera origin.
-use egui::{Align2, Color32, PointerButton, Sense, Ui, Vec2, vec2};
+mod flight;
+mod surface;
+mod visual;
+use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -94,11 +97,15 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
         .filter(|(a, b)| gates.contains(&(b.clone(), a.clone())))
         .map(|(a, b)| format!("jumppoint_{a}_{b}"))
         .collect();
+    let medical = |r: &Record| {
+        let key = r.class_name.to_ascii_lowercase();
+        key.contains("clinic") || key.contains("hospital")
+    };
     let mut visible: Vec<_> = raw
         .objects
         .iter()
         .filter(|r| {
-            (r.hide_in_starmap != Some(true) || paired.contains(&r.class_name.to_lowercase()))
+            (r.hide_in_starmap != Some(true) || medical(r) || paired.contains(&r.class_name.to_lowercase()))
                 && r.system.as_ref().is_some_and(|s| !s.is_empty())
                 && r.position.is_some_and(|v| v.into_iter().all(f64::is_finite))
         })
@@ -143,7 +150,7 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
             name,
             key: r.class_name.clone(),
 
-            kind: r.kind.clone().unwrap_or_default(),
+            kind: if medical(r) { "Clinic".into() } else { r.kind.clone().unwrap_or_default() },
             pos: r.position?,
             parent,
             children: vec![],
@@ -159,7 +166,7 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
     // namesake inherit that record's position in the log.
     let mut aliases = HashMap::new();
     for r in &raw.objects {
-        let id = ids.get(r.guid.as_str()).copied();
+        let id = ids.get(r.guid.as_str()).copied().filter(|_| r.hide_in_starmap != Some(true) || !medical(r));
         for alias in
             [Some(r.class_name.as_str()), r.entity_name.as_deref(), r.name.as_ref().and_then(|n| n.en.as_deref())]
                 .into_iter()
@@ -178,6 +185,7 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
             }
         }
     }
+    flight::add_orbits(&mut objects);
     (!objects.is_empty()).then_some(CatalogData { objects, aliases })
 }
 
@@ -265,6 +273,7 @@ impl Camera {
 }
 
 struct Atlas {
+    surfaces: surface::Cache,
     objects: Vec<Object>,
     systems: BTreeSet<String>,
     system: Option<String>,
@@ -275,6 +284,12 @@ struct Atlas {
     query: String,
     start: Option<usize>,
     finish: Option<usize>,
+    stops: Vec<usize>,
+    avoid: BTreeSet<usize>,
+    bodies: Vec<usize>,
+    speed: f64,
+    orbits: bool,
+    clinics: bool,
     pins: BTreeSet<usize>,
     labels: bool,
     markers: bool,
@@ -290,6 +305,13 @@ impl Atlas {
     fn new(CatalogData { objects, aliases }: CatalogData) -> Self {
         let systems = objects.iter().map(|o| o.system.clone()).collect();
         Self {
+            surfaces: surface::Cache::default(),
+            bodies: (0..objects.len()).filter(|&i| flight::dimensions(&objects[i]).0 > 0.).collect(),
+            stops: vec![],
+            avoid: BTreeSet::new(),
+            speed: 150000.,
+            orbits: true,
+            clinics: false,
             objects,
             systems,
             system: None,
@@ -323,7 +345,18 @@ impl Atlas {
         self.query.clear();
         let origin = focus.map_or([0.; 3], |i| self.objects[i].pos);
         let radius = if let Some(i) = focus {
-            self.objects[i].children.iter().map(|&j| distance(origin, self.objects[j].pos)).fold(2500., f64::max)
+            let radius = flight::dimensions(&self.objects[i]).0;
+            if radius > 0. && self.objects[i].kind != "Star" {
+                radius * if self.objects[i].system == "stanton" { 1.45 } else { 1.15 }
+            } else if let Some(parent) = self.objects[i].parent.filter(|&j| {
+                matches!(self.objects[j].kind.as_str(), "Planet" | "Moon")
+                    && self.objects[i].children.is_empty()
+                    && distance(origin, self.objects[j].pos) < flight::dimensions(&self.objects[j]).0 * 1.1
+            }) {
+                flight::dimensions(&self.objects[parent]).0 * 0.49
+            } else {
+                self.objects[i].children.iter().map(|&j| distance(origin, self.objects[j].pos)).fold(2500., f64::max)
+            }
         } else {
             self.objects
                 .iter()
@@ -331,7 +364,12 @@ impl Atlas {
                 .map(|o| distance(origin, o.pos))
                 .fold(1e6, f64::max)
         };
-        let target = Camera { origin, extent: radius * 2.35, ..Default::default() };
+        let mut target = Camera { origin, extent: radius * 2.35, ..Default::default() };
+        if focus.is_some_and(|i| flight::dimensions(&self.objects[i]).1 > 0.) {
+            // Isometric view separates the two poles and the four equatorial OMs.
+            target.yaw = std::f64::consts::FRAC_PI_4;
+            target.pitch = (1. / 3f64.sqrt()).acos();
+        }
         self.transition = None;
         if same && self.system.is_some() {
             self.transition = Some((self.camera.clone(), target, now));
@@ -351,9 +389,13 @@ impl Atlas {
         self.selected = Some(i);
     }
 
+    fn gate(&self, x: &str, y: &str) -> Option<usize> {
+        let key = format!("JumpPoint_{x}_{y}");
+        self.objects.iter().position(|o| o.system == x && o.kind == "JumpPoint" && o.key.eq_ignore_ascii_case(&key))
+    }
+
     /// Shortest chain of reciprocal gates. Distances are only defined within one system.
-    fn itinerary(&self) -> Vec<usize> {
-        let (Some(a), Some(b)) = (self.start, self.finish) else { return vec![] };
+    fn gates(&self, a: usize, b: usize) -> Vec<usize> {
         let destination = &self.objects[b].system;
         let mut pending = std::collections::VecDeque::from([(&self.objects[a].system, vec![a])]);
         let mut seen = BTreeSet::new();
@@ -369,13 +411,7 @@ impl Atlas {
                 if seen.contains(to) {
                     continue;
                 }
-                let gate = |x: &str, y: &str| {
-                    let key = format!("JumpPoint_{x}_{y}");
-                    self.objects
-                        .iter()
-                        .position(|o| o.system == x && o.kind == "JumpPoint" && o.key.eq_ignore_ascii_case(&key))
-                };
-                if let (Some(exit), Some(entry)) = (gate(from, to), gate(to, from)) {
+                if let (Some(exit), Some(entry)) = (self.gate(from, to), self.gate(to, from)) {
                     let mut next = path.clone();
                     next.extend([exit, entry]);
                     pending.push_back((to, next));
@@ -443,6 +479,8 @@ impl Atlas {
             ui.checkbox(&mut self.markers, t("s_atlas_marker"));
             ui.checkbox(&mut self.stations, t("s_atlas_stations"));
             ui.checkbox(&mut self.outposts, t("s_atlas_outposts"));
+            ui.checkbox(&mut self.orbits, "OM");
+            ui.checkbox(&mut self.clinics, t("s_atlas_clinics"));
             ui.checkbox(&mut self.route, t("s_atlas_route"));
         });
         if let Some(k) = key {
@@ -464,26 +502,7 @@ impl Atlas {
         ui.horizontal_top(|ui| {
             let size = vec2((width - sidebar - ui.spacing().item_spacing.x).max(80.), height);
             if self.system.is_none() {
-                ui.allocate_ui(size, |ui| {
-                    ui.set_min_size(size);
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(20.);
-                        ui.heading(t("s_atlas_title"));
-                        ui.add_space(20.);
-                        for system in self.systems.clone() {
-                            let count = self.objects.iter().filter(|o| o.system == system).count();
-                            if ui
-                                .add_sized(
-                                    [size.x * 0.8, 56.],
-                                    egui::Button::new(format!("{}    ·    {count}", system.to_uppercase())),
-                                )
-                                .clicked()
-                            {
-                                self.navigate(Some(system), None, now)
-                            }
-                        }
-                    });
-                });
+                self.overview(ui, size, now, player);
             } else {
                 self.scene(ui, size, now, player);
             }
@@ -493,8 +512,21 @@ impl Atlas {
                     egui::TextEdit::singleline(&mut self.query).hint_text(t("s_atlas_search")).desired_width(sidebar),
                 );
                 egui::ScrollArea::vertical().id_salt("atlas-card").max_height(height - 36.).show(ui, |ui| {
-                    self.card(ui, now);
+                    if self.query.trim().is_empty() {
+                        self.card(ui, now);
+                    }
                     ui.separator();
+                    if self.system.is_none() && self.query.trim().is_empty() {
+                        ui.heading(t("s_atlas_title"));
+                        for system in self.systems.clone() {
+                            let count = self.objects.iter().filter(|o| o.system == system).count();
+                            if ui.selectable_label(false, format!("{}   ·   {count}", system.to_uppercase())).clicked()
+                            {
+                                self.navigate(Some(system), None, now);
+                            }
+                        }
+                        return;
+                    }
                     ui.strong(t("s_atlas_objects"));
                     let q = self.query.trim().to_lowercase();
                     let mut matches: Vec<_> = self
@@ -505,7 +537,10 @@ impl Atlas {
                             if !q.is_empty() {
                                 o.search.contains(&q)
                             } else {
-                                self.system.as_ref().is_some_and(|s| s == &o.system) && o.parent == self.focus
+                                self.system.as_ref().is_some_and(|s| s == &o.system)
+                                    && o.parent == self.focus
+                                    && (o.kind != "Clinic" || self.clinics)
+                                    && (o.kind != "OM" || self.orbits)
                             }
                         })
                         .map(|(i, _)| i)
@@ -526,8 +561,12 @@ impl Atlas {
                 });
             });
         });
-        ui.small(t("s_atlas_help"));
-        ui.small(t("s_atlas_static"));
+        if self.system.is_some() {
+            ui.small(t("s_atlas_help"));
+            ui.small(t("s_atlas_static"));
+        } else {
+            ui.small(t("s_atlas_schematic"));
+        }
     }
 
     fn card(&mut self, ui: &mut Ui, now: f64) {
@@ -535,6 +574,13 @@ impl Atlas {
             let o = &self.objects[i];
             ui.heading(&o.name);
             ui.label(format!("{} · {}", o.system, o.kind));
+            if o.kind == "Clinic" {
+                ui.small(t("s_atlas_service_note"));
+            }
+            let radius = flight::dimensions(o).0;
+            if radius > 0. {
+                ui.small(format!("R ≈ {:.1} km", radius / 1000.));
+            }
             if o.children.is_empty() && matches!(o.kind.as_str(), "Planet" | "Moon") {
                 ui.small(t("s_atlas_no_sites"));
             }
@@ -555,26 +601,54 @@ impl Atlas {
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button(t("s_atlas_start")).clicked() {
+                    self.route = true;
                     self.start = Some(i)
                 }
                 if ui.button(t("s_atlas_finish")).clicked() {
+                    self.route = true;
                     self.finish = Some(i)
                 }
             });
         }
-        if self.route && (self.start.is_some() || self.finish.is_some()) {
+        if let Some(i) = self.selected {
+            self.flight_controls(ui, i, now);
+        }
+        if self.route && (self.start.is_some() || self.finish.is_some() || !self.stops.is_empty()) {
+            self.mission_controls(ui, now);
             ui.separator();
             let path = self.itinerary();
             ui.small(t("s_atlas_direct"));
+            if path.iter().any(|&i| self.objects[i].system == "nyx") {
+                ui.colored_label(Color32::LIGHT_RED, t("s_atlas_unknown"));
+            }
             if let Some(i) = self.start
                 && ui.link(format!("{} · {}", t("s_atlas_start"), self.objects[i].name)).clicked()
             {
                 self.choose(i, true, now)
             }
+            let mut total = 0.;
+            let mut blocked = false;
             for pair in path.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
                 if self.objects[a].system == self.objects[b].system {
-                    ui.monospace(format!("{:.2} km", distance(self.objects[a].pos, self.objects[b].pos) / 1000.));
+                    let km = distance(self.objects[a].pos, self.objects[b].pos) / 1000.;
+                    total += km;
+                    if let Some(k) = self.obstruction(a, b) {
+                        blocked = true;
+                        ui.colored_label(
+                            Color32::LIGHT_RED,
+                            format!(
+                                "⚠ {} · {}",
+                                t(if self.is_centre(k) && (k == a || k == b) {
+                                    "s_atlas_centre"
+                                } else {
+                                    "s_atlas_blocked"
+                                }),
+                                self.objects[k].name
+                            ),
+                        );
+                    }
+                    ui.monospace(format!("{km:.2} km"));
                 }
                 if Some(b) != self.finish && ui.link(&self.objects[b].name).clicked() {
                     self.choose(b, true, now)
@@ -588,7 +662,22 @@ impl Atlas {
             {
                 self.choose(i, true, now)
             }
+            if total > 0. && !blocked {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("s_atlas_speed"));
+                    ui.add(egui::DragValue::new(&mut self.speed).range(1.0..=300000.0).speed(500.).suffix(" km/s"));
+                });
+                let seconds = (total / self.speed).ceil() as u64;
+                ui.strong(format!(
+                    "Σ {total:.1} km · ≈ {}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                ));
+                ui.small(t("s_atlas_eta"));
+            }
             if ui.button(t("s_atlas_clear")).clicked() {
+                self.stops.clear();
                 self.start = None;
                 self.finish = None
             }
@@ -629,8 +718,8 @@ impl Atlas {
             };
             cam.origin = std::array::from_fn(|i| to.origin[i] + (from.origin[i] - to.origin[i]) * weight);
             cam.pan = from.pan * (1. - k) as f32;
-            cam.yaw = from.yaw * (1. - k);
-            cam.pitch = from.pitch * (1. - k);
+            cam.yaw = from.yaw * (1. - k) + to.yaw * k;
+            cam.pitch = from.pitch * (1. - k) + to.pitch * k;
             if u >= 1. { self.transition = None } else { ui.ctx().request_repaint() }
         }
         let path = if self.route { self.itinerary() } else { vec![] };
@@ -648,29 +737,36 @@ impl Atlas {
         }
         let cyan = Color32::from_rgb(99, 216, 248);
         let amber = Color32::from_rgb(255, 195, 94);
-        let grid = Color32::from_rgb(27, 50, 68);
-        painter.rect_filled(rect, 6., Color32::from_rgb(8, 18, 30));
-        for n in 1..8 {
-            painter.circle_stroke(center, side * n as f32 / 16., (1., grid));
-        }
-        for axis in [Vec2::X, Vec2::Y] {
-            painter.line_segment([center - axis * size, center + axis * size], (1., grid));
-        }
+        visual::sky(&painter, rect);
         let scale = 10f64.powf((cam.extent * 0.25).log10().floor());
         let left = rect.left_bottom() + vec2(14., -16.);
-        painter.line_segment([left, left + vec2((scale / cam.extent) as f32 * side, 0.)], (2., cyan));
-        painter.text(
-            left - vec2(0., 5.),
-            Align2::LEFT_BOTTOM,
-            format!("{} km", scale / 1000.),
-            egui::TextStyle::Monospace.resolve(ui.style()),
-            cyan,
-        );
+        let cam = &self.camera;
+        // One detailed body at a time. Never load maps for tiny or off-screen discs.
+        let detailed = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let o = &self.objects[i];
+                if Some(&o.system) != self.system.as_ref() || o.kind == "Star" || self.surfaces.missing(&o.name) {
+                    return false;
+                }
+                let radius = (flight::dimensions(o).0 / cam.extent) as f32 * side;
+                radius >= 28. && rect.distance_to_pos(center + cam.project(o.pos, side)) <= radius
+            })
+            .max_by_key(|&i| (Some(i) == self.focus, flight::dimensions(&self.objects[i]).0 as u64));
+        for &i in &self.bodies {
+            let o = &self.objects[i];
+            if Some(&o.system) == self.system.as_ref() {
+                cam.globe(&painter, center, side, o, (Some(i) == detailed).then_some(&mut self.surfaces));
+            }
+        }
         let project = |i: usize| center + cam.project(self.objects[i].pos, side);
         let here = |i: usize| Some(&self.objects[i].system) == self.system.as_ref();
         for leg in path.windows(2) {
             if here(leg[0]) && here(leg[1]) {
-                painter.line_segment([project(leg[0]), project(leg[1])], (1.5, amber));
+                let color = if self.obstruction(leg[0], leg[1]).is_some() { Color32::LIGHT_RED } else { amber };
+                painter.line_segment([project(leg[0]), project(leg[1])], (1.5, color));
             }
         }
         let mut points = vec![];
@@ -697,33 +793,80 @@ impl Atlas {
             } else {
                 0
             };
+            if priority < 3 && o.kind == "Clinic" && !self.clinics {
+                continue;
+            }
+            if priority < 3
+                && o.kind == "OM"
+                && (!self.orbits
+                    || (self.focus != o.parent
+                        && o.parent.is_none_or(|j| cam.extent > flight::dimensions(&self.objects[j]).1 * 12.)))
+            {
+                continue;
+            }
             if priority < 3
                 && ((!self.stations && o.kind.starts_with("Manmade"))
                     || (!self.outposts && o.kind.starts_with("Outpost")))
             {
                 continue;
             }
+            if priority < 3
+                && cam.extent > 1e10
+                && o.system != "nyx"
+                && !matches!(o.kind.as_str(), "Planet" | "Star" | "JumpPoint" | "Manmade" | "LandingZone")
+            {
+                continue;
+            }
             points.push((priority, i, point));
         }
-        points.sort_by_key(|&(priority, _, _)| std::cmp::Reverse(priority));
-        let mut occupied: Vec<egui::Rect> = vec![];
+        points.sort_by_key(|&(priority, i, _)| {
+            std::cmp::Reverse((
+                priority,
+                match self.objects[i].kind.as_str() {
+                    "Planet" | "Star" => 4,
+                    "OM" | "JumpPoint" => 3,
+                    "Moon" | "LandingZone" => 2,
+                    _ => 1,
+                },
+            ))
+        });
+        let scale_rect = egui::Rect::from_min_size(
+            left - vec2(6., 23.),
+            vec2(((scale / cam.extent) as f32 * side + 12.).max(96.), 30.),
+        );
+        let pointer = pointer.filter(|p| !scale_rect.contains(*p));
+        let mut occupied = vec![scale_rect];
+        let obstacles: Vec<_> =
+            points.iter().map(|(_, _, p)| egui::Rect::from_center_size(*p, Vec2::splat(9.))).collect();
         let mut dots = vec![];
+        let mut labels = vec![];
         let mut hit = None;
         let mut nearest = 12.;
         for (priority, i, p) in points {
+            if scale_rect.contains(p) {
+                continue;
+            }
             let d = pointer.map_or(f32::MAX, |m| m.distance(p));
             if d < nearest {
                 nearest = d;
                 hit = Some(i)
             }
-            let tint = match priority {
-                6 => Color32::WHITE,
-                5 => Color32::LIGHT_GREEN,
-                4 | 3 => amber,
-                2 => cyan,
-                _ => Color32::from_rgb(112, 151, 179),
+            let tint = if self.avoid.contains(&i) {
+                Color32::LIGHT_RED
+            } else if priority < 3 && matches!(self.objects[i].kind.as_str(), "OM" | "JumpPoint") {
+                amber
+            } else if priority < 3 && self.objects[i].kind == "Planet" {
+                Color32::WHITE
+            } else {
+                match priority {
+                    6 => Color32::WHITE,
+                    5 => Color32::LIGHT_GREEN,
+                    4 | 3 => amber,
+                    2 => cyan,
+                    _ => Color32::from_rgb(145, 181, 204),
+                }
             };
-            let radius = if priority >= 3 {
+            let radius = if priority >= 3 || self.objects[i].kind == "Planet" {
                 5.
             } else if priority >= 1 {
                 3.5
@@ -733,15 +876,43 @@ impl Atlas {
             if priority >= 3 {
                 painter.circle_stroke(p, 9., (1.5, tint));
             }
-            dots.push((p, radius, tint));
+            if self.objects[i].kind == "Star" && cam.extent > 1e10 {
+                visual::sun(&painter, p, 8., amber);
+            } else {
+                dots.push((p, radius, tint));
+            }
             if priority >= 3 || (self.labels && (priority >= 1 || cam.extent < 1e8)) {
-                let label = &self.objects[i].name;
-                let anchor = p + vec2(11., -7.);
-                let area = egui::Rect::from_min_size(anchor, vec2(label.chars().count() as f32 * 7. + 8., 16.));
-                if !occupied.iter().any(|r| r.intersects(area)) {
-                    let actual =
-                        painter.text(anchor, Align2::LEFT_TOP, label, egui::TextStyle::Small.resolve(ui.style()), tint);
-                    occupied.push(actual.expand(2.));
+                let o = &self.objects[i];
+                let color = tint;
+                let label = if o.kind == "OM" && self.focus == o.parent {
+                    o.name.rsplit_once(" · ").map_or_else(|| o.name.clone(), |(_, om)| om.to_owned())
+                } else {
+                    o.name.clone()
+                };
+                let font = FontId::proportional(if priority >= 3 || o.kind == "Planet" { 15. } else { 13. });
+                let galley = painter.layout_no_wrap(label, font, color);
+                let extent = galley.size();
+                for offset in [
+                    vec2(12., -extent.y / 2.),
+                    vec2(-12. - extent.x, -extent.y / 2.),
+                    vec2(-extent.x / 2., -12. - extent.y),
+                    vec2(-extent.x / 2., 12.),
+                ] {
+                    let area = egui::Rect::from_min_size(p + offset, extent).expand2(vec2(4., 2.));
+                    if !rect.contains_rect(area)
+                        || occupied.iter().any(|r| r.intersects(area))
+                        || (priority < 3 && obstacles.iter().any(|r| r.intersects(area)))
+                    {
+                        continue;
+                    }
+                    labels.push((area, p + offset, galley, color));
+
+                    if pointer.is_some_and(|m| area.contains(m)) {
+                        hit = Some(i);
+                        nearest = 0.;
+                    }
+                    occupied.push(area.expand(if priority >= 3 { 8. } else { 2. }));
+                    break;
                 }
             }
         }
@@ -749,6 +920,19 @@ impl Atlas {
         for (p, radius, tint) in dots.into_iter().rev() {
             painter.circle_filled(p, radius, tint);
         }
+        for (area, pos, galley, color) in labels {
+            painter.rect_filled(area, 3., Color32::from_rgba_unmultiplied(4, 12, 23, 235));
+            painter.galley(pos, galley, color);
+        }
+        painter.rect_filled(scale_rect, 3., Color32::from_rgb(6, 13, 25));
+        painter.line_segment([left, left + vec2((scale / cam.extent) as f32 * side, 0.)], (2., cyan));
+        painter.text(
+            left - vec2(0., 5.),
+            Align2::LEFT_BOTTOM,
+            format!("{} km", scale / 1000.),
+            FontId::monospace(11.),
+            cyan,
+        );
         if let Some(i) = hit {
             let double = response.double_clicked();
             let clicked = response.clicked();
@@ -776,6 +960,52 @@ mod tests {
         ]}"#).unwrap())
     }
 
+    #[test]
+    fn star_chart_scale_masks_clicks_but_not_visible_points() {
+        for size in [vec2(480., 340.), vec2(1280., 740.)] {
+            let mut a = atlas();
+            let target = a.logged("Nyx1").unwrap();
+            a.navigate(Some("nyx".into()), None, 0.);
+            a.camera.origin = a.objects[target].pos;
+            a.camera.extent = 4e9;
+            let ctx = egui::Context::default();
+            let mut origin = egui::Pos2::ZERO;
+            let mut frame = |a: &mut Atlas, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size + vec2(40., 40.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        origin = ui.cursor().min;
+                        a.scene(ui, size, 0., None);
+                    });
+                });
+                out.textures_delta.clear();
+                origin
+            };
+            let top = frame(&mut a, vec![]);
+            for (x, expected) in [(size.y * 0.25 + 12., None), (size.y * 0.25 + 40., Some(target))] {
+                let offset = vec2(x, size.y - 16.);
+                a.camera.pan = offset - size * 0.5;
+                let pos = top + offset;
+                frame(&mut a, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(
+                        &mut a,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        }],
+                    );
+                }
+                assert_eq!(a.selected, expected);
+            }
+        }
+    }
     #[test]
     fn star_chart_never_locates_an_unknown_generated_id_by_its_label() {
         let a = Atlas::new(
@@ -878,6 +1108,14 @@ mod tests {
         let game = versekit_gamedata::GameData::open_file(std::env::var("HOBOKIT_ATLAS_P4K").unwrap()).unwrap();
         let data = game.catalog_of("records/starmap/pu/").unwrap();
         let mut a = Atlas::new(parse(&data).unwrap());
+        assert!(a.objects.iter().any(|o| o.kind == "Clinic"));
+        assert_eq!(a.objects.iter().filter(|o| o.kind == "OM").count(), 96);
+        assert!(
+            a.objects
+                .iter()
+                .filter(|o| o.system != "nyx" && matches!(o.kind.as_str(), "Planet" | "Moon" | "Star"))
+                .all(|o| flight::dimensions(o).0 > 0.)
+        );
         for s in &a.systems {
             println!("{s}: {}", a.objects.iter().filter(|o| &o.system == s).count());
         }
