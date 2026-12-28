@@ -259,7 +259,8 @@ impl Camera {
                 let pos = center + self.project(world, side);
                 if let Some(prev) = last {
                     let front = z * cp - (x * sy + y * cy) * sp >= 0.;
-                    p.line_segment([prev, pos], (1., tint.gamma_multiply(if front { 0.42 } else { 0.11 })));
+                    let (width, color) = if ring == 8 { (1.5, Color32::from_rgb(255, 197, 96)) } else { (1., tint) };
+                    p.line_segment([prev, pos], (width, color.gamma_multiply(if front { 0.58 } else { 0.09 })));
                 }
                 last = Some(pos);
             }
@@ -332,11 +333,11 @@ impl Atlas {
                         changed = true;
                         return;
                     }
-                    if n > 0 && ui.small_button("↑").clicked() {
+                    if n > 0 && ui.small_button(t("s_atlas_up")).clicked() {
                         self.stops.swap(n, n - 1);
                         changed = true;
                     }
-                    if n + 1 < self.stops.len() && ui.small_button("↓").clicked() {
+                    if n + 1 < self.stops.len() && ui.small_button(t("s_atlas_down")).clicked() {
                         self.stops.swap(n, n + 1);
                         changed = true;
                     }
