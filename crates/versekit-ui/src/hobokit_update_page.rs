@@ -154,7 +154,8 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
     ui.separator();
     ui.heading(t("h_update_history"));
     for (revision, key) in [
-        (13, "h_update_changes"),
+        (14, "h_update_changes"),
+        (13, "h_update_r13"),
         (12, "h_update_r12"),
         (11, "h_update_r11"),
         (10, "h_update_r10"),
