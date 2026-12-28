@@ -37,7 +37,8 @@ pub(crate) struct State {
     pub(crate) install: Option<Installer>,
     pub(crate) notice: Option<String>,
     offer: Option<Release>,
-    confirmed: bool,
+    enabled: bool,
+    startup_notice: Option<String>,
     pending: Option<Receiver<ResultOf>>,
     preparing: bool,
     close: bool,
@@ -49,14 +50,31 @@ impl State {
         let context = context.clone();
         self.pending = Some(rx);
         self.notice = None;
-        self.confirmed = false;
         std::thread::spawn(move || {
             let _ = tx.send(task());
             context.request_repaint();
         });
     }
 
-    fn poll(&mut self) {
+    pub(crate) fn startup(
+        &mut self,
+        ctx: &Context,
+        check: Option<impl FnOnce() -> Result<Option<Release>, ReleaseError> + Send + 'static>,
+    ) {
+        if !self.enabled {
+            self.enabled = true;
+            self.startup_notice = self.notice.take();
+            if let Some(check) = check {
+                self.start(ctx, move || ResultOf::Check(check()));
+            }
+        }
+    }
+
+    pub(crate) fn version(&self) -> Option<String> {
+        self.offer.as_ref().map(Release::version)
+    }
+
+    pub(crate) fn poll(&mut self) {
         let Some(pending) = &self.pending else { return };
         let result = match pending.try_recv() {
             Ok(result) => result,
@@ -102,33 +120,70 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
     if widgets::external_link(ui, scheme, &t("h_update_releases")).clicked() {
         browser::open_in_browser(hobosec::RELEASES);
     }
-    let Some(install) = state.install else {
+    if let Some(notice) = &state.startup_notice {
+        ui.label(t(notice));
+    }
+    if state.install.is_none() {
         ui.label(t("h_update_manual"));
-        return;
-    };
-    ui.add_enabled_ui(state.pending.is_none(), |ui| {
-        let check = t("h_update_check");
-        if ui.add(Button::new(&check, ButtonKind::Normal, scheme)).clicked() {
-            state.offer = None;
-            state.start(ui.ctx(), || ResultOf::Check(releases::check()));
-        }
-        if let Some(release) = &state.offer {
-            ui.label(tf("h_update_available", &[("version", Arg::from(release.version()))]));
-            ui.checkbox(&mut state.confirmed, t("h_update_consent"));
-            if ui
-                .add_enabled(state.confirmed, Button::new(&t("h_update_install"), ButtonKind::Strong, scheme))
-                .clicked()
-            {
-                let release = release.clone();
-                state.preparing = true;
-                state.start(ui.ctx(), move || ResultOf::Prepare(install(&release)));
+    }
+    if state.enabled {
+        ui.add_enabled_ui(state.pending.is_none(), |ui| {
+            if ui.add(Button::new(&t("h_update_check"), ButtonKind::Normal, scheme)).clicked() {
+                state.offer = None;
+                state.start(ui.ctx(), || ResultOf::Check(releases::check()));
             }
-        }
-    });
+            if let Some(release) = &state.offer {
+                ui.label(tf("h_update_available", &[("version", Arg::from(release.version()))]));
+                if let Some(install) = state.install {
+                    ui.label(t("h_update_backup"));
+                    if ui.add(Button::new(&t("h_update_install"), ButtonKind::Strong, scheme)).clicked() {
+                        let release = release.clone();
+                        state.preparing = true;
+                        state.start(ui.ctx(), move || ResultOf::Prepare(install(&release)));
+                    }
+                }
+            }
+        });
+    }
     if state.pending.is_some() {
         ui.label(t(if state.preparing { "h_update_downloading" } else { "h_update_checking" }));
     }
     if let Some(notice) = &state.notice {
         ui.label(t(notice));
+    }
+    ui.separator();
+    ui.heading(t("h_update_history"));
+    ui.strong(t("h_update_next"));
+    ui.label(t("h_update_changes"));
+    for (revision, key) in [
+        (12, "h_update_r12"),
+        (11, "h_update_r11"),
+        (10, "h_update_r10"),
+        (8, "h_update_r8"),
+        (7, "h_update_r7"),
+        (6, "h_update_r6"),
+        (4, "h_update_r4"),
+        (1, "h_update_r1"),
+    ] {
+        ui.strong(format!("5.13.3 r{revision}"));
+        ui.label(t(key));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_keeps_recovery_notice_and_checks_only_once() {
+        let ctx = Context::default();
+        let mut state = State { notice: Some("h_update_restored".into()), ..State::default() };
+        state.startup(&ctx, Some(|| Ok(None)));
+        let result = state.pending.take().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(matches!(result, ResultOf::Check(Ok(None))));
+        state.startup(&ctx, Some(|| Err(ReleaseError::Network)));
+        assert!(state.pending.is_none());
+        assert_eq!(state.startup_notice.as_deref(), Some("h_update_restored"));
+        assert!(!state.take_close());
     }
 }

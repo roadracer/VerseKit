@@ -182,7 +182,7 @@ impl SystemSecrets {
         }
     }
 
-    fn ensure_folder(&self) -> Result<(), SecretError> {
+    pub(crate) fn ensure_folder(&self) -> Result<(), SecretError> {
         writeguard::check("mkdir", &self.folder).map_err(|e| SecretError::new("SECRET_FAILED", e.to_string()))?;
         std::fs::create_dir_all(&self.folder).map_err(|e| SecretError::new("SECRET_FAILED", e.to_string()))?;
         tighten(&self.folder, 0o700)
