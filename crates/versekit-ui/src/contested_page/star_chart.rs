@@ -811,7 +811,12 @@ impl Atlas {
                 },
             ))
         });
-        let mut occupied = vec![egui::Rect::from_min_size(left - vec2(4., 24.), vec2(132., 32.))];
+        let scale_rect = egui::Rect::from_min_size(
+            left - vec2(6., 23.),
+            vec2(((scale / cam.extent) as f32 * side + 12.).max(96.), 30.),
+        );
+        let pointer = pointer.filter(|p| !scale_rect.contains(*p));
+        let mut occupied = vec![scale_rect];
         let obstacles: Vec<_> =
             points.iter().map(|(_, _, p)| egui::Rect::from_center_size(*p, Vec2::splat(9.))).collect();
         let mut dots = vec![];
@@ -819,6 +824,9 @@ impl Atlas {
         let mut hit = None;
         let mut nearest = 12.;
         for (priority, i, p) in points {
+            if scale_rect.contains(p) {
+                continue;
+            }
             let d = pointer.map_or(f32::MAX, |m| m.distance(p));
             if d < nearest {
                 nearest = d;
@@ -897,14 +905,7 @@ impl Atlas {
             painter.rect_filled(area, 3., Color32::from_rgba_unmultiplied(4, 12, 23, 235));
             painter.galley(pos, galley, color);
         }
-        painter.rect_filled(
-            egui::Rect::from_min_size(
-                left - vec2(6., 23.),
-                vec2(((scale / cam.extent) as f32 * side + 12.).max(96.), 30.),
-            ),
-            3.,
-            Color32::from_rgb(6, 13, 25),
-        );
+        painter.rect_filled(scale_rect, 3., Color32::from_rgb(6, 13, 25));
         painter.line_segment([left, left + vec2((scale / cam.extent) as f32 * side, 0.)], (2., cyan));
         painter.text(
             left - vec2(0., 5.),
@@ -940,6 +941,52 @@ mod tests {
         ]}"#).unwrap())
     }
 
+    #[test]
+    fn star_chart_scale_masks_clicks_but_not_visible_points() {
+        for size in [vec2(480., 340.), vec2(1280., 740.)] {
+            let mut a = atlas();
+            let target = a.logged("Nyx1").unwrap();
+            a.navigate(Some("nyx".into()), None, 0.);
+            a.camera.origin = a.objects[target].pos;
+            a.camera.extent = 4e9;
+            let ctx = egui::Context::default();
+            let mut origin = egui::Pos2::ZERO;
+            let mut frame = |a: &mut Atlas, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size + vec2(40., 40.))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        origin = ui.cursor().min;
+                        a.scene(ui, size, 0., None);
+                    });
+                });
+                out.textures_delta.clear();
+                origin
+            };
+            let top = frame(&mut a, vec![]);
+            for (x, expected) in [(size.y * 0.25 + 12., None), (size.y * 0.25 + 40., Some(target))] {
+                let offset = vec2(x, size.y - 16.);
+                a.camera.pan = offset - size * 0.5;
+                let pos = top + offset;
+                frame(&mut a, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(
+                        &mut a,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        }],
+                    );
+                }
+                assert_eq!(a.selected, expected);
+            }
+        }
+    }
     #[test]
     fn star_chart_never_locates_an_unknown_generated_id_by_its_label() {
         let a = Atlas::new(
