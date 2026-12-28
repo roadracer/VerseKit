@@ -1249,7 +1249,7 @@ impl Cx<'_> {
         let below = h - y;
         let away = ship_only && !dead && !s.in_ship();
         match kind {
-            "holo" => return g + &self.holo(w, h, y, acc),
+            "holo" => return g + &self.holo(w, h, y, acc, neck),
             "figure" => return g + &self.figure(w, h, y, acc, neck),
             _ if away => return g + &self.note(w, h, y, "Не в корабле"),
             "switches" => {
@@ -1524,25 +1524,29 @@ impl Cx<'_> {
             };
             return text(8.0, y + h / 2.0 + 5.0, words, 16.0, &c.mute, "start");
         };
-        // A narrow five-cell card has only about 90 points for eight reported zones.
-        if foot.is_some() && hurt.len() >= 6 && w <= 300.0 {
-            let row = (h / (hurt.len() + 1) as f64).min(18.0);
-            let z = (row * 0.93).min(14.0);
-            let mut list =
-                text(4.0, y + row * 0.82, &format!("Кровать {}", bed(worst)), z, &severity_color(c, worst), "start");
-            for (i, (tier, name)) in hurt.iter().enumerate() {
-                let base = y + row * (i as f64 + 1.82);
-                list += &text(4.0, base, name, z, &c.text, "start");
-                list += &text(w - 4.0, base, &format!("T{tier}"), z, &severity_color(c, *tier), "end");
-            }
-            return list;
-        }
         let hz = (h * 0.2).min(20.0).min(fit("Кровать T3, T2 или T1", w - 20.0, 20.0, 9.0));
         let y0 = y + hz + 6.0;
         let two = hurt.len() > 3 && w > 300.0;
         let rows = if two { hurt.len().div_ceil(2) } else { hurt.len() };
         let rh = ((h - hz - 12.0) / rows as f64).min(30.0);
         let cw = if two { w / 2.0 } else { w };
+        // A short card can run out of vertical space even with only four injuries.
+        if foot.is_some() && rh * 0.72 < 9.0 {
+            let cols = if w >= 220.0 && hurt.len() >= 4 { 2 } else { 1 };
+            let rows = hurt.len().div_ceil(cols);
+            let row = (h / (rows + 1) as f64).min(18.0);
+            let cw = w / cols as f64;
+            let z = (row * 0.93).min(14.0);
+            let mut list =
+                text(4.0, y + row * 0.82, &format!("Кровать {}", bed(worst)), z, &severity_color(c, worst), "start");
+            for (i, (tier, name)) in hurt.iter().enumerate() {
+                let x = (i / rows) as f64 * cw;
+                let base = y + row * ((i % rows) as f64 + 1.82);
+                list += &text(x + 4.0, base, name, z, &c.text, "start");
+                list += &text(x + cw - 4.0, base, &format!("T{tier}"), z, &severity_color(c, *tier), "end");
+            }
+            return list;
+        }
         let mut g = text(8.0, y + hz + 1.0, &format!("Кровать {}", bed(worst)), hz, &severity_color(c, worst), "start");
         for (i, &(tier, ref name)) in hurt.iter().enumerate() {
             let color = severity_color(c, tier);

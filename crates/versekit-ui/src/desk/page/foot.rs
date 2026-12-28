@@ -297,14 +297,20 @@ mod tests {
         use crate::test_picture::{dark_and_light, frame, keep};
         let _guard = crate::language_lock();
         let [dark, light] = dark_and_light();
-        for (w, h, scale, scheme, lang, focus) in [
-            (1920, 1080, 1.0, dark, Choice::Ru, false),
-            (1024, 768, 1.0, light, Choice::Ru, false),
-            (500, 700, 1.0, dark, Choice::Ru, false),
-            (500, 700, 1.0, light, Choice::Ru, false),
-            (839, 700, 1.0, dark, Choice::De, true),
-            (840, 700, 1.0, dark, Choice::De, false),
-            (2560, 1080, 1.0, dark, Choice::En, false),
+        for (w, h, scale, scheme, lang, focus, zones) in [
+            (1920, 1080, 1.0, dark, Choice::Ru, false, 2),
+            (1024, 768, 1.0, light, Choice::Ru, false, 2),
+            (500, 700, 1.0, dark, Choice::Ru, false, 2),
+            (500, 700, 1.0, light, Choice::Ru, false, 8),
+            (839, 700, 1.0, dark, Choice::De, true, 2),
+            (840, 700, 1.0, dark, Choice::De, false, 2),
+            (2560, 1080, 1.0, dark, Choice::En, false, 2),
+            (880, 380, 1.0, dark, Choice::Ru, false, 1),
+            (880, 380, 1.0, dark, Choice::Ru, false, 2),
+            (880, 380, 1.0, dark, Choice::Ru, false, 3),
+            (880, 380, 1.0, dark, Choice::Ru, false, 4),
+            (880, 380, 1.0, dark, Choice::Ru, false, 5),
+            (880, 380, 1.0, dark, Choice::Ru, false, 8),
         ] {
             set_thread_language(lang);
             let ctx = egui::Context::default();
@@ -318,13 +324,18 @@ mod tests {
             desk.pose_idle(tab);
             desk.focus_view = focus;
             let mut body = Body::default();
-            body.hurt(Part::Neck, 1, Some(0.28));
-            body.hurt(Part::LeftLeg, 2, Some(0.28));
-            let all = w == 500 && scheme.id == light.id;
-            if all {
-                for part in Part::ALL {
-                    body.hurt(part, 3, Some(0.28));
-                }
+            let parts = [
+                Part::Neck,
+                Part::LeftLeg,
+                Part::RightArm,
+                Part::Chest,
+                Part::LeftArm,
+                Part::Belly,
+                Part::RightLeg,
+                Part::Head,
+            ];
+            for (index, part) in parts.into_iter().take(zones).enumerate() {
+                body.hurt(part, (index + 1).min(3) as u8, Some(0.28));
             }
             let vitals = Writer::new()
                 .message(1, Writer::new().float(1, 28.0))
@@ -349,7 +360,26 @@ mod tests {
                 // Let the CPU model loader and rasterizer finish between frames.
                 std::thread::sleep(Duration::from_millis(300));
             });
-            let suffix = if all { "-all" } else { "" };
+            if w == 880 {
+                let card = desk.drawn.values().find(|drawn| drawn.it.t == "injuries").expect("injury card");
+                for part in parts.into_iter().take(zones) {
+                    let name = match part {
+                        Part::LeftLeg => "Левая нога".to_string(),
+                        Part::RightLeg => "Правая нога".to_string(),
+                        Part::LeftArm => "Левая рука".to_string(),
+                        Part::RightArm => "Правая рука".to_string(),
+                        _ => t(part.text_key()).to_string(),
+                    };
+                    assert!(card.back.contains(&name), "{zones} zones: missing {name}");
+                }
+            }
+            let suffix = if w == 880 {
+                format!("-{zones}")
+            } else if zones == 8 {
+                "-all".into()
+            } else {
+                String::new()
+            };
             assert!(keep(&image, &format!("foot-{w}{suffix}.png")).is_some());
             solid::forget();
         }

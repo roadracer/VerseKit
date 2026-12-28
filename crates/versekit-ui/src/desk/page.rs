@@ -101,6 +101,11 @@ pub(super) struct Env<'a> {
 }
 
 impl Env<'_> {
+    /// Initial rasterization and interactive rotation must project the same injury markers.
+    fn render(&self, cx: &Cx, it: &Item, size: (f64, f64)) -> String {
+        cx.render_foot(it, size.0, size.1, self.foot_injuries.as_deref(), self.foot_neck)
+    }
+
     /// Where `room` lies on the screen.
     pub fn place(&self, room: Room) -> Rect {
         let (a, b) = self.cell;
@@ -1022,11 +1027,7 @@ impl Desk {
             });
             if !fresh {
                 let (svg, model) = self.with_views(&ctx, env, false, self.model_views(env, it), |cx| {
-                    let svg = if let Some(injuries) = &env.foot_injuries {
-                        cx.render_foot(&now, size.0, size.1, Some(injuries), env.foot_neck)
-                    } else {
-                        cx.render(&now, size.0, size.1)
-                    };
+                    let svg = env.render(cx, &now, size);
                     (svg, cx.solid.take())
                 });
                 let (back, front) = match svg.split_once(CUT) {
@@ -1433,9 +1434,8 @@ impl Desk {
     /// Makes the picture of `it` anew within the frame.
     fn redraw(&mut self, ctx: &Context, env: &Env, it: &Item, since: Option<f64>) {
         let size = self.inner(env, it);
-        let (svg, solid) = self.with_views(ctx, env, false, self.model_views(env, it), |cx| {
-            (cx.render(it, size.0, size.1), cx.solid.take())
-        });
+        let (svg, solid) = self
+            .with_views(ctx, env, false, self.model_views(env, it), |cx| (env.render(cx, it, size), cx.solid.take()));
         let since = since.unwrap_or(env.now);
         // Only the model follows every movement; the platform under it comes after, it takes as long to draw.
         let every = if versekit_core::motion::light() { 160.0 } else { 48.0 };

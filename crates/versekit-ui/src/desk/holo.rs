@@ -261,13 +261,13 @@ impl Cx<'_> {
         g + "</g>"
     }
 
-    pub(super) fn holo(&self, w: f64, h: f64, y0: f64, acc: &str) -> String {
+    pub(super) fn holo(&self, w: f64, h: f64, y0: f64, acc: &str, neck: bool) -> String {
         if let Some(words) = self.silent(w, h, y0) {
             return words;
         }
         let (c, s) = (self.c, self.s);
         if !s.in_ship() {
-            return self.figure(w, h, y0, acc, false);
+            return self.figure(w, h, y0, acc, neck);
         }
         let real = self.now / 1000.0;
         let now = if self.calm { 0.0 } else { real };
