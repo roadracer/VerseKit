@@ -617,13 +617,8 @@ fn mfd_touch_release_before_pointer_gone_activates_only_a_tap() {
     let mut drill = of(desk);
     drill.set_size(vec2(500., 700.));
     pass(&mut drill, 0.4);
-    let touch = |pos, phase| Event::Touch {
-        device_id: egui::TouchDeviceId(1),
-        id: egui::TouchId(1),
-        phase,
-        pos,
-        force: None,
-    };
+    let touch =
+        |pos, phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
     let release = |drill: &mut Drill, pos| {
         drill.input_mut().events.extend([
             Event::PointerButton {
@@ -654,4 +649,29 @@ fn mfd_touch_release_before_pointer_gone_activates_only_a_tap() {
     down(&mut drill, at);
     release(&mut drill, at);
     assert_eq!(sent(&drill), ["eSM"]);
+}
+
+#[test]
+fn flight_deck_resize_keeps_gear_and_cancels_dragged_holds() {
+    let mut drill = of(Desk::new(None, false));
+    let initial = drill.state().desk.tabs.list().to_vec();
+    for width in [980., 979., 500., 1600.] {
+        drill.set_size(vec2(width, 700.));
+        drill.run_steps(3);
+        for act in ["gear", "doors", "lights", "vtol", "atc", "power", "cruise"] {
+            let at = middle(&drill, act);
+            assert!(at.x > 0. && at.x < width && at.y > 0. && at.y < 700., "{act} at {at:?}");
+        }
+    }
+    let at = middle(&drill, "doors");
+    down(&mut drill, at);
+    drill.hover_at(at + vec2(0., 12.));
+    pass(&mut drill, 0.8);
+    drill.drop_at(at);
+    drill.run_steps(2);
+    assert!(sent(&drill).is_empty());
+    assert_eq!(drill.state().desk.tabs.list(), initial);
+    let at = middle(&drill, "gear");
+    click(&mut drill, at);
+    assert_eq!(sent(&drill), ["gear"]);
 }

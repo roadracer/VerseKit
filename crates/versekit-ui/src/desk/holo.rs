@@ -427,6 +427,9 @@ impl Cx<'_> {
                 c.good
             );
             if rx > 90.0 {
+                if rx > 170. {
+                    g += &text_in(x, cy - 31., "AGL", 12., &c.mute, "middle", FN, 500);
+                }
                 let said = format!("{} м", js_round(high));
                 g += &text_in(x, cy - 8.0, &said, (rx * 0.065).max(12.0), &c.good, "middle", FN, 500);
             }

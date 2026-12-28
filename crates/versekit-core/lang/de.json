@@ -1,6 +1,14 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
+  "hk_party_priority": "Handlungsbedarf",
+  "hk_party_scene": "Hologramm",
+  "hk_party_ops": "Verwalten",
+  "hk_party_no_feed": "Keine Daten",
+  "hk_flight_missing": "Keine Daten",
+  "hk_flight_level": "Kein Sinkflug",
+  "hk_flight_eta": "Bis zum Boden",
+  "hk_flight_estimate": "Schätzung bei konstanter Sinkrate über ebenem Gelände. Aktuelle AGL und V/S erforderlich.",
   "hk_party_status_health": "{0} · Gesundheit {1}",
   "hk_party_online_count": "{0} von {1} online",
   "hk_party_injury_detail": "Mitglied ist verletzt",

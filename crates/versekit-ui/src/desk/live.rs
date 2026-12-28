@@ -219,7 +219,13 @@ impl Live {
         };
         s.t.insert("seat".into(), seat.into());
         for (key, from, factor) in NUMBERS {
-            if let Some(value) = read(from).and_then(|reading| reading.number()).filter(|value| value.is_finite()) {
+            // A missing proto3 float may decode as zero. Never use that default for an approach.
+            let value = if matches!(key, "radarAlt" | "vspeed") {
+                state.received_number(from, now)
+            } else {
+                read(from).and_then(|reading| reading.number())
+            };
+            if let Some(value) = value.filter(|value| value.is_finite()) {
                 s.n.insert(key.into(), value * factor);
             }
         }
@@ -321,6 +327,28 @@ mod tests {
         let s = live.read(&state, &Body::default(), Instant::now(), 0.1);
         assert!(s.in_ship(), "{s:?}");
         assert!(!s.class.is_empty() && (0.0..=100.0).contains(&s.n("hull")), "{s:?}");
+    }
+
+    #[test]
+    fn approach_does_not_invent_zero_or_reuse_previous_group() {
+        use versekit_core::telemetry::wire::Writer;
+        let now = Instant::now();
+        let mut state = State::default();
+        let mut live = Live::default();
+        let packet = |gauges: Writer| {
+            Writer::new()
+                .message(3, Writer::new().message(2, Writer::new().message(8, Writer::new().message(3, gauges))))
+                .finish()
+        };
+        state.take(&packet(Writer::new().float(7, 60.).float(8, -3.)), now);
+        let s = live.read(&state, &Body::default(), now, 0.1);
+        assert_eq!((s.n("radarAlt"), s.n("vspeed")), (60., -3.));
+        state.take(&packet(Writer::new().float(8, 0.)), now);
+        let s = live.read(&state, &Body::default(), now, 0.1);
+        assert!(s.n("radarAlt").is_nan());
+        assert_eq!(s.n("vspeed"), 0.);
+        let s = live.read(&state, &Body::default(), now + std::time::Duration::from_secs(2), 0.1);
+        assert!(s.n("vspeed").is_nan());
     }
 
     #[test]

@@ -1,6 +1,14 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
+  "hk_party_priority": "Needs attention",
+  "hk_party_scene": "Hologram",
+  "hk_party_ops": "Manage",
+  "hk_party_no_feed": "No data",
+  "hk_flight_missing": "No data",
+  "hk_flight_level": "No descent",
+  "hk_flight_eta": "To surface",
+  "hk_flight_estimate": "Estimate at constant vertical speed over level terrain. Requires fresh AGL and V/S.",
   "hk_party_status_health": "{0} · health {1}",
   "hk_party_online_count": "{0} of {1} online",
   "hk_party_injury_detail": "Member has an active injury",

@@ -558,7 +558,9 @@ pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)
     ops.preview_frame(frame);
     let room = if ops.data.is_null() { sample::snapshot()["room"].clone() } else { ops.data["room"].take() };
     match panel {
-        "partyRoster" => ops.roster(ui, &room, true),
+        "partyRoster" => {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| ops.roster(ui, &room, true));
+        }
         "partyScene" => ops.fleet_map(ui, &room, scheme, true),
         _ => {}
     }

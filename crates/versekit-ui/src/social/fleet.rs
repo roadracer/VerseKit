@@ -134,6 +134,12 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
 }
 
 fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> String {
+    if !flag(member, "online") {
+        return t("hk_party_no_contact");
+    }
+    if m.is_none() {
+        return t("hk_party_no_feed");
+    }
     let seat = m.and_then(|m| m["seat"].as_str());
     let foot = seat == Some("foot");
     if foot {
@@ -146,8 +152,6 @@ fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> Stri
         t("hk_party_vehicle")
     } else if seat == Some("ship") {
         t("sd_art_gelb")
-    } else if !flag(member, "online") {
-        t("hk_party_no_contact")
     } else {
         "—".into()
     }
@@ -349,7 +353,8 @@ impl Operations {
                 ],
             ));
         });
-        let width = ui.available_width().max(222.0);
+        let mut priorities = Vec::new();
+        let width = ui.available_width().max(200.0);
         let columns = [0.0, 0.235, 0.535, 0.687, 0.827, 1.0];
         let cell = |r: egui::Rect, i: usize| {
             egui::Rect::from_min_max(
@@ -369,12 +374,18 @@ impl Operations {
         ui.spacing_mut().item_spacing.y = 0.0;
         for member in members {
             let id = txt(member, "id");
-            let m = readings(&self.live, room, id, demo);
+            let m = readings(&self.live, room, id, demo).filter(|_| flag(member, "online"));
             let vessel = ships.iter().find(|v| v.crew.iter().any(|s| s["id"] == member["id"]));
             let foot = m.is_some_and(|v| v["seat"] == "foot");
             let status = member_status(member, m, vessel.map(|v| v.class));
             let key = vessel.map_or_else(|| format!("member:{id}"), |v| v.key.clone());
-            let (r, response) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
+            // Keep each target in place when a location, contact or alarm changes.
+            let (card, _) = ui.allocate_exact_size(egui::vec2(width, 46.0), egui::Sense::hover());
+            let response = ui.interact(card, ui.scope_id().with(("crew", id)), egui::Sense::click());
+            let mut r = card;
+            r.max.y = card.top() + 25.;
+            let mut alerts = Alerts::default();
+            alerts.include(m);
             let selected = if self.scene_frame.is_some() {
                 self.patrol_focus == id
             } else if !demo {
@@ -383,24 +394,29 @@ impl Operations {
                 self.fleet_ship == key
             };
             if selected {
-                ui.painter().rect_filled(r, 2, ui.visuals().selection.bg_fill);
+                ui.painter().rect_filled(card, 2, ui.visuals().selection.bg_fill);
             }
             if response.clicked() {
                 if self.scene_frame.is_some() || !demo {
                     Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
                 }
-                self.fleet_ship = key;
+                self.fleet_ship = key.clone();
             }
             let online = flag(member, "online");
-            let dot =
-                if online { egui::Color32::from_rgb(103, 201, 158) } else { egui::Color32::from_rgb(207, 163, 91) };
+            let dot = if !online {
+                ui.visuals().weak_text_color()
+            } else if m.is_none() {
+                ui.visuals().warn_fg_color
+            } else {
+                egui::Color32::from_rgb(103, 201, 158)
+            };
             ui.painter().circle_filled(egui::pos2(r.left() + 4.0, r.center().y), 2.5, dot);
             let who = name(member, m);
             let mut first = cell(r, 0);
             first.min.x += 7.0;
             row_text(ui, first, who, ui.visuals().strong_text_color(), false);
             row_text(ui, cell(r, 1), &status, ui.visuals().text_color(), false);
-            if !foot {
+            if !foot && m.is_some() {
                 for (i, field) in [(2, "hull"), (3, "shields")] {
                     let source = m.filter(|v| v[field].is_u64()).or(vessel.and_then(|v| v.pilot));
                     let color = match source.and_then(|m| m[field].as_u64()) {
@@ -412,7 +428,40 @@ impl Operations {
                 }
             }
             let health = percent(m, "health");
-            row_text(ui, cell(r, 4), &health, ui.visuals().text_color(), true);
+            let hp = m.and_then(|m| m["health"].as_u64()).filter(|v| *v <= 100);
+            let critical = hp.is_some_and(|h| h <= 34);
+            let injury = demo
+                && m.is_some_and(|v| {
+                    ["arm", "leg"].iter().any(|key| v[*key].as_f64().is_some_and(|severity| severity > 0.))
+                });
+            let danger = hp.is_some_and(|h| h < 70) || alerts.count() > 0 || injury;
+            let ink = if critical {
+                ui.visuals().error_fg_color
+            } else if danger {
+                ui.visuals().warn_fg_color
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            let hp_cell = cell(r, 4);
+            ui.painter_at(hp_cell).text(
+                hp_cell.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                &health,
+                egui::FontId::proportional(15.),
+                ink,
+            );
+            if let Some(h) = hp {
+                let track = egui::Rect::from_min_size(
+                    hp_cell.left_bottom() - egui::vec2(0., 3.),
+                    egui::vec2(hp_cell.width(), 3.),
+                );
+                ui.painter().rect_filled(track, 1., ui.visuals().widgets.inactive.bg_fill);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(track.min, egui::vec2(track.width() * h as f32 / 100., 3.)),
+                    1.,
+                    if danger { ink } else { dot },
+                );
+            }
             if !demo {
                 self.live.row(
                     id,
@@ -425,18 +474,64 @@ impl Operations {
                     },
                 );
             }
-            ui.painter().hline(r.x_range(), r.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
-            if let Some(place) = live_place(m) {
-                let (line, hover) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());
-                row_text(ui, line, place, ui.visuals().text_color(), false);
-                hover.on_hover_text(format!("{who} · {place}"));
+            ui.painter().hline(card.x_range(), card.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
+            let mut line = card;
+            line.min.y = r.bottom();
+            line.min.x += 8.;
+            let place = live_place(m).unwrap_or("—");
+            let alarm = if injury { t("hk_party_injured") } else { alerts.detail() };
+            let detail = if danger && !alarm.is_empty() { format!("{alarm} · {place}") } else { place.to_owned() };
+            if danger || m.is_none() {
+                let rank = if critical {
+                    0
+                } else if danger {
+                    1
+                } else {
+                    2
+                };
+                let reason = if danger { format!("{health}  {detail}") } else { status.clone() };
+                priorities.push((rank, id, key, format!("{who}  ·  {reason}")));
             }
+            if danger {
+                ui.painter().rect_filled(line, 2, ui.visuals().warn_fg_color.gamma_multiply(0.13));
+            }
+            row_text(ui, line, &detail, if danger { ui.visuals().warn_fg_color } else { dot }, false);
             response.on_hover_text(format!(
                 "{who} · {status} · {}",
                 if online { t("hk_party_online") } else { t("hk_party_no_contact") }
             ));
         }
         ui.spacing_mut().item_spacing.y = space;
+        if !priorities.is_empty() {
+            priorities.sort_by_key(|row| row.0);
+            ui.add_space(6.);
+            ui.strong(t("hk_party_priority"));
+            for (rank, id, key, label) in priorities {
+                let color = match rank {
+                    0 => ui.visuals().error_fg_color,
+                    1 => ui.visuals().warn_fg_color,
+                    _ => ui.visuals().text_color(),
+                };
+                let (r, _) = ui.allocate_exact_size(egui::vec2(width, 34.), egui::Sense::hover());
+                let response = ui.interact(r, ui.scope_id().with(("priority", id)), egui::Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                ui.painter().rect_filled(r, 2, color.gamma_multiply(if response.hovered() { 0.21 } else { 0.09 }));
+                ui.painter().vline(r.left() + 1., r.y_range(), egui::Stroke::new(3., color));
+                let mut job =
+                    egui::text::LayoutJob::simple_singleline(label.clone(), egui::FontId::proportional(15.), color);
+                job.wrap.max_width = r.width() - 16.;
+                job.wrap.max_rows = 1;
+                let line = ui.painter().layout_job(job);
+                ui.painter_at(r).galley(r.left_center() + egui::vec2(9., -line.size().y / 2.), line, color);
+                if response.clicked() {
+                    if self.scene_frame.is_some() || !demo {
+                        Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
+                    }
+                    self.fleet_ship = key;
+                }
+                response.on_hover_text(label);
+            }
+        }
     }
 
     pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
@@ -628,7 +723,7 @@ impl Operations {
         } else if let Some(id) = self.fleet_ship.strip_prefix("member:")
             && let Some(s) = list(room, "members").iter().find(|s| s["id"] == id)
         {
-            let m = readings(&self.live, room, id, demo);
+            let m = readings(&self.live, room, id, demo).filter(|_| flag(s, "online"));
             ui.strong(name(s, m));
             ui.small(tf(
                 "hk_party_status_health",
@@ -642,6 +737,30 @@ impl Operations {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn priority_focus_targets_the_injured_member_and_ignores_offline_metrics() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut ops = Operations::default();
+        ops.preview_frame(Some((10, 0.)));
+        let mut room = ops.data["room"].take();
+        room["preview_metrics"]["Arden"] = json!({"health":1,"place":"stale place","injured":true});
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(460., 530.))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .with_context_setup(crate::install)
+            .build_ui_state(move |ui, ops: &mut Operations| ops.roster(ui, &room, true), ops);
+        harness.run_steps(2);
+        let row = harness
+            .query_all_by(|n| n.label().is_some_and(|s| s.contains("Nova") && s.contains("52%")))
+            .next()
+            .expect("injury summary");
+        row.click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().patrol_focus, "Nova");
+        assert!(harness.query_all_by(|n| n.label().is_some_and(|s| s.contains("stale place"))).next().is_none());
+    }
+
     #[test]
     fn formation_centres_each_row_and_preserves_readable_height() {
         for (w, h) in [(96.0, 210.0), (576.0, 800.0), (596.0, 872.0), (1100.0, 290.0)] {
@@ -740,7 +859,7 @@ mod tests {
         let member = json!({"online":true});
         assert_eq!(member_status(&member, Some(&json!({"seat":"vehicle"})), None), "Техника");
         assert_eq!(member_status(&member, Some(&json!({"seat":"ship"})), None), "Корабль");
-        assert_eq!(member_status(&member, None, None), "—");
+        assert_eq!(member_status(&member, None, Some("DRAK_Cutter")), "Нет данных");
         assert_eq!(member_status(&json!({"online":false}), None, None), "Нет связи");
         set_thread_language(Choice::Auto);
     }

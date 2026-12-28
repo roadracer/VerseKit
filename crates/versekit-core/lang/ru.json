@@ -1,6 +1,14 @@
 {
  "quelle": "Русская локализация интерфейса HoboKit v5",
  "texte": {
+  "hk_party_priority": "Требуют внимания",
+  "hk_party_scene": "Голограмма",
+  "hk_party_ops": "Управление",
+  "hk_party_no_feed": "Нет данных",
+  "hk_flight_missing": "Нет данных",
+  "hk_flight_level": "Нет снижения",
+  "hk_flight_eta": "До поверхности",
+  "hk_flight_estimate": "Оценка при неизменной вертикальной скорости над ровной поверхностью. Для расчёта нужны свежие AGL и V/S.",
   "hk_party_status_health": "{0} · здоровье {1}",
   "hk_party_online_count": "{0} из {1} на связи",
   "hk_party_injury_detail": "Активная травма участника",

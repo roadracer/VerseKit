@@ -441,6 +441,7 @@ thread_local! {
 
 /// Lets go of the renderer and all that was drawn with it, before the window ends.
 pub fn forget() {
+    super::paint::forget_symbols();
     STAGE.with_borrow_mut(|stage| *stage = None);
 }
 

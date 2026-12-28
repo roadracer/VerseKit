@@ -89,6 +89,7 @@ pub(super) struct Env<'a> {
     pub page: Rect,
     pub canvas: Rect,
     mfd: bool,
+    flight: Option<Rect>,
     pub cell: (f64, f64),
     pub calm: bool,
     clock: String,
@@ -143,12 +144,14 @@ struct Later {
 }
 
 mod displays;
+mod flight;
 
 type Homing = Option<(&'static str, holo::Turned, f64)>;
 
 pub struct Desk {
     pub(crate) header: Option<Rect>,
     focus_view: bool,
+    party_management: bool,
     full_panel: bool,
     pub tabs: Tabs,
     pub(super) sim: Sim,
@@ -220,6 +223,7 @@ impl Desk {
             tabs: Tabs::read(saved, follow),
             header: None,
             focus_view: false,
+            party_management: false,
             full_panel: false,
             sim: Sim::default(),
             game_shown: false,
@@ -553,6 +557,7 @@ impl Desk {
             page,
             canvas,
             mfd: false,
+            flight: None,
             cell: (f64::from(canvas.width()) / tab.cols, f64::from(canvas.height()) / tab.rows),
             calm: versekit_core::motion::reduced(),
             clock: clock.split(' ').next_back().unwrap_or_default().into(),
@@ -578,7 +583,45 @@ impl Desk {
         } else {
             self.reactor = None;
             self.display_menu = None;
-            let items = self.layout_items(&mut env);
+            if self.factory_grid("flight") && env.canvas.height() >= 370. && env.canvas.width() >= 380. {
+                let height = if env.canvas.width() < 980. { 208. } else { 64. };
+                let edge = env.canvas.bottom() - height;
+                env.flight = Some(Rect::from_min_max(pos2(env.canvas.left(), edge), env.canvas.max));
+                env.canvas.max.y = edge;
+            }
+            let compact_party = env.canvas.width() < 1120. && self.factory_grid("party");
+            if compact_party {
+                let mut nav = ui.new_child(UiBuilder::new().id_salt("party-view").max_rect(env.canvas));
+                nav.horizontal(|ui| {
+                    for (manage, key) in [(false, "hk_party_scene"), (true, "hk_party_ops")] {
+                        if ui
+                            .add_sized(
+                                [ui.available_width().min(env.canvas.width() * 0.46), 32.],
+                                egui::Button::selectable(self.party_management == manage, t(key)),
+                            )
+                            .clicked()
+                        {
+                            self.party_management = manage;
+                        }
+                    }
+                });
+                env.canvas.min.y += 38.;
+            }
+            let mut items = self.layout_items(&mut env);
+            if compact_party {
+                items.retain(|it| it.t == "partyRoster" || (it.t == "partyManage") == self.party_management);
+                let stacked = env.canvas.width() < 650.;
+                for it in &mut items {
+                    let roster = it.t == "partyRoster";
+                    (it.x, it.y, it.w, it.h) = if stacked {
+                        if roster { (0., 0., 50., 15.) } else { (0., 15., 50., 12.) }
+                    } else if roster {
+                        (0., 0., 21., 27.)
+                    } else {
+                        (21., 0., 29., 27.)
+                    };
+                }
+            }
             self.canvas(ui, &env, fast, party, items);
         }
         if let Some(bar) = header {
@@ -874,6 +917,31 @@ impl Desk {
         let tab = self.tabs.tab();
         let mut shown = self.tabs.list().to_vec();
         let (mut cols, mut rows) = (tab.cols, tab.rows);
+        if let Some(strip) = env.flight {
+            shown.retain(|it| it.t != "systems");
+            if let Some(holo) = shown.iter_mut().find(|it| it.t == "holo") {
+                holo.h = 19.;
+            }
+            if strip.width() < 980. && self.focus_view {
+                // The details key restores both instrument banks without moving the command deck.
+                shown.retain(|it| it.x + it.w <= 12. || (it.x >= 38. && !(12. ..21.).contains(&it.y)));
+                for it in &mut shown {
+                    if it.x >= 38. {
+                        it.x -= 26.;
+                        if it.y >= 21. {
+                            it.y -= 9.;
+                        }
+                    }
+                }
+                cols = 24.;
+            } else if strip.width() < 980. {
+                shown.retain(|it| it.x >= 12. && it.x + it.w <= 38.);
+                for it in &mut shown {
+                    it.x -= 12.;
+                }
+                cols = 26.;
+            }
+        }
         if self.focus_view
             && !self.tabs.edit
             && matches!(tab.kind.as_str(), "foot" | "flight")
@@ -911,6 +979,9 @@ impl Desk {
         self.drawn.retain(|id, _| items.iter().any(|it| it.id == *id));
         for it in &items {
             if env.mfd && displays::native(it) {
+                continue;
+            }
+            if env.flight.is_some() && it.def().kind == "button" {
                 continue;
             }
             let room = sized.as_ref().filter(|(id, _)| *id == it.id).map_or(Room::of(it), |(_, room)| *room);
@@ -1046,9 +1117,24 @@ impl Desk {
     fn presses(&mut self, ui: &mut Ui, env: &Env, items: &[Item]) {
         let base = ui.scope_id();
         let mut seen = HashSet::new();
+        self.flight_strip(ui, env, &mut seen);
         for it in items {
             if env.mfd && displays::native(it) {
                 self.instrument(ui, env, it, &mut seen);
+                continue;
+            }
+            if env.flight.is_some() && it.def().kind == "button" {
+                let r = env.place(Room::of(it)).shrink(2.);
+                let id = base.with(("flight-key", &it.id));
+                seen.insert(id);
+                let spot = Spot {
+                    id,
+                    around: r.center(),
+                    corner: r.min,
+                    shape: shape_points("chamfer", r.width().into(), r.height().into()),
+                    degrees: 0,
+                };
+                self.spot(ui, env, &spot, &it.t, "", false);
                 continue;
             }
             let Some(drawn) = self.drawn.get(&it.id) else { continue };
@@ -1093,9 +1179,15 @@ impl Desk {
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
-        let enabled =
-            !env.mfd || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
-        let status = if env.mfd { self.face(ui, env, &response, act, hold) } else { None };
+        let enabled = (!env.mfd && env.flight.is_none())
+            || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
+        let status = if env.mfd {
+            self.face(ui, env, &response, act, hold)
+        } else if env.flight.is_some() && flight::key(act) {
+            self.flight_face(ui, env, &response, act, hold)
+        } else {
+            None
+        };
         response.widget_info(|| {
             let name = tr(&spoken);
             let name = status.as_ref().map_or_else(|| name.to_string(), |status| format!("{name}, {status}"));
@@ -1115,7 +1207,7 @@ impl Desk {
         });
         // A stationary hold outlasts egui's click timeout. Check all movement, even a
         // drag that returned to its origin within the same frame.
-        let stationary = !env.mfd || !hold || {
+        let stationary = (!env.mfd && env.flight.is_none()) || !hold || {
             let limit = ui.ctx().options(|o| o.input_options.max_click_dist);
             ui.input(|i| {
                 i.pointer.press_origin().is_some_and(|origin| {
@@ -1527,6 +1619,34 @@ impl Desk {
         let most = (((free - 90.0) / 150.0).floor() as usize).max(1);
         let over = count as f32 * 150.0 > free;
         let at = self.tabs.saved.at;
+        if !edit && over && free < 330. {
+            // Reserve the simulator area before fitting the current tab and situation.
+            let own = !self.tabs.tab().sit.is_empty();
+            let available = (left - bar.left() - 12.).max(40.);
+            let w = if own && available >= 100. { available - 44. } else { available };
+            let rect = Rect::from_min_size(bar.min + vec2(4., 3.), vec2(w, bar.height() - 6.));
+            let name = &self.tabs.tab().name;
+            let response = paint::area(ui, ui.scope_id().with("more"), rect, name, &t);
+            let line = paint::line(&painter, name, semi(15.), t.text, (w - 32.).max(1.));
+            painter.galley(rect.left_center() + vec2(5., -line.size().y / 2.), line, t.text);
+            symbol(&painter, rect.right_center() - vec2(13., 0.), paint::DOWN, 18., t.acc);
+            if response.clicked() {
+                let rows =
+                    (0..count).map(|i| Row::new(&self.tabs.saved.tabs[i].name, Do::Go(i)).ticked(i == at)).collect();
+                self.menu(rect, rows, "");
+            }
+            if own && available >= 100. {
+                let r = Rect::from_min_size(rect.right_top() + vec2(3., 0.), vec2(40., rect.height()));
+                let sit = self.tabs.shown().to_string();
+                if chip_button(ui, ui.scope_id().with("sitchip"), r, "•••", &sit, &t, None)
+                    .on_hover_text(tr(sit_name(&sit)))
+                    .clicked()
+                {
+                    self.sit_menu(r);
+                }
+            }
+            return;
+        }
         let mut shown: Vec<usize> = (0..count).collect();
         if over {
             shown.truncate(most);

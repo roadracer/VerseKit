@@ -158,8 +158,7 @@ pub fn symbol(painter: &Painter, at: Pos2, path: &'static str, size: f32, color:
     show(painter, texture, Rect::from_min_size(corner, Vec2::splat(pixels / painter.ctx().pixels_per_point())), color);
 }
 
-/// Another window draws with textures of its own; only the tests open more than one.
-#[cfg(test)]
+/// Each window has its own texture namespace, including the offline preview renderer.
 pub fn forget_symbols() {
     SYMBOLS.with_borrow_mut(HashMap::clear);
 }
