@@ -604,3 +604,51 @@ fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
     click(&mut drill, at);
     assert_eq!(sent(&drill), ["eTX", "eWM"]);
 }
+
+#[test]
+fn mfd_touch_release_before_pointer_gone_activates_only_a_tap() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(0, "energy".into());
+    let mut drill = of(desk);
+    drill.set_size(vec2(500., 700.));
+    pass(&mut drill, 0.4);
+    let touch = |pos, phase| Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(1),
+        phase,
+        pos,
+        force: None,
+    };
+    let release = |drill: &mut Drill, pos| {
+        drill.input_mut().events.extend([
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerGone,
+            touch(pos, egui::TouchPhase::End),
+        ]);
+        drill.step();
+    };
+    let max = middle(&drill, "eSX");
+    drill.event(touch(max, egui::TouchPhase::Start));
+    down(&mut drill, max);
+    let end = max - vec2(0., 64.);
+    drill.hover_at(max - vec2(0., 16.));
+    drill.step();
+    drill.event(touch(end, egui::TouchPhase::Move));
+    drill.hover_at(end);
+    pass(&mut drill, 0.9);
+    release(&mut drill, end);
+    assert!(sent(&drill).is_empty());
+    assert!(middle(&drill, "eSX").y < max.y);
+    let at = middle(&drill, "eSM");
+    drill.event(touch(at, egui::TouchPhase::Start));
+    down(&mut drill, at);
+    release(&mut drill, at);
+    assert_eq!(sent(&drill), ["eSM"]);
+}

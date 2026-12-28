@@ -636,7 +636,7 @@ impl Cx<'_> {
         }
     }
 
-    fn level(&self, id: &str, v: f64) -> &'static str {
+    pub(super) fn level(&self, id: &str, v: f64) -> &'static str {
         match id {
             "hull" | "health" => low_bad(v, 60.0, 30.0),
             "shields" if !(0..face_keys(self.faces).len()).all(|k| self.watch.on[k]) => "",
@@ -722,7 +722,7 @@ impl Cx<'_> {
     }
 
     /// What the game tells of the state of `act`.
-    fn told(&self, act: &str) -> Look {
+    pub(super) fn told(&self, act: &str) -> Look {
         let s = self.s;
         let named = |on: Option<bool>, yes: &str, no: &str| match on {
             Some(on) => Look { word: if on { yes } else { no }.into(), on: Some(on), ..Look::default() },

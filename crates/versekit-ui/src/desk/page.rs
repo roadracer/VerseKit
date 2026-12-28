@@ -1089,16 +1089,18 @@ impl Desk {
         let hold = !reactor && (d.hold || held);
         let corners: Vec<Pos2> = spot.shape.iter().map(|p| spot.on_screen(*p)).collect();
         // A long press ends as a click, but not as a drag.
-        let sense = if hold { Sense::click_and_drag() } else { Sense::click() };
+        let sense = if hold && !env.mfd { Sense::click_and_drag() } else { Sense::click() };
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
         let enabled =
             !env.mfd || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr(&spoken)));
-        if env.mfd {
-            self.face(ui, env, &response, act, hold);
-        }
+        let status = if env.mfd { self.face(ui, env, &response, act, hold) } else { None };
+        response.widget_info(|| {
+            let name = tr(&spoken);
+            let name = status.as_ref().map_or_else(|| name.to_string(), |status| format!("{name}, {status}"));
+            WidgetInfo::labeled(Role::Button, enabled, name)
+        });
         paint::focus_frame(ui, &response, &env.tints);
         let pointer = ui.ctx().pointer_latest_pos().is_some_and(|at| spot.inside(at));
         let over = response.hovered() && pointer;
@@ -1139,7 +1141,14 @@ impl Desk {
                     }
                 }
                 Some((since, keyboard)) => {
-                    let still = if keyboard { focused && key_down } else { by_pointer };
+                    // ScrollArea takes drag ownership after egui's click timeout.
+                    let still = if keyboard {
+                        focused && key_down
+                    } else if env.mfd {
+                        down && pointer && ui.input(|i| i.pointer.total_drag_delta().is_some_and(|d| d.length() < 8.))
+                    } else {
+                        by_pointer
+                    };
                     if !still {
                         self.hold = None;
                         self.say(act, "Удерживайте", 1100.0, false, env.now);
@@ -1154,7 +1163,9 @@ impl Desk {
                 }
                 None => {}
             }
-        } else if (response.clicked_by(PointerButton::Primary) && pointer && !focused_click(ui))
+        } else if (response.clicked_by(PointerButton::Primary)
+            && response.interact_pointer_pos().is_some_and(|at| spot.inside(at) && ui.clip_rect().contains(at))
+            && !focused_click(ui))
             || (focused && fresh_key && response.clicked())
         {
             if reactor && self.ready(act, env.now) {
@@ -1433,12 +1444,16 @@ impl Desk {
                 ("boost", "tm_w_boost_vorrat", "%"),
             ]
         };
+        let mut metrics = metrics.to_vec();
         let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 52.0));
         env.canvas.min.y += 56.0;
         let mut bar = bar;
         if self.tabs.tab().kind == "panel" {
             let ship = Rect::from_min_size(bar.min, vec2(bar.width() * 0.245, bar.height()));
             bar.min.x = ship.right() + 4.0;
+            let extra =
+                [("vspeed", "", "m/s"), ("gear", "", ""), ("mode", "", ""), ("g", "", "g"), ("hydrogen", "", "%")];
+            metrics.extend(extra.into_iter().take((bar.width() as usize / 112).saturating_sub(4)));
             let painter = ui.painter_at(ship);
             painter.rect_filled(ship, 3.0, env.tints.hov);
             let name = &self.readings().ship_name;
@@ -1446,22 +1461,33 @@ impl Desk {
             painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
             painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
         }
-        let width = (bar.width() - if foot || self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / 4.0;
+        let width =
+            (bar.width() - if foot || self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / metrics.len() as f32;
         for (i, (key, label, unit)) in metrics.into_iter().enumerate() {
             let pos = bar.min + vec2(width * i as f32, 0.0);
             let area = Rect::from_min_size(pos, vec2(width - 3.0, bar.height()));
             let painter = ui.painter_at(area);
             painter.rect_filled(area, 3.0, env.tints.hov);
             let v = self.readings().n(key);
-            let value = if !self.on() || !self.readings().link || !v.is_finite() {
+            let value = if !self.on() || !self.readings().link || (label.is_empty() && !self.readings().in_ship()) {
                 "—".to_owned()
-            } else if key == "temp" {
+            } else if matches!(key, "gear" | "mode") {
+                let word = self.with_cx(ui.ctx(), env, false, |cx| cx.told(key).word);
+                if word.is_empty() { "—".into() } else { tr(&word).into_owned() }
+            } else if !v.is_finite() {
+                "—".to_owned()
+            } else if matches!(key, "temp" | "g") {
                 format!("{v:.1} {unit}")
             } else {
                 format!("{v:.0} {unit}")
             };
-            painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, t(label), medium(12.0), env.tints.mute);
-            painter.text(pos + vec2(12.0, 21.0), Align2::LEFT_TOP, value, semi(21.0), env.tints.text);
+            let label = if label.is_empty() { tr(&def(key).name).into_owned() } else { t(label).to_string() };
+            let mut size = 21.;
+            while size > 10. && wide(&painter, &value, semi(size)) > area.width() - 15. {
+                size -= 1.;
+            }
+            painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, label, medium(12.0), env.tints.mute);
+            painter.text(pos + vec2(12.0, 21.0), Align2::LEFT_TOP, value, semi(size), env.tints.text);
         }
         if foot || self.tabs.tab().kind == "flight" {
             let rect = Rect::from_min_size(pos2(bar.right() - 38.0, bar.top()), vec2(38.0, bar.height()));

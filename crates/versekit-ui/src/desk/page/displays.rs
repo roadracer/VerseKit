@@ -84,6 +84,10 @@ fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, groups: &[(f32, &[&str])
     }
 }
 
+fn switch_columns(width: f32) -> usize {
+    if width >= 240. { 2 } else { 1 }
+}
+
 fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
     match page {
         "status" => &[(1., &["hull", "shields"]), (6., &["holo"]), (1., &["hydrogen", "quantum"]), (1., &["systems"])],
@@ -171,6 +175,13 @@ impl Desk {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut scroll, |ui| {
             let h = if cols == 4 { viewport.height().max(440.) } else { (viewport.height() / 2.).max(440.) };
             let w = ui.available_width() / cols as f32;
+            let h = if switch_columns(w - 16.) == 1
+                && (0..4).any(|slot| CONFIG.contains(&selected(slot, self.tabs.saved.displays.get(&slot))))
+            {
+                h.max(95. + 48. * def("setFly").acts.len() as f32 * 9. / 8.)
+            } else {
+                h
+            };
             let (grid, _) = ui.allocate_exact_size(vec2(w * cols as f32, h * (4 / cols) as f32), Sense::hover());
             env.canvas = grid;
             env.cell = (1., 1.);
@@ -289,21 +300,31 @@ impl Desk {
         let d = it.def();
         if d.kind == "num" {
             let r = area.shrink(4.);
-            let v = self.with_cx(ui.ctx(), env, false, |cx| {
-                if cx.on && cx.s.link && cx.s.in_ship() { cx.value(&it.t) as f32 } else { f32::NAN }
+            let (v, value, level) = self.with_cx(ui.ctx(), env, false, |cx| {
+                let v = cx.value(&it.t);
+                if !cx.on || !cx.s.link || !cx.s.in_ship() || !v.is_finite() {
+                    (f32::NAN, "—".into(), "")
+                } else if it.t == "shields" && !super::super::state::shields_up(cx.s) {
+                    (f32::NAN, tr("Выкл.").into_owned(), "")
+                } else {
+                    (v as f32, format!("{v:.0}%"), cx.level(&it.t, v))
+                }
             });
-            let value = if v.is_finite() { format!("{v:.0}%") } else { "—".into() };
-            let color = if v < 15. {
-                c.bad
-            } else if v < 35. {
-                c.warn
-            } else {
-                c.acc
+            let color = match level {
+                "bad" => c.bad,
+                "warn" => c.warn,
+                _ => c.acc,
             };
             ui.painter().rect_filled(r, 4., c.field);
             let mut label = r;
             label.max.y -= 6.;
-            caption(ui, label, &format!("{}  {value}", tr(&d.name)), c.text, 17.);
+            caption(
+                ui,
+                label,
+                &format!("{}  {value}", tr(&d.name)),
+                if level.is_empty() { c.text } else { color },
+                17.,
+            );
             let track = Rect::from_min_size(r.left_bottom() - vec2(0., 5.), vec2(r.width(), 5.));
             ui.painter().rect_filled(track, 2., c.line2);
             if v.is_finite() {
@@ -324,8 +345,14 @@ impl Desk {
                 let row = [0., 3., 2., 1.][i];
                 Rect::from_min_size(area.min + vec2(0., step * row), vec2(area.width(), step))
             } else if d.kind == "switches" {
-                let step = area.height() / hits.len() as f32;
-                Rect::from_min_size(area.min + vec2(0., step * i as f32), vec2(area.width(), step))
+                let cols = switch_columns(area.width());
+                let rows = hits.len().div_ceil(cols);
+                let step = area.height() / rows as f32;
+                let width = area.width() / cols as f32;
+                Rect::from_min_size(
+                    area.min + vec2(width * (i / rows) as f32, step * (i % rows) as f32),
+                    vec2(width, step),
+                )
             } else {
                 Rect::from_min_size(area.min + vec2(hit.x as f32, hit.y as f32), vec2(hit.w as f32, hit.h as f32))
             }
@@ -343,7 +370,7 @@ impl Desk {
         }
     }
 
-    pub(super) fn face(&self, ui: &Ui, env: &Env, response: &Response, act: &str, hold: bool) {
+    pub(super) fn face(&self, ui: &Ui, env: &Env, response: &Response, act: &str, hold: bool) -> Option<String> {
         let r = response.rect;
         let d = def(act);
         let q = self.with_cx(ui.ctx(), env, false, |cx| cx.look(act));
@@ -359,19 +386,25 @@ impl Desk {
         } else {
             c.acc
         };
+        let switch = d.state && !act.starts_with("mode");
         let bg = if q.off {
             c.bg
         } else if response.is_pointer_button_down_on() {
             c.sel2
         } else if response.hovered() {
             c.hov
-        } else if active {
+        } else if active && !switch {
             c.sel
         } else {
             c.field
         };
         let border = if active || q.wait || armed.is_some() { accent } else { c.line2 };
-        paint::frame(ui.painter(), r, 5., bg, Stroke::new(1., border));
+        if switch && !q.wait && armed.is_none() {
+            ui.painter().rect_filled(r, 0., bg);
+            ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1., c.line2));
+        } else {
+            paint::frame(ui.painter(), r, 5., bg, Stroke::new(1., border));
+        }
         let mut label = r.shrink(3.);
         if q.off {
             ui.painter()
@@ -388,7 +421,8 @@ impl Desk {
         } else if hold {
             note = tr("Удерживайте").into_owned();
         }
-        let toggle = d.state && !act.starts_with("mode") && !q.wait && armed.is_none() && !q.off;
+        let status = (q.wait || q.off || q.moving || armed.is_some()).then(|| note.clone());
+        let toggle = switch && !q.wait && armed.is_none() && !q.off;
         if toggle {
             let narrow = r.width() < 122. && r.height() >= 42.;
             let center = if narrow {
@@ -421,10 +455,26 @@ impl Desk {
                 line.min.y = label.center().y;
                 label.max.y = line.min.y;
                 caption(ui, line, &note, accent, 14.);
-            } else if q.wait || armed.is_some() {
+            } else if status.is_some() {
                 caption(ui, label, &note, accent, 14.);
-                return;
+                return status;
             }
+        }
+        if switch {
+            label.min.x += 6.;
+            let name = tr(&d.name);
+            let mut size = 16.;
+            while size > 10. && wide(ui.painter(), &name, semi(size)) > label.width() {
+                size -= 1.;
+            }
+            ui.painter_at(label).text(
+                label.left_center(),
+                Align2::LEFT_CENTER,
+                name,
+                semi(size),
+                if q.off { c.mute } else { c.text },
+            );
+            return status;
         }
         caption(
             ui,
@@ -433,5 +483,6 @@ impl Desk {
             if q.off { c.mute } else { c.text },
             if matches!(d.name.as_str(), "+" | "−") { 22. } else { 17. },
         );
+        status
     }
 }
