@@ -5644,6 +5644,7 @@
   "hf_shader": "Shader cache",
   "hf_grafik": "Graphics",
   "hf_telemetrie": "Telemetry",
+  "h_absolute_altitude": "Absolute altitude",
   "h_details": "Show or hide side instruments",
   "h_menu_fold": "Collapse menu",
   "h_report_short": "Report",

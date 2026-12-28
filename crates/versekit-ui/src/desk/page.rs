@@ -156,6 +156,29 @@ enum Mfd {
 impl Mfd {
     const VIEWS: [Self; 6] = [Self::Flight, Self::Weapons, Self::Hud, Self::Energy, Self::Game, Self::All];
 
+    fn panel_width(self, available: f32) -> f32 {
+        available.min(if self == Self::Energy { 760.0 } else { 1150.0 })
+    }
+
+    fn arrange_controls(self, shown: &mut [Item]) {
+        // A custom layout may put buttons before the first block, or repeat blocks.
+        // Allocate each switch stack before placing any independent button below it.
+        let mut bottom = 0.0;
+        for it in shown.iter_mut().filter(|it| it.def().kind == "switches") {
+            let height = 0.7 + it.def().acts.len() as f64 * 0.84;
+            (it.x, it.y, it.w, it.h) = (0.0, bottom, 1.0, height);
+            bottom += height;
+        }
+        for (i, it) in shown.iter_mut().filter(|it| it.def().kind != "switches").enumerate() {
+            let (col, row) = match self {
+                Self::Game => ((i % 2) as f64, (i / 2) as f64 * 1.35),
+                Self::Weapons | Self::Hud => (0.0, bottom + i as f64 * 1.35),
+                _ => (1.0, i as f64 * 1.35),
+            };
+            (it.x, it.y, it.w, it.h) = (col, row, 1.0, 1.35);
+        }
+    }
+
     fn includes(self, item: &Item) -> bool {
         match self {
             Self::All => true,
@@ -186,6 +209,23 @@ impl Mfd {
                 "Spiel-MFDs".into()
             }
             Self::Game => tr("Игровые MFD").into_owned(),
+        }
+    }
+}
+
+#[test]
+fn mfd_repeated_switch_blocks_leave_clear_button_targets() {
+    let desk = Desk::new(None, false);
+    let mut tabs = desk.tabs;
+    let at = tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    tabs.choose(at);
+    for (view, block) in [(Mfd::Weapons, "setGun"), (Mfd::Hud, "setView")] {
+        let find = |name: &str| tabs.list().iter().find(|it| it.t == name).unwrap().clone();
+        let mut items = [find("modeGuns"), find(block), find(block), find("modeFly")];
+        view.arrange_controls(&mut items);
+        assert!(items[0].y >= items[2].y + items[2].h);
+        for (i, item) in items.iter().enumerate() {
+            assert!(items[..i].iter().all(|other| !Room::of(item).hits(Room::of(other))));
         }
     }
 }
@@ -894,7 +934,12 @@ impl Desk {
         let mut cols = tab.cols;
         let mut rows = tab.rows;
         if tab.kind == "panel" && !self.tabs.edit && env.canvas.height() > 90.0 {
-            let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 32.0));
+            let width = self.mfd.panel_width(env.canvas.width());
+            let large = width >= 750.0;
+            let bar = Rect::from_min_size(
+                pos2(env.canvas.center().x - width / 2.0, env.canvas.top()),
+                vec2(width, if large { 40.0 } else { 32.0 }),
+            );
             let mut row = ui.new_child(
                 UiBuilder::new()
                     .id_salt("mfd-view")
@@ -902,7 +947,7 @@ impl Desk {
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             row.spacing_mut().item_spacing.x = 2.0;
-            let size = widgets::TabSize::Small;
+            let size = if large { widgets::TabSize::Page } else { widgets::TabSize::Small };
             let views: Vec<_> =
                 Mfd::VIEWS.into_iter().filter(|v| *v == Mfd::All || items.iter().any(|it| v.includes(it))).collect();
             if !views.contains(&self.mfd) {
@@ -926,7 +971,7 @@ impl Desk {
         if self.mfd != Mfd::All {
             // Keep the side instruments fixed. Only reflow copies, never the saved layout.
             let side = !matches!(self.mfd, Mfd::Energy) && env.canvas.width() >= 540.0;
-            let panel_width = env.canvas.width().min(if side { 1150.0 } else { 760.0 });
+            let panel_width = self.mfd.panel_width(env.canvas.width());
             let panel_height = env.canvas.height().min(610.0);
             env.canvas = Rect::from_min_size(
                 pos2(env.canvas.center().x - panel_width / 2.0, env.canvas.top() + 6.0),
@@ -935,37 +980,7 @@ impl Desk {
             cols = if side { 3.0 } else { 2.0 };
             rows = 12.0;
             let single = matches!(self.mfd, Mfd::Weapons | Mfd::Hud);
-            let mut used = 0;
-            let mut sets = 0;
-            for it in &mut shown {
-                if it.def().kind == "switches" {
-                    (it.x, it.y, it.w, it.h) = (
-                        0.0,
-                        if sets == 0 { 0.0 } else { 9.0 + 3.0 * (sets - 1) as f64 },
-                        1.0,
-                        if sets == 0 { 9.0 } else { 3.0 },
-                    );
-                    sets += 1;
-                } else {
-                    let buttons = matches!(self.mfd, Mfd::Game);
-                    let col = if buttons {
-                        used % 2
-                    } else if single {
-                        0
-                    } else {
-                        1
-                    };
-                    let row = if buttons {
-                        used / 2
-                    } else if single {
-                        used + 7
-                    } else {
-                        used
-                    };
-                    (it.x, it.y, it.w, it.h) = (col as f64, row as f64 * 1.35, 1.0, 1.35);
-                    used += 1;
-                }
-            }
+            self.mfd.arrange_controls(&mut shown);
             if single {
                 for (i, key) in
                     ["gear", "vtol", "doors", "locks", "power", "ready", "modeFly", "modeQt"].iter().enumerate()
@@ -1504,7 +1519,7 @@ impl Desk {
         } else {
             [
                 ("speed", "tm_w_tempo", "m/s"),
-                ("alt", "tm_w_hoehe", "m"),
+                ("alt", "h_absolute_altitude", "m"),
                 ("heading", "tm_w_kurs", "°"),
                 ("boost", "tm_w_boost_vorrat", "%"),
             ]
