@@ -31,6 +31,7 @@ pub(super) struct Channel {
     active: u64,
     location: bool,
     snapshot: Option<(u64, Metrics)>,
+    absence: Option<(u64, &'static str)>,
 }
 impl std::fmt::Debug for Channel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -104,8 +105,14 @@ pub(in crate::social) fn expire(social: &mut Social, now: u64) {
         if now.saturating_sub(seat.live.active) >= TTL {
             seat.live.grant = None;
         }
-        if seat.live.snapshot.as_ref().is_some_and(|(at, _)| now.saturating_sub(*at) >= TTL) {
+        if let Some((at, _)) = &seat.live.snapshot
+            && now.saturating_sub(*at) >= TTL
+        {
+            seat.live.absence = Some((at.saturating_add(TTL), "expired"));
             seat.live.snapshot = None;
+        }
+        if seat.live.absence.is_some_and(|(at, _)| now.saturating_sub(at) >= TTL) {
+            seat.live.absence = None;
         }
     }
 }
@@ -135,6 +142,7 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
             seat.live.grant.clone_from(&grant);
             seat.live.active = now;
             seat.live.snapshot = None;
+            seat.live.absence = None;
         }
         Action::Stop { grant } => {
             if seat.live.grant.as_ref() != Some(&grant) {
@@ -142,6 +150,7 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
             }
             seat.live.grant = None;
             seat.live.snapshot = None;
+            seat.live.absence = None;
         }
         Action::Publish { grant, sampled, metrics } => {
             if seat.live.grant.as_ref() != Some(&grant) {
@@ -154,6 +163,7 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
                 return conflict();
             }
             seat.live.active = now;
+            seat.live.absence = metrics.is_none().then_some((now, "empty"));
             seat.live.snapshot = metrics.map(|m| (sampled.min(now), m));
         }
     }
@@ -166,7 +176,9 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
             Some((id, json!({"remaining":TTL.saturating_sub(now.saturating_sub(*at)), "metrics":metrics})))
         })
         .collect();
-    Response::json(200, &json!({"grant":grant,"location":location,"members":members,"server_time":now}))
+    let absent: BTreeMap<_, _> =
+        room.members.iter().filter_map(|(id, seat)| seat.live.absence.map(|(_, reason)| (id, reason))).collect();
+    Response::json(200, &json!({"grant":grant,"location":location,"members":members,"server_time":now,"absent":absent}))
 }
 
 #[cfg(test)]

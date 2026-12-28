@@ -48,6 +48,7 @@ pub(crate) struct State {
     description: String,
     expected: String,
     details: Details,
+    journal: Attachment,
     last_shown: f64,
     last_frame: Option<u64>,
     copied: bool,
@@ -68,11 +69,59 @@ fn no_details() -> String {
     format!("HoboKit {}", versekit_core::edition::hobokit_version())
 }
 
+#[derive(Default)]
+struct Attachment {
+    interval: usize,
+    preview: String,
+    consent: bool,
+}
+
+impl Attachment {
+    fn show(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("h_journal_interval"));
+            for (i, minutes) in [1, 5, 15, 30].into_iter().enumerate() {
+                if ui.selectable_value(&mut self.interval, i, minutes.to_string()).changed() {
+                    self.preview.clear();
+                    self.consent = false;
+                }
+            }
+            if ui.button(t("h_journal_preview")).clicked() {
+                self.preview = versekit_core::journal::preview(
+                    [1, 5, 15, 30][self.interval],
+                    &versekit_core::edition::hobokit_version(),
+                );
+                self.consent = false;
+            }
+        });
+        if !self.preview.is_empty() {
+            egui::ScrollArea::vertical().id_salt("journal_preview").max_height(160.0).show(ui, |ui| {
+                ui.monospace(&self.preview);
+            });
+            ui.checkbox(&mut self.consent, t("h_journal_consent"));
+        }
+    }
+
+    fn details(&self, base: &str) -> String {
+        if self.consent && !self.preview.is_empty() {
+            clean_details(&format!("{}\n\n{base}", self.preview))
+        } else {
+            base.to_owned()
+        }
+    }
+}
+
 impl State {
     /// The report as a click would send it; none while a field or the details are missing.
     pub(crate) fn report(&self) -> Option<Report> {
         let Details::Ready(details) = &self.details else { return None };
-        Report::prepare(&self.title, &self.description, &self.expected, details, language::current())
+        Report::prepare(
+            &self.title,
+            &self.description,
+            &self.expected,
+            &self.journal.details(details),
+            language::current(),
+        )
     }
 
     #[cfg(test)]
@@ -156,6 +205,7 @@ impl State {
             Ok(Outcome::Published(index, number)) => {
                 self.result = Some(Ok(number));
                 if self.creating {
+                    self.journal = Attachment::default();
                     self.title.clear();
                     self.description.clear();
                     self.expected.clear();
@@ -179,6 +229,7 @@ impl State {
                     self.history = true;
                     self.selection = Some(index);
                     self.conversation = None;
+                    self.journal = Attachment::default();
                     self.title.clear();
                     self.description.clear();
                     self.expected.clear();
@@ -326,6 +377,9 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State, diagnose: Op
             ui.selectable_value(&mut state.history, true, t("h_ticket_mine"));
         });
     });
+    if reopened || previous != state.history {
+        state.journal = Attachment::default();
+    }
     if previous != state.history {
         state.result = None;
     }
@@ -347,8 +401,10 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State, diagnose: Op
             if changed {
                 state.result = None;
             }
+            state.journal.show(ui);
             ui.label(t("h_report_details"));
             if let Details::Ready(details) = &state.details {
+                let details = state.journal.details(details);
                 egui::ScrollArea::vertical()
                     .id_salt("hobokit_public_report")
                     .max_height(200.0)
@@ -372,7 +428,7 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State, diagnose: Op
                 if let Details::Ready(details) = &state.details
                     && row.add(Button::new(&t("s_di_kopieren"), ButtonKind::Normal, scheme).icon("copy")).clicked()
                 {
-                    row.ctx().copy_text(details.clone());
+                    row.ctx().copy_text(state.journal.details(details));
                     state.copied = true;
                 }
             });
@@ -403,6 +459,21 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State, diagnose: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_report_journal_requires_consent_and_can_be_removed() {
+        let mut state = State { details: Details::Ready(no_details()), ..State::default() };
+        state.fill("Title", "Description");
+        let plain = state.report().unwrap();
+        state.journal.preview = "receiver.expired #1".into();
+        assert_eq!(state.report().unwrap(), plain);
+        state.journal.consent = true;
+        assert_ne!(state.report().unwrap(), plain);
+        let full = state.journal.details(&"x".repeat(32000));
+        assert!(full.starts_with("receiver.expired #1") && full.len() == 32000);
+        state.journal.consent = false;
+        assert_eq!(state.report().unwrap(), plain);
+    }
 
     #[test]
     fn public_report_rejected_retry_restores_only_into_an_empty_form() {

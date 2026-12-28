@@ -411,7 +411,19 @@ impl Operations {
                     row_text(ui, cell(r, i), &percent(source, field), color, true);
                 }
             }
-            row_text(ui, cell(r, 4), &percent(m, "health"), ui.visuals().text_color(), true);
+            let health = percent(m, "health");
+            row_text(ui, cell(r, 4), &health, ui.visuals().text_color(), true);
+            if !demo {
+                self.live.row(
+                    id,
+                    online,
+                    versekit_core::journal::Fields {
+                        fps: status == "FPS",
+                        health: health != "—",
+                        place: live_place(m).is_some(),
+                    },
+                );
+            }
             ui.painter().hline(r.x_range(), r.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
             if let Some(place) = live_place(m) {
                 let (line, hover) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::hover());

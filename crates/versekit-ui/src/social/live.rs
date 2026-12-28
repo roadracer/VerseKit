@@ -18,9 +18,51 @@
 use super::{Hub, Instant, OrgError, Receiver, TryRecvError, Value, json, now};
 use std::collections::BTreeMap;
 use std::time::Duration;
+use versekit_core::journal::{Event, Fields, record};
+
+fn fields(m: &Value) -> Fields {
+    Fields {
+        fps: m["seat"] == "foot",
+        health: m["health"].is_u64(),
+        place: m["place"].as_str().is_some_and(|s| !s.is_empty()),
+    }
+}
+
+#[derive(Default)]
+struct Trace {
+    slots: BTreeMap<String, u16>,
+    rows: BTreeMap<u16, (bool, Fields, bool)>,
+}
+
+impl Trace {
+    fn slot(&mut self, id: &str) -> u16 {
+        if let Some(n) = self.slots.get(id) {
+            return *n;
+        }
+        if self.slots.len() >= 256 || id.len() > 256 {
+            return 0;
+        }
+        if self.slots.is_empty() {
+            record(Event::NewRoster);
+        }
+        let n = self.slots.len() as u16 + 1;
+        self.slots.insert(id.to_owned(), n);
+        n
+    }
+
+    fn row(&mut self, id: &str, online: bool, shown: Fields, expected: Fields) {
+        let n = self.slot(id);
+        let mismatch = shown != expected;
+        let row = (online, shown, mismatch);
+        if self.rows.insert(n, row) != Some(row) {
+            record(Event::Row(n, online, shown, mismatch));
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Live {
+    trace: std::cell::RefCell<Trace>,
     grant: Option<String>,
     granted_location: bool,
     server_clock: Option<(u64, Instant)>,
@@ -47,6 +89,45 @@ impl Live {
         self.members.get(id).filter(|(end, _)| Instant::now() < *end).map(|(_, m)| m)
     }
 
+    pub(super) fn row(&self, id: &str, online: bool, shown: Fields) {
+        let expected = self.metrics(id).map_or(Fields { fps: false, health: false, place: false }, fields);
+        self.trace.borrow_mut().row(id, online, shown, expected);
+    }
+
+    fn receive(&mut self, reply: &Value, sent: Instant, instant: Instant) {
+        let trace = self.trace.get_mut();
+        let absent = reply["absent"].as_object();
+        for id in self.members.keys() {
+            if reply["members"].get(id).is_none() && absent.is_none_or(|a| !a.contains_key(id)) {
+                record(Event::Unknown(trace.slot(id)));
+            }
+        }
+        self.members.clear();
+        if let Some(absent) = absent {
+            for (id, reason) in absent {
+                let n = trace.slot(id);
+                record(match reason.as_str() {
+                    Some("empty") => Event::Empty(n),
+                    Some("expired") => Event::ServerExpired(n),
+                    _ => Event::Unknown(n),
+                });
+            }
+        }
+        if let Some(members) = reply["members"].as_object() {
+            for (id, value) in members {
+                let ttl = value["remaining"].as_u64().unwrap_or(0).min(8);
+                let end = sent + Duration::from_secs(ttl);
+                let n = trace.slot(id);
+                if instant < end {
+                    record(Event::Received(n, fields(&value["metrics"]), ttl as u8));
+                    self.members.insert(id.clone(), (end, value["metrics"].clone()));
+                } else {
+                    record(Event::Late(n));
+                }
+            }
+        }
+    }
+
     pub(super) fn tick(
         &mut self,
         ctx: &egui::Context,
@@ -57,7 +138,13 @@ impl Live {
         board: &mut crate::telemetry_board::TelemetryBoard,
     ) {
         let instant = Instant::now();
-        self.members.retain(|_, (end, _)| instant < *end);
+        self.members.retain(|id, (end, _)| {
+            if instant < *end {
+                return true;
+            }
+            record(Event::ReceiverExpired(self.trace.get_mut().slot(id)));
+            false
+        });
         if let Some((sent, pending)) = &self.pending {
             match pending.try_recv() {
                 Ok(Ok(reply)) => {
@@ -69,17 +156,10 @@ impl Live {
                         self.granted_location = reply["location"].as_bool().unwrap_or(false);
                         self.next = None;
                     }
-                    self.members.clear();
-                    if let Some(members) = reply["members"].as_object() {
-                        for (id, value) in members {
-                            let end = *sent + Duration::from_secs(value["remaining"].as_u64().unwrap_or(0).min(8));
-                            if instant < end {
-                                self.members.insert(id.clone(), (end, value["metrics"].clone()));
-                            }
-                        }
-                    }
+                    self.receive(&reply, *sent, instant);
                 }
                 Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                    record(Event::RequestError);
                     *self = Self { failed: true, next: Some(instant + Duration::from_secs(3)), ..Self::default() };
                     ctx.request_repaint_after(Duration::from_secs(3));
                     return;
@@ -101,7 +181,9 @@ impl Live {
             (Some(location), Some(grant)) if self.granted_location == location => {
                 let sampled = self.sampled(instant);
                 let since = self.alerts_since.get_or_insert(instant);
-                json!({"op":"publish","grant":grant,"sampled":sampled,"metrics":board.party_metrics(ctx, location, since)})
+                let metrics = board.party_metrics(ctx, location, since);
+                record(Event::Sender((!metrics.is_null()).then(|| fields(&metrics))));
+                json!({"op":"publish","grant":grant,"sampled":sampled,"metrics":metrics})
             }
             (Some(location), _) => json!({"op":"enable","location":location}),
             (None, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
@@ -119,6 +201,29 @@ impl Live {
 mod tests {
     use super::*;
     use crate::telemetry_board::TelemetryBoard;
+
+    #[test]
+    fn party_journal_never_exports_wire_values() {
+        let now = Instant::now();
+        let reply = json!({"grant":"secret-token", "members":{"private-id":{
+            "remaining":2,"metrics":{"seat":"foot","health":83,"place":"PrivateLocation",
+            "character":"PlayerName","chat":"secret-message","path":"C:/Users/private-user"}}}});
+        let mut live = Live::default();
+        live.receive(&reply, now, now);
+        let shown = Fields { fps: true, health: true, place: true };
+        live.row("private-id", true, shown);
+        live.row("private-id", true, Fields { fps: false, ..shown });
+        live.receive(&reply, now, now + Duration::from_secs(2));
+        assert!(live.members.is_empty());
+        let report = versekit_core::journal::preview(1, "r13");
+        assert!(report.contains("FHL ttl=2s") && report.contains("receiver.expired_in_transit"));
+        assert!(report.contains("ui.error #1 online=1 -HL"));
+        for forbidden in
+            ["private-id", "secret-token", "PlayerName", "PrivateLocation", "secret-message", "private-user"]
+        {
+            assert!(!report.contains(forbidden));
+        }
+    }
 
     #[test]
     fn party_sample_survives_the_next_poll_despite_sender_clock_skew() {

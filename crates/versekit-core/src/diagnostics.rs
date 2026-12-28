@@ -108,6 +108,7 @@ pub fn record(label: &str, kind: &str, message: &str, trace: Option<&str>) -> bo
     if RECORDING.with(|r| r.replace(true)) {
         return false;
     }
+    crate::journal::record(crate::journal::Event::AppError);
     let written = log.record(label, Some(Problem { kind, message, trace }), "");
     RECORDING.with(|r| r.set(false));
     written
@@ -145,6 +146,7 @@ pub fn init_for(paths: &'static Paths, role: Role, version: &str) -> bool {
     if LOG.set(ErrorLog::new(paths, version)).is_err() {
         return false;
     }
+    crate::journal::record(crate::journal::Event::Start);
     let _ = RUN.set((paths, role));
     let (first, lock) = claim(paths, role);
     if let Some(lock) = lock {

@@ -626,7 +626,12 @@ mod tests {
         let grant = &enabled["grant"];
         assert_eq!(live("b", &new_b, publish(grant, 26), 32).0, 200);
         assert_eq!(live("a", &a, view.clone(), 32).1["members"]["b"]["remaining"], 2);
-        assert!(live("a", &a, view.clone(), 34).1["members"]["b"].is_null());
+        let expired = live("a", &a, view.clone(), 34).1;
+        assert!(expired["members"]["b"].is_null());
+        assert_eq!(expired["absent"]["b"], "expired");
+        let empty = json!({"op":"publish","grant":grant,"sampled":34,"metrics":null});
+        assert_eq!(live("b", &new_b, empty, 34).0, 200);
+        assert_eq!(live("a", &a, view.clone(), 34).1["absent"]["b"], "empty");
         // Timestamp the next publication from the server clock. A later poll still sees it.
         let sampled = enabled["server_time"].as_u64().unwrap() + 4;
         assert_eq!(live("b", &new_b, publish(grant, sampled), 35).0, 200);

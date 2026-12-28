@@ -121,6 +121,7 @@ pub mod injection;
 pub mod injuries;
 pub mod input_device;
 pub mod issue_council;
+pub mod journal;
 pub mod joystick_order;
 pub mod joysticks;
 pub mod joysticks_carry;
