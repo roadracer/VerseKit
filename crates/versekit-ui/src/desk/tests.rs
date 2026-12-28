@@ -619,6 +619,33 @@ fn mfd_reset_needs_a_stationary_hold_and_uses_the_assignment_binding() {
 }
 
 #[test]
+fn mfd_wheel_cancels_stationary_hold_even_on_the_trigger_frame() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(0, "energy".into());
+    let mut drill = of(desk);
+    drill.set_size(vec2(500., 700.));
+    pass(&mut drill, 0.4);
+    for action in ["eReset", "eSX"] {
+        let pos = middle(&drill, action);
+        down(&mut drill, pos);
+        std::thread::sleep(Duration::from_millis(720));
+        drill.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., -1.),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        pass(&mut drill, 0.8);
+        drill.drop_at(pos);
+        drill.run_steps(2);
+        assert!(sent(&drill).is_empty());
+    }
+}
+
+#[test]
 fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();

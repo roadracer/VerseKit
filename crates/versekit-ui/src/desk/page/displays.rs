@@ -163,6 +163,13 @@ impl Desk {
         party: &mut crate::desk::PartyPanel<'_>,
     ) {
         let area = env.canvas;
+        // Cancel before any spot can complete a hold, even on the threshold frame.
+        if ui.input(|i| {
+            i.smooth_scroll_delta() != egui::Vec2::ZERO
+                || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+        }) {
+            self.hold = None;
+        }
         if ui.input(|i| i.key_pressed(Key::Escape) || !i.focused) {
             self.hold = None;
             self.reactor = None;
@@ -662,7 +669,6 @@ fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
     if guns && linked && s.b("pwW") != Some(false) {
         let (n, total) = (s.n("guns"), s.n("gunsAll"));
         // A missing capacity permits a tally, never an inferred maximum.
-        let total = if total.is_finite() { total } else { n };
         if n >= 0. && n <= total && total <= 32. && total > 0. && total.fract() == 0. && n.fract() == 0. {
             let step = (body.width() / total as f32).min(32.);
             let offset = (body.width() - step * total as f32) / 2.;
