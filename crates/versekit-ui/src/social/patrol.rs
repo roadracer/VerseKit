@@ -52,7 +52,7 @@ fn smooth(v: f32) -> f32 {
 fn shields(ui: &Ui, c: Pos2, r: Vec2, m: &Value, cyan: Color32, red: Color32) {
     let point = |a: f32| c + vec2(a.cos() * r.x, a.sin() * r.y);
     for (side, (field, title)) in [("front", "hk_party_front"), ("rear", "hk_party_rear")].into_iter().enumerate() {
-        let v = m[field].as_u64().unwrap_or(0);
+        let Some(v) = m[field].as_u64() else { continue };
         let mid = 2.49 + PI * side as f32;
         for i in 0..20 {
             let a = mid - PI * 0.5 + (i as f32 + 0.12) * PI / 20.0;
@@ -67,7 +67,11 @@ fn shields(ui: &Ui, c: Pos2, r: Vec2, m: &Value, cyan: Color32, red: Color32) {
             ));
         }
         let sign = if side == 0 { -1.0 } else { 1.0 };
-        let at = c + vec2(sign * r.x * 0.77, -sign * (r.y + 10.0));
+        let at = if r.x < 62. {
+            c + vec2(sign * (r.x + 17.), 0.)
+        } else {
+            c + vec2(sign * r.x * 0.77, -sign * (r.y + 10.0))
+        };
         ui.painter().line_segment([point(mid), at], Stroke::new(1.0, cyan));
         label(ui, at + vec2(0.0, -5.0), &t(title), ui.visuals().text_color(), 10.0);
         label(ui, at + vec2(0.0, 7.0), &format!("{v}%"), ui.visuals().strong_text_color(), 12.0);
@@ -268,6 +272,8 @@ impl Operations {
             label(ui, pos2(c.x, r.top() + 10.0), txt(seat, "name"), text, 14.0);
             let status = if !flag(seat, "online") {
                 t("hk_party_no_contact")
+            } else if m["no_feed"] == true {
+                t("hk_party_no_feed")
             } else if m["seat"] == "turret" {
                 format!("{} · {}", t("hk_party_turret"), model_name(class.unwrap_or_default()))
             } else {

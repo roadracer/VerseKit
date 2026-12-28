@@ -25,9 +25,18 @@ struct Vessel<'a> {
     pilot: Option<&'a Value>,
 }
 
+/// Older snapshots can contain telemetry without a separate presence bit.
+/// Explicit disconnect always takes precedence over a cached sample.
+fn member_reading<'a>(live: &'a Live, room: &'a Value, member: &Value, demo: bool) -> Option<&'a Value> {
+    if member["online"] == false {
+        return None;
+    }
+    readings(live, room, txt(member, "id"), demo)
+}
+
 fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     let members = list(room, "members");
-    let metrics = |s: &Value| readings(live, room, txt(s, "id"), demo);
+    let metrics = |s: &Value| member_reading(live, room, s, demo);
     let mut result = Vec::new();
     for (id, model) in room["ships"].as_object().into_iter().flatten() {
         let crew: Vec<_> = members
@@ -85,7 +94,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
             let mut alerts = Alerts::default();
             let mut notes = Vec::new();
             for s in &v.crew {
-                let m = readings(live, room, txt(s, "id"), demo);
+                let m = member_reading(live, room, s, demo);
                 let who = name(s, m);
                 crew.push(who);
                 if let Some(place) = live_place(m) {
@@ -110,7 +119,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
         })
         .collect();
     for m in list(room, "members") {
-        let reading = readings(live, room, txt(m, "id"), demo);
+        let reading = member_reading(live, room, m, demo);
         if ships.iter().any(|v| v.crew.iter().any(|s| s["id"] == m["id"])) {
             continue;
         }
@@ -134,7 +143,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
 }
 
 fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> String {
-    if !flag(member, "online") {
+    if member["online"] == false {
         return t("hk_party_no_contact");
     }
     if m.is_none() {
@@ -374,7 +383,7 @@ impl Operations {
         ui.spacing_mut().item_spacing.y = 0.0;
         for member in members {
             let id = txt(member, "id");
-            let m = readings(&self.live, room, id, demo).filter(|_| flag(member, "online"));
+            let m = member_reading(&self.live, room, member, demo);
             let vessel = ships.iter().find(|v| v.crew.iter().any(|s| s["id"] == member["id"]));
             let foot = m.is_some_and(|v| v["seat"] == "foot");
             let status = member_status(member, m, vessel.map(|v| v.class));
@@ -402,7 +411,7 @@ impl Operations {
                 }
                 self.fleet_ship = key.clone();
             }
-            let online = flag(member, "online");
+            let online = flag(member, "online") || m.is_some();
             let dot = if !online {
                 ui.visuals().weak_text_color()
             } else if m.is_none() {
@@ -547,7 +556,10 @@ impl Operations {
             for obj in objects {
                 let vessel = ships.iter().find(|v| v.key == obj.key);
                 let member_id = obj.key.strip_prefix("member:");
-                let raw = vessel.and_then(|v| v.pilot).or_else(|| member_id.and_then(|id| self.live.metrics(id)));
+                let member = list(room, "members").iter().find(|s| Some(txt(s, "id")) == member_id);
+                let raw = vessel
+                    .and_then(|v| v.pilot)
+                    .or_else(|| member.and_then(|s| member_reading(&self.live, room, s, false)));
                 let mut m = raw.cloned().unwrap_or_else(|| serde_json::json!({}));
                 if let Some(class) = obj.class {
                     m["ship"] = serde_json::json!(class);
@@ -557,10 +569,11 @@ impl Operations {
                     m[*key] = serde_json::json!(active);
                 }
                 let online = if let Some(v) = vessel {
-                    v.crew.iter().any(|s| flag(s, "online"))
+                    v.crew.iter().any(|s| flag(s, "online") || member_reading(&self.live, room, s, false).is_some())
                 } else {
-                    list(room, "members").iter().any(|s| Some(txt(s, "id")) == member_id && flag(s, "online"))
+                    member.is_some_and(|s| flag(s, "online")) || raw.is_some()
                 };
+                m["no_feed"] = serde_json::json!(raw.is_none() && vessel.is_none());
                 let title = if vessel.is_some() && !obj.crew.is_empty() { &obj.crew } else { &obj.title };
                 cards.push(serde_json::json!({"id":obj.key,"name":title,"online":online,"alert_details":obj.note}));
                 metrics[&obj.key] = m;
@@ -714,7 +727,7 @@ impl Operations {
                 ui.small(metrics);
             }
             for s in v.crew {
-                let m = readings(&self.live, room, txt(s, "id"), demo);
+                let m = member_reading(&self.live, room, s, demo);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(name(s, m));
                     ui.small(role(m.and_then(|r| r["role"].as_str()).unwrap_or(txt(s, "role"))));
@@ -723,7 +736,7 @@ impl Operations {
         } else if let Some(id) = self.fleet_ship.strip_prefix("member:")
             && let Some(s) = list(room, "members").iter().find(|s| s["id"] == id)
         {
-            let m = readings(&self.live, room, id, demo).filter(|_| flag(s, "online"));
+            let m = member_reading(&self.live, room, s, demo);
             ui.strong(name(s, m));
             ui.small(tf(
                 "hk_party_status_health",
