@@ -96,9 +96,12 @@ impl Attachment {
         });
         if let Some(text) = self.preview.text() {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            egui::ScrollArea::vertical().id_salt("journal_preview").max_height(160.0).show(ui, |ui| {
-                ui.monospace(text);
-            });
+            egui::ScrollArea::vertical().id_salt("journal_preview").max_height(160.0).min_scrolled_height(160.0).show(
+                ui,
+                |ui| {
+                    ui.monospace(text);
+                },
+            );
             ui.checkbox(&mut self.consent, t("h_journal_consent"));
         }
     }

@@ -17,7 +17,7 @@
 
 //! Local, orthographic star chart. System containers have independent metre frames.
 //! Keep all world arithmetic in f64 until the subtraction of the camera origin.
-use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
+use egui::{Align2, Color32, PointerButton, Sense, Ui, Vec2, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -428,8 +428,10 @@ impl Atlas {
                     }
                 }
                 ui.strong(&system);
-                if let Some(i) = self.focus {
-                    ui.label(format!("› {}", self.objects[i].name));
+                if let Some(i) = self.focus
+                    && ui.link(format!("› {}", self.objects[i].name)).clicked()
+                {
+                    self.choose(i, true, now);
                 }
                 if ui.button(t("s_atlas_reset")).clicked() {
                     let selected = self.selected;
@@ -661,7 +663,7 @@ impl Atlas {
             left - vec2(0., 5.),
             Align2::LEFT_BOTTOM,
             format!("{} km", scale / 1000.),
-            FontId::monospace(11.),
+            egui::TextStyle::Monospace.resolve(ui.style()),
             cyan,
         );
         let project = |i: usize| center + cam.project(self.objects[i].pos, side);
@@ -737,7 +739,8 @@ impl Atlas {
                 let anchor = p + vec2(11., -7.);
                 let area = egui::Rect::from_min_size(anchor, vec2(label.chars().count() as f32 * 7. + 8., 16.));
                 if !occupied.iter().any(|r| r.intersects(area)) {
-                    let actual = painter.text(anchor, Align2::LEFT_TOP, label, FontId::proportional(13.), tint);
+                    let actual =
+                        painter.text(anchor, Align2::LEFT_TOP, label, egui::TextStyle::Small.resolve(ui.style()), tint);
                     occupied.push(actual.expand(2.));
                 }
             }

@@ -272,3 +272,7 @@ Universe System › Nyx › People's Service Station
 # The name of the program with its version, at the head of a report.
 HoboKit {}
 HoboKit {}n{text}
+
+# Exact type identifiers in the game's starmap records, used to parse Data.p4k.
+JumpPoint
+Star

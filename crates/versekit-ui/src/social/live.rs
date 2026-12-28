@@ -217,7 +217,7 @@ mod tests {
         let now = Instant::now();
         let reply = json!({"grant":"secret-token", "members":{"private-id":{
             "remaining":2,"metrics":{"seat":"foot","health":83,"place":"PrivateLocation",
-            "character":"PlayerName","chat":"secret-message","path":"C:/Users/private-user"}}}});
+            "character":"PlayerName","chat":"secret-message","path":"C:/fixtures/private-user"}}}});
         let mut live = Live::default();
         live.receive(&reply, now, now);
         let shown = Fields { fps: true, health: true, place: true };

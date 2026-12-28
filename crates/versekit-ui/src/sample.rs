@@ -4720,7 +4720,7 @@ impl SamplePage {
         );
         values.push((GROUP_ORDER_SETTING, group_order_value(&self.group_order)));
         if self.hobosec {
-            values.push((HIDDEN_LINKS, Value::Array(self.hidden_links.iter().map(|id| Value::str(id)).collect())));
+            values.push((HIDDEN_LINKS, Value::Array(self.hidden_links.iter().map(Value::str).collect())));
         }
         values.extend(self.visits.values());
         values.push((versekit_core::navigation::START_SETTING, Value::str(&self.start_page)));
@@ -5287,7 +5287,7 @@ impl SamplePage {
                     entries.extend(visible.into_iter().map(|(key, _)| (*key, false)));
                 }
             }
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(380.0).min_scrolled_height(380.0).show(ui, |ui| {
                 for (id, heading) in entries {
                     if heading {
                         ui.separator();
@@ -5909,7 +5909,7 @@ impl SamplePage {
                     let fps = number(server);
                     let ping = t("ov_ping").replace("{0}", &number(ping));
                     let full = format!("{} {fps}   ·   {ping}", t("tm_w_server_fps"));
-                    let compact = format!("S-FPS {fps} · {ping}");
+                    let compact = format!("{} {fps} · {ping}", t("tm_short_server_fps"));
                     if let Some(label) = [&full, &compact].into_iter().find(|text| width(text) <= room) {
                         bar.add(
                             egui::Label::new(RichText::new(label).small().color(color(scheme.fg))).selectable(false),
@@ -7536,16 +7536,23 @@ impl SamplePage {
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
                         "hf_contested" => {
                             if self.contested.tab == contested_page::Tab::Chart {
-                                self.contested.prepare_chart(self.store.as_ref().and_then(|s|s.paths.archive_file()),self.streamer);
+                                self.contested.prepare_chart(
+                                    self.store.as_ref().and_then(|s| s.paths.archive_file()),
+                                    self.streamer,
+                                );
                             }
-                            self.contested.chart_place = if !self.streamer && self.contested.tab == contested_page::Tab::Chart {
-                                self.store.as_ref().and_then(|store| {
-                                    self.place_look.poll(&store.paths, |paths| versekit_core::location::place(paths, None))
-                                        .flatten().filter(|place| !place.travelling).and_then(|place| place.key)
-                                })
-                            } else {
-                                None
-                            };
+                            self.contested.chart_place =
+                                if !self.streamer && self.contested.tab == contested_page::Tab::Chart {
+                                    self.store.as_ref().and_then(|store| {
+                                        self.place_look
+                                            .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
+                                            .flatten()
+                                            .filter(|place| !place.travelling)
+                                            .and_then(|place| place.key)
+                                    })
+                                } else {
+                                    None
+                                };
                             contested_page::show_page(page, scheme, &mut self.contested);
                         }
                         "hf_serverstatus" => {

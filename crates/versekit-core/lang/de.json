@@ -517,6 +517,7 @@
   "tm_w_paketverlust": "Paketverlust",
   "tm_w_netz_empfang": "Empfang",
   "tm_w_netz_senden": "Senden",
+  "tm_short_server_fps": "Srv-FPS",
   "tm_w_server_fps": "Server-FPS",
   "tm_w_server_bildzeit_min": "Server-Bildzeit min.",
   "tm_w_server_bildzeit_max": "Server-Bildzeit max.",

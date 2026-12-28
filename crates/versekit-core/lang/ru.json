@@ -517,6 +517,7 @@
   "tm_w_paketverlust": "Потеря пакетов",
   "tm_w_netz_empfang": "Приём данных",
   "tm_w_netz_senden": "Отправка данных",
+  "tm_short_server_fps": "S-FPS",
   "tm_w_server_fps": "FPS сервера",
   "tm_w_server_bildzeit_min": "Мин. тик сервера",
   "tm_w_server_bildzeit_max": "Макс. тик сервера",

@@ -160,8 +160,8 @@ impl Default for ContestedState {
 }
 
 impl ContestedState {
-    pub(crate) fn prepare_chart(&mut self,archive:Option<String>,streamer:bool){
-        self.chart.prepare(archive,streamer);
+    pub(crate) fn prepare_chart(&mut self, archive: Option<String>, streamer: bool) {
+        self.chart.prepare(archive, streamer);
     }
 
     pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
