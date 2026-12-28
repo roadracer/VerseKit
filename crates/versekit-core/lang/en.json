@@ -8278,6 +8278,7 @@
   "s_atlas_clinics": "Medical",
   "s_atlas_service_note": "Archive entry. Service availability unknown.",
   "s_atlas_mission": "Mission stops",
+  "s_atlas_centre": "Body centre is a reference only. Choose an OM or site",
   "s_atlas_blocked": "Obstruction",
   "s_atlas_speed": "QT speed",
   "s_atlas_eta": "At entered speed, excluding acceleration, spool and system transfers.",

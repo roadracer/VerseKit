@@ -354,7 +354,12 @@ impl Atlas {
                 .map(|o| distance(origin, o.pos))
                 .fold(1e6, f64::max)
         };
-        let target = Camera { origin, extent: radius * 2.35, ..Default::default() };
+        let mut target = Camera { origin, extent: radius * 2.35, ..Default::default() };
+        if focus.is_some_and(|i| flight::dimensions(&self.objects[i]).1 > 0.) {
+            // Isometric view separates the two poles and the four equatorial OMs.
+            target.yaw = std::f64::consts::FRAC_PI_4;
+            target.pitch = (1. / 3f64.sqrt()).asin();
+        }
         self.transition = None;
         if same && self.system.is_some() {
             self.transition = Some((self.camera.clone(), target, now));
@@ -625,7 +630,15 @@ impl Atlas {
                         blocked = true;
                         ui.colored_label(
                             Color32::LIGHT_RED,
-                            format!("⚠ {} · {}", t("s_atlas_blocked"), self.objects[k].name),
+                            format!(
+                                "⚠ {} · {}",
+                                t(if self.is_centre(k) && (k == a || k == b) {
+                                    "s_atlas_centre"
+                                } else {
+                                    "s_atlas_blocked"
+                                }),
+                                self.objects[k].name
+                            ),
                         );
                     }
                     ui.monospace(format!("{km:.2} km"));
@@ -698,8 +711,8 @@ impl Atlas {
             };
             cam.origin = std::array::from_fn(|i| to.origin[i] + (from.origin[i] - to.origin[i]) * weight);
             cam.pan = from.pan * (1. - k) as f32;
-            cam.yaw = from.yaw * (1. - k);
-            cam.pitch = from.pitch * (1. - k);
+            cam.yaw = from.yaw * (1. - k) + to.yaw * k;
+            cam.pitch = from.pitch * (1. - k) + to.pitch * k;
             if u >= 1. { self.transition = None } else { ui.ctx().request_repaint() }
         }
         let path = if self.route { self.itinerary() } else { vec![] };

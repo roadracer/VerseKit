@@ -115,10 +115,18 @@ fn crosses(a: [f64; 3], b: [f64; 3], p: [f64; 3], r: f64) -> bool {
 }
 
 impl Atlas {
+    pub(super) fn is_centre(&self, i: usize) -> bool {
+        matches!(self.objects[i].kind.as_str(), "Planet" | "Moon" | "Star")
+    }
     pub(super) fn obstruction(&self, a: usize, b: usize) -> Option<usize> {
         let (from, to) = (&self.objects[a], &self.objects[b]);
         if from.system != to.system {
             return None;
+        }
+        // A body record denotes the centre, never a flyable arrival point.
+        // This also applies to bodies for which no radius is available.
+        if let Some(i) = [a, b].into_iter().find(|&i| self.is_centre(i)) {
+            return Some(i);
         }
         self.bodies.iter().copied().chain(self.avoid.iter().copied()).find(|&i| {
             let o = &self.objects[i];
@@ -126,9 +134,6 @@ impl Atlas {
                 return false;
             }
             let danger = self.avoid.contains(&i);
-            if !danger && (i == a || i == b) {
-                return false;
-            }
             let radius = dimensions(o).0;
             let r = if danger { radius + 100_000. } else { radius };
             crosses(from.pos, to.pos, o.pos, r)
@@ -137,7 +142,7 @@ impl Atlas {
     // Expand the visibility graph lazily. Include all known OMs of each
     // blocking body, then minimise total distance across collision-free legs.
     fn detour(&self, a: usize, b: usize) -> Vec<usize> {
-        if self.obstruction(a, b).is_none() {
+        if self.is_centre(a) || self.is_centre(b) || self.obstruction(a, b).is_none() {
             return vec![b];
         }
         let mut nodes = vec![a, b];
@@ -376,5 +381,42 @@ mod tests {
         assert_eq!(a.obstruction(b, c), a.logged("StantonStar"));
         assert_eq!(a.detour(b, c), vec![c]);
         assert!(!crosses([2., 0., 0.], [3., 0., 0.], [0.; 3], 1.));
+    }
+
+    #[test]
+    fn star_chart_centres_block_both_legs_and_surface_departures_are_directional() {
+        let mut a = system();
+        let h = a.logged("Stanton1").unwrap();
+        let star = a.logged("StantonStar").unwrap();
+        let om5 = a.objects[h].children[4];
+        let om6 = a.objects[h].children[5];
+        a.start = Some(om5);
+        a.finish = Some(om6);
+        for centre in [h, star] {
+            a.stops = vec![centre];
+            let path = a.itinerary();
+            assert_eq!(path, vec![om5, centre, om6]);
+            assert!(path.windows(2).all(|p| a.obstruction(p[0], p[1]) == Some(centre)));
+        }
+        let site = a.logged("C").unwrap();
+        a.objects[site].pos = [10001000000., 0., 0.];
+        assert_eq!(a.obstruction(site, om5), None);
+        assert_eq!(a.obstruction(om6, site), Some(h));
+        a.objects[site].pos[0] -= 1.;
+        assert_eq!(a.obstruction(site, om5), Some(h));
+    }
+    #[test]
+    fn star_chart_focused_oms_have_separate_pointer_targets() {
+        let mut a = system();
+        let h = a.logged("Stanton1").unwrap();
+        a.choose(h, true, 0.);
+        let mut points = vec![Vec2::ZERO];
+        for &i in &a.objects[h].children {
+            let point = a.camera.project(a.objects[i].pos, 240.);
+            assert!(point.length() < 120.);
+            assert!(points.iter().all(|other| (point - *other).length() > 24.));
+            points.push(point);
+        }
+        assert_eq!(points.len(), 7);
     }
 }

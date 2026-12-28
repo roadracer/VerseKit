@@ -8278,6 +8278,7 @@
   "s_atlas_clinics": "Medizin",
   "s_atlas_service_note": "Archiveintrag. Verfügbarkeit unbekannt.",
   "s_atlas_mission": "Missionsstopps",
+  "s_atlas_centre": "Körperzentrum nur als Referenz. OM oder Ort wählen",
   "s_atlas_blocked": "Hindernis",
   "s_atlas_speed": "QT-Tempo",
   "s_atlas_eta": "Bei angegebener Geschwindigkeit, ohne Beschleunigung, Aufladen und Systemwechsel.",
