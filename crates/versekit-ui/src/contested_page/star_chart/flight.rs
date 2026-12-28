@@ -37,6 +37,11 @@
 // https://github.com/dydrmr/VerseTime/blob/6092b98125d1db6077ba999c2d9bc5ccc3b2ff99/data/bodies.csv
 use super::*;
 
+fn pyro_designation(o: &Object) -> Option<&str> {
+    let (system, number) = o.name.split_once(' ')?;
+    (o.system == "pyro" && system == "Pyro").then_some(number)
+}
+
 pub(super) fn dimensions(o: &Object) -> (f64, f64) {
     if !matches!(o.kind.as_str(), "Planet" | "Moon" | "Star") {
         return (0., 0.);
@@ -60,11 +65,8 @@ pub(super) fn dimensions(o: &Object) -> (f64, f64) {
         ("stanton", "Wala") => (283., 413.056),
         ("stanton", "Yela") => (313., 455.483),
         ("pyro", "Pyro") => (570720., 0.),
-        ("pyro", "Pyro I") => (411.7, 0.),
         ("pyro", "Monox") => (529.5, 0.),
         ("pyro", "Bloom") => (413.9, 0.),
-        ("pyro", "Pyro V") => (7812.3, 0.),
-        ("pyro", "Pyro IV") => (321.4, 0.),
         ("pyro", "Terminus") => (285., 0.),
         ("pyro", "Ignis") => (393.17, 0.),
         ("pyro", "Vatra") => (365.81, 0.),
@@ -72,6 +74,12 @@ pub(super) fn dimensions(o: &Object) -> (f64, f64) {
         ("pyro", "Fairo") => (392.24, 0.),
         ("pyro", "Fuego") => (465.67, 0.),
         ("pyro", "Vuur") => (452.83, 0.),
+        ("pyro", _) => match pyro_designation(o) {
+            Some("I") => (411.7, 0.),
+            Some("IV") => (321.4, 0.),
+            Some("V") => (7812.3, 0.),
+            _ => (0., 0.),
+        },
         _ => (0., 0.),
     };
     (radius * 1000., om * 1000.)
@@ -234,7 +242,9 @@ impl Camera {
             return;
         }
         let tint = match o.name.as_str() {
-            "Pyro I" | "Hurston" | "Daymar" => Color32::from_rgb(227, 152, 90),
+            name if matches!(name, "Hurston" | "Daymar") || pyro_designation(o) == Some("I") => {
+                Color32::from_rgb(227, 152, 90)
+            }
             "Bloom" | "microTech" => Color32::from_rgb(104, 207, 189),
             _ if o.kind == "Star" => Color32::from_rgb(255, 200, 100),
             _ => Color32::from_rgb(85, 171, 221),

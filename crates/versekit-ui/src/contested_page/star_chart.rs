@@ -21,11 +21,11 @@ mod flight;
 mod surface;
 mod visual;
 use crate::widgets::{Button, ButtonKind};
-use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
+use egui::{Align2, Color32, PointerButton, Sense, TextStyle, Ui, Vec2, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use versekit_core::language::{SpawnWithLanguage as _, t};
+use versekit_core::language::{SpawnWithLanguage as _, t, tf};
 use versekit_core::theme::current;
 
 #[derive(Deserialize)]
@@ -675,7 +675,7 @@ impl Atlas {
             }
             let radius = flight::dimensions(o).0;
             if radius > 0. {
-                ui.label(format!("R ≈ {:.1} km", radius / 1000.));
+                ui.label(tf("s_atlas_radius", &[("0", (radius / 1000.).into())]));
             }
             if o.children.is_empty() && matches!(o.kind.as_str(), "Planet" | "Moon") {
                 ui.small(t("s_atlas_no_sites"));
@@ -767,12 +767,8 @@ impl Atlas {
                     ui.add(egui::DragValue::new(&mut self.speed).range(1.0..=300000.0).speed(500.).suffix(" km/s"));
                 });
                 let seconds = (total / self.speed).ceil() as u64;
-                ui.strong(format!(
-                    "Σ {total:.1} km · ≈ {}:{:02}:{:02}",
-                    seconds / 3600,
-                    seconds / 60 % 60,
-                    seconds % 60
-                ));
+                let duration = format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+                ui.strong(tf("s_atlas_total", &[("0", total.into()), ("1", duration.into())]));
                 ui.small(t("s_atlas_eta"));
             }
             if ui.add(Button::new(&t("s_atlas_clear"), ButtonKind::Normal, current())).clicked() {
@@ -987,7 +983,8 @@ impl Atlas {
                 } else {
                     o.name.clone()
                 };
-                let font = FontId::proportional(if priority >= 3 || o.kind == "Planet" { 15. } else { 13. });
+                let style = if priority >= 3 || o.kind == "Planet" { TextStyle::Heading } else { TextStyle::Body };
+                let font = style.resolve(ui.style());
                 let galley = painter.layout_no_wrap(label, font, color);
                 let extent = galley.size();
                 for offset in [
@@ -1028,7 +1025,7 @@ impl Atlas {
             left - vec2(0., 5.),
             Align2::LEFT_BOTTOM,
             format!("{} km", scale / 1000.),
-            FontId::monospace(11.),
+            TextStyle::Small.resolve(ui.style()),
             cyan,
         );
         if let Some(i) = hit {

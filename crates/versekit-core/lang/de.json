@@ -8325,6 +8325,8 @@
   "s_atlas_pick_start": "Ort auf der Karte oder in der Suche wählen und Start drücken.",
   "s_atlas_pick_finish": "Ort auf der Karte oder in der Suche wählen und Ziel drücken.",
   "s_atlas_grid": "Das Gitter zeigt die Ausrichtung ohne Gelände. Gold markiert den Äquator.",
+  "s_atlas_radius": "Radius ca. {0:.1f} km",
+  "s_atlas_total": "Gesamt {0:.1f} km · ≈ {1}",
   "s_atlas_route": "Route",
   "s_atlas_help": "Mausrad zum Zoomen · Ziehen zum Verschieben · Rechts ziehen zum Drehen · Doppelklick zum Fokussieren",
   "s_atlas_schematic": "Beidseitige Sprungtore. System auf der Karte oder in der Liste wählen. Abstände zwischen Systemen sind schematisch.",

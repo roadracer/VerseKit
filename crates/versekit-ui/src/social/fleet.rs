@@ -409,6 +409,12 @@ impl Operations {
         }
         let space = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut health_font = egui::TextStyle::Body.resolve(ui.style());
+        if ui.painter().layout_no_wrap("100%".into(), health_font.clone(), ui.visuals().text_color()).size().x
+            > cell(header, 4).width()
+        {
+            health_font = egui::TextStyle::Small.resolve(ui.style());
+        }
         for member in members {
             let id = txt(member, "id");
             let m = member_reading(&self.live, room, member, demo);
@@ -484,7 +490,7 @@ impl Operations {
                 hp_cell.right_center(),
                 egui::Align2::RIGHT_CENTER,
                 &health,
-                egui::FontId::proportional(15.),
+                health_font.clone(),
                 ink,
             );
             if let Some(h) = hp {
@@ -554,8 +560,11 @@ impl Operations {
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                 ui.painter().rect_filled(r, 2, color.gamma_multiply(if response.hovered() { 0.21 } else { 0.09 }));
                 ui.painter().vline(r.left() + 1., r.y_range(), egui::Stroke::new(3., color));
-                let mut job =
-                    egui::text::LayoutJob::simple_singleline(label.clone(), egui::FontId::proportional(15.), color);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label.clone(),
+                    egui::TextStyle::Heading.resolve(ui.style()),
+                    color,
+                );
                 job.wrap.max_width = r.width() - 16.;
                 job.wrap.max_rows = 1;
                 let line = ui.painter().layout_job(job);

@@ -128,7 +128,7 @@ impl Atlas {
                 c + vec2(0., radius * 0.54),
                 Align2::CENTER_TOP,
                 system.to_uppercase(),
-                FontId::monospace(17.),
+                TextStyle::Heading.resolve(ui.style()),
                 color,
             );
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
