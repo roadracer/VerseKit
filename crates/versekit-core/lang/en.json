@@ -160,7 +160,6 @@
   "h_update_restored": "The update could not be completed. The installed version was restored.",
   "h_update_recovery": "The installed version could not be restored automatically. Close HoboKit and restore HoboKit.exe from backup.exe in the .hobokit-update- folder created for this update.",
   "h_update_history": "Version history",
-  "h_update_next": "Coming in the next release",
   "h_update_changes": "Read responses, check status and reply under My reports. HoboKit checks for updates at startup. Windows users can install with one click.",
   "h_update_r12": "Party leaders send personal invitations valid for 15 minutes.",
   "h_update_r11": "The control panel gained a party roster, scene and group controls.",
