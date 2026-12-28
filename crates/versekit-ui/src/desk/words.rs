@@ -157,6 +157,7 @@ mod tests {
             include_str!("holo.rs"),
             include_str!("live.rs"),
             include_str!("page.rs"),
+            include_str!("page/foot.rs"),
             include_str!("paint.rs"),
             include_str!("reach.rs"),
             include_str!("state.rs"),

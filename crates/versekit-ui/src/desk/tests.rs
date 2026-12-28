@@ -675,3 +675,75 @@ fn flight_deck_resize_keeps_gear_and_cancels_dragged_holds() {
     click(&mut drill, at);
     assert_eq!(sent(&drill), ["gear"]);
 }
+
+#[test]
+fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
+    let mut scene = Desk::new(None, false);
+    let at = scene.tabs.saved.tabs.iter().position(|tab| tab.kind == "foot").unwrap();
+    scene.pose_idle(at);
+    let layout = scene.text();
+    let mut drill = of(scene);
+    let zoom = super::words::tr("Увеличить голограмму");
+    let restore = super::words::tr("Вернуть приборы");
+    for width in [2560., 1920., 1024., 840., 839., 500.] {
+        drill.set_size(vec2(width, 700.));
+        drill.run_steps(2);
+        let rect = drill.get_by_label(&zoom).rect();
+        assert!(rect.width() >= 44. && rect.height() >= 44.);
+        assert!(rect.right() <= width);
+    }
+    let actor = Writer::new().message(3, Writer::new().flag(3, false));
+    let mut state = State::default();
+    state.take(&Writer::new().message(6, actor).finish(), Instant::now());
+    drill.state_mut().telemetry = Some(state);
+    drill.run_steps(2);
+    let hazard = format!("!  {}  {}", super::words::tr("Воздух непригоден"), super::words::tr("Проверь шлем"));
+    assert!(drill.query_all_by_label(&hazard).next().is_some());
+    let at = drill.get_by_label(&zoom).rect().center();
+    down(&mut drill, at);
+    drill.hover_at(at + vec2(0., 85.));
+    drill.step();
+    drill.drop_at(at + vec2(0., 85.));
+    drill.run_steps(2);
+    click_on(&mut drill, &zoom);
+    assert!(drill.query_all_by_label(&hazard).next().is_some());
+    drill.get_by_label(&restore).focus();
+    drill.run_steps(2);
+    drill.state_mut().live = false;
+    pass(&mut drill, 0.3);
+    assert!(
+        drill.query_all_by_label(&format!("{}  —", versekit_core::language::t("tm_w_sauerstoff"))).next().is_some()
+    );
+    assert!(drill.query_all_by_label(&hazard).next().is_none());
+    key(&mut drill, Key::Enter, true, false);
+    key(&mut drill, Key::Enter, false, false);
+    drill.state_mut().telemetry = None;
+    drill.state_mut().live = true;
+    pass(&mut drill, 0.3);
+    let edge = drill.get_by_label(&zoom).rect().min + vec2(3.0, 3.0);
+    let touch = |phase| Event::Touch {
+        device_id: egui::TouchDeviceId(4),
+        id: egui::TouchId(1),
+        phase,
+        pos: edge,
+        force: None,
+    };
+    drill.event(touch(egui::TouchPhase::Start));
+    down(&mut drill, edge);
+    drill.event(touch(egui::TouchPhase::Cancel));
+    drill.event(Event::PointerGone);
+    drill.run_steps(2);
+    assert!(drill.query_all_by_label(&zoom).next().is_some());
+    drill.event(touch(egui::TouchPhase::Start));
+    down(&mut drill, edge);
+    drill.drop_at(edge);
+    drill.event(touch(egui::TouchPhase::End));
+    drill.run_steps(2);
+    drill.get_by_label(&restore).focus();
+    drill.run_steps(2);
+    key(&mut drill, Key::Space, true, false);
+    key(&mut drill, Key::Space, false, false);
+    assert!(drill.query_all_by_label(&zoom).next().is_some());
+    assert_eq!(drill.state().desk.text(), layout);
+    assert!(sent(&drill).is_empty());
+}

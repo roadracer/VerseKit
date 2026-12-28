@@ -90,6 +90,7 @@ pub(super) struct Env<'a> {
     pub canvas: Rect,
     mfd: bool,
     flight: Option<Rect>,
+    foot_injuries: Option<Vec<(u8, String)>>,
     pub cell: (f64, f64),
     pub calm: bool,
     clock: String,
@@ -145,6 +146,7 @@ struct Later {
 
 mod displays;
 mod flight;
+mod foot;
 
 type Homing = Option<(&'static str, holo::Turned, f64)>;
 
@@ -152,6 +154,7 @@ pub struct Desk {
     pub(crate) header: Option<Rect>,
     focus_view: bool,
     party_management: bool,
+    oxygen: foot::Oxygen,
     full_panel: bool,
     pub tabs: Tabs,
     pub(super) sim: Sim,
@@ -224,6 +227,7 @@ impl Desk {
             header: None,
             focus_view: false,
             party_management: false,
+            oxygen: foot::Oxygen::default(),
             full_panel: false,
             sim: Sim::default(),
             game_shown: false,
@@ -558,6 +562,7 @@ impl Desk {
             canvas,
             mfd: false,
             flight: None,
+            foot_injuries: None,
             cell: (f64::from(canvas.width()) / tab.cols, f64::from(canvas.height()) / tab.rows),
             calm: versekit_core::motion::reduced(),
             clock: clock.split(' ').next_back().unwrap_or_default().into(),
@@ -576,7 +581,11 @@ impl Desk {
             && matches!(self.tabs.tab().kind.as_str(), "flight" | "foot" | "panel" | "turret")
             && env.canvas.height() > 260.0
         {
-            self.summary(ui, &mut env);
+            if self.tabs.tab().kind == "foot" {
+                self.foot_summary(ui, &mut env, feed);
+            } else {
+                self.summary(ui, &mut env);
+            }
         }
         if self.tabs.tab().kind == "panel" && !self.tabs.edit && env.canvas.height() > 150.0 {
             self.displays(ui, &mut env, fast, party);
@@ -999,7 +1008,12 @@ impl Desk {
             });
             if !fresh {
                 let (svg, model) = self.with_views(&ctx, env, false, self.model_views(env, it), |cx| {
-                    (cx.render(&now, size.0, size.1), cx.solid.take())
+                    let svg = if let Some(injuries) = &env.foot_injuries {
+                        cx.render_foot(&now, size.0, size.1, Some(injuries))
+                    } else {
+                        cx.render(&now, size.0, size.1)
+                    };
+                    (svg, cx.solid.take())
                 });
                 let (back, front) = match svg.split_once(CUT) {
                     Some((back, front)) if matches!(kind, "holo" | "figure") => (back.to_string(), front.to_string()),
@@ -1531,22 +1545,12 @@ impl Desk {
     // The row of tabs.
 
     fn summary(&mut self, ui: &mut Ui, env: &mut Env) {
-        let foot = self.tabs.tab().kind == "foot";
-        let metrics = if foot {
-            [
-                ("health", "tm_w_gesundheit", "%"),
-                ("pulse", "tm_w_puls", ""),
-                ("o2", "tm_w_sauerstoff", "%"),
-                ("temp", "tm_w_koerpertemperatur", "°C"),
-            ]
-        } else {
-            [
-                ("speed", "tm_w_tempo", "m/s"),
-                ("alt", "h_absolute_altitude", "m"),
-                ("heading", "tm_w_kurs", "°"),
-                ("boost", "tm_w_boost_an", "%"),
-            ]
-        };
+        let metrics = [
+            ("speed", "tm_w_tempo", "m/s"),
+            ("alt", "h_absolute_altitude", "m"),
+            ("heading", "tm_w_kurs", "°"),
+            ("boost", "tm_w_boost_vorrat", "%"),
+        ];
         let mut metrics = metrics.to_vec();
         let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 52.0));
         env.canvas.min.y += 56.0;
@@ -1564,8 +1568,7 @@ impl Desk {
             painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
             painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
         }
-        let width =
-            (bar.width() - if foot || self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / metrics.len() as f32;
+        let width = (bar.width() - if self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / metrics.len() as f32;
         for (i, (key, label, unit)) in metrics.into_iter().enumerate() {
             let pos = bar.min + vec2(width * i as f32, 0.0);
             let area = Rect::from_min_size(pos, vec2(width - 3.0, bar.height()));
@@ -1592,7 +1595,7 @@ impl Desk {
             painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, label, medium(12.0), env.tints.mute);
             painter.text(pos + vec2(12.0, 21.0), Align2::LEFT_TOP, value, semi(size), env.tints.text);
         }
-        if foot || self.tabs.tab().kind == "flight" {
+        if self.tabs.tab().kind == "flight" {
             let rect = Rect::from_min_size(pos2(bar.right() - 38.0, bar.top()), vec2(38.0, bar.height()));
             if ui
                 .put(rect, egui::Button::new(if self.focus_view { "+" } else { "−" }))

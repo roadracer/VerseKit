@@ -544,6 +544,7 @@ struct Button<'a> {
     shape: &'a str,
     toggle: bool,
     plain: bool,
+    foot: bool,
 }
 
 pub fn low_bad(v: f64, warn: f64, bad: f64) -> &'static str {
@@ -887,6 +888,18 @@ impl Cx<'_> {
             shown = &q.word;
             z = fit(&q.word, room, 13.0, 9.5);
         }
+        if z == 0.0 && !label.is_empty() && o.foot && act.starts_with("em") {
+            // Keep a readable verb on narrow on-foot buttons. Do not rewrite custom labels.
+            if label == d.name && super::words::russian() {
+                shown = match act {
+                    "em10" => "Хлопать",
+                    "em20" => "Привет",
+                    "em32" => "Махнуть",
+                    _ => label,
+                };
+            }
+            z = fit(shown, w - 4.0, (h * 0.5).min(15.0), 8.0);
+        }
         if z == 0.0 && !label.is_empty() {
             shown = &letters;
             z = fit(shown, w - 6.0, (h * 0.5).min(16.0), 7.0);
@@ -1156,6 +1169,10 @@ impl Cx<'_> {
 
     /// The picture of `it` at `w` × `h`.
     pub fn render(&self, it: &Item, w: f64, h: f64) -> String {
+        self.render_foot(it, w, h, None)
+    }
+
+    pub(super) fn render_foot(&self, it: &Item, w: f64, h: f64, foot: Option<&[(u8, String)]>) -> String {
         let (d, c, s) = (it.def(), self.c, self.s);
         let acc = it.text("accent").unwrap_or(&c.acc);
         let (shape, own_bg) = (it.shape(), it.text("bg"));
@@ -1175,7 +1192,8 @@ impl Cx<'_> {
                 }
                 let toggle = it.text("look").or(d.look.as_deref()) == Some("toggle");
                 let label = Some(it.label());
-                let look = Button { acc, label, label_color, path: &path, shape, toggle, plain: false };
+                let look =
+                    Button { acc, label, label_color, path: &path, shape, toggle, plain: false, foot: foot.is_some() };
                 return g + &self.button(w, h, &it.t, &look);
             }
             "strip" => {
@@ -1261,8 +1279,8 @@ impl Cx<'_> {
             "fuel" => g += &self.fuel(w, y, below, acc, dead),
             "sides" => g += &self.sides(w, y, below, acc, dead),
             "pwr" => g += &self.supply(w, y, below, dead),
-            "injuries" => g += &self.injuries(w, y, below, dead),
-            "vitals" => g += &self.vitals(w, y, below, acc, dead),
+            "injuries" => g += &self.injuries(w, y, below, dead, foot),
+            "vitals" => g += &self.vitals(w, y, below, acc, dead, foot.is_some()),
             "alarms" => g += &self.lamps(w, y, below, dead),
             "contract" => g += &self.contract(w, h, y, acc, dead),
             _ => {}
@@ -1489,14 +1507,23 @@ impl Cx<'_> {
             .collect()
     }
 
-    fn injuries(&self, w: f64, y: f64, h: f64, dead: bool) -> String {
+    fn injuries(&self, w: f64, y: f64, h: f64, dead: bool, foot: Option<&[(u8, String)]>) -> String {
         let (c, s) = (self.c, self.s);
-        let hurt = if dead { Vec::new() } else { hurt_of(s) };
-        let Some(first) = hurt.first() else {
-            let words = if dead { "—" } else { "Травм не отмечено" };
+        let fallback;
+        let hurt = if let Some(parts) = foot {
+            parts
+        } else {
+            fallback = hurt_of(s).into_iter().map(|k| (s.inj[k], BODY[k].1.to_string())).collect::<Vec<_>>();
+            &fallback
+        };
+        let Some(&(worst, _)) = hurt.first().filter(|_| !dead) else {
+            let words = if dead || foot.is_some() && !s.n("health").is_finite() {
+                "—"
+            } else {
+                "Травм не отмечено"
+            };
             return text(8.0, y + h / 2.0 + 5.0, words, 16.0, &c.mute, "start");
         };
-        let worst = s.inj[*first];
         let hz = (h * 0.2).min(20.0).min(fit("Кровать T3, T2 или T1", w - 20.0, 20.0, 9.0));
         let y0 = y + hz + 6.0;
         let two = hurt.len() > 3 && w > 300.0;
@@ -1504,12 +1531,12 @@ impl Cx<'_> {
         let rh = ((h - hz - 12.0) / rows as f64).min(30.0);
         let cw = if two { w / 2.0 } else { w };
         let mut g = text(8.0, y + hz + 1.0, &format!("Кровать {}", bed(worst)), hz, &severity_color(c, worst), "start");
-        for (i, k) in hurt.iter().enumerate() {
-            let (tier, name) = (s.inj[*k], BODY[*k].1);
+        for (i, &(tier, ref name)) in hurt.iter().enumerate() {
             let color = severity_color(c, tier);
             let x = if two { (i / rows) as f64 } else { 0.0 } * cw + 8.0;
             let at = y0 + (i % rows) as f64 * rh + rh * 0.5 + 7.0;
-            let said = format!("{}, T{tier}", severity(tier));
+            let said =
+                if foot.is_some() && cw < 210.0 { format!("T{tier}") } else { format!("{}, T{tier}", severity(tier)) };
             let z = (rh * 0.72).min(14.0);
             let rz = fit(&said, cw * 0.48, z, 8.0);
             let nz = fit(name, cw - 30.0 - width(&said, FT, 600) * rz, z, 8.0);
@@ -1520,7 +1547,7 @@ impl Cx<'_> {
         g
     }
 
-    fn vitals(&self, w: f64, y: f64, h: f64, acc: &str, dead: bool) -> String {
+    fn vitals(&self, w: f64, y: f64, h: f64, acc: &str, dead: bool, foot: bool) -> String {
         let (c, s) = (self.c, self.s);
         let cols = if w > 230.0 { 2 } else { 1 };
         let (rh, cw) = (h / (4 / cols) as f64, w / cols as f64);
@@ -1540,6 +1567,14 @@ impl Cx<'_> {
             let color = c.level(level, acc);
             let said = if none { "—".into() } else { format!("{}%", whole(v)) };
             let bw = cw - 16.0;
+            if foot && rh < 25.0 {
+                let ink = if level.is_empty() { &c.text } else { color };
+                let z = (rh * 0.75).min(14.0);
+                let base = at + rh * 0.75;
+                g += &text_in(x, base, name, fit(name, bw * 0.6, z, 8.0), &c.mute, "start", FT, 500);
+                g += &text_in(x + bw, base, &said, z, ink, "end", FN, 500);
+                continue;
+            }
             let vz = (rh * 0.5).min(24.0).min(bw * 0.3);
             let ink = if level.is_empty() { &c.text } else { color };
             let z = fit_in(name, bw - width(&said, FN, 500) * vz - 6.0, 14.0, 9.5, FT, 500);
