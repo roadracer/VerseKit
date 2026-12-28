@@ -108,7 +108,13 @@ pub fn record(label: &str, kind: &str, message: &str, trace: Option<&str>) -> bo
     if RECORDING.with(|r| r.replace(true)) {
         return false;
     }
-    crate::journal::record(crate::journal::Event::AppError);
+    use crate::journal::Event;
+    crate::journal::record(match (label, kind) {
+        (_, "panic") => Event::Panic,
+        (_, crate::hang_guard::KIND) => Event::Hang,
+        (GRAPHICS, _) => Event::GraphicsError,
+        _ => Event::AppError,
+    });
     let written = log.record(label, Some(Problem { kind, message, trace }), "");
     RECORDING.with(|r| r.set(false));
     written

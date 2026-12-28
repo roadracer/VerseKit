@@ -417,6 +417,7 @@ impl Operations {
                 self.live.row(
                     id,
                     online,
+                    m,
                     versekit_core::journal::Fields {
                         fps: status == "FPS",
                         health: health != "—",

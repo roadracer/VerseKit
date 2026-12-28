@@ -72,7 +72,7 @@ fn no_details() -> String {
 #[derive(Default)]
 struct Attachment {
     interval: usize,
-    preview: String,
+    preview: versekit_core::journal::Preview,
     consent: bool,
 }
 
@@ -82,29 +82,32 @@ impl Attachment {
             ui.label(t("h_journal_interval"));
             for (i, minutes) in [1, 5, 15, 30].into_iter().enumerate() {
                 if ui.selectable_value(&mut self.interval, i, minutes.to_string()).changed() {
-                    self.preview.clear();
+                    self.preview = Default::default();
                     self.consent = false;
                 }
             }
             if ui.button(t("h_journal_preview")).clicked() {
-                self.preview = versekit_core::journal::preview(
+                self.preview = versekit_core::journal::Preview::new(
                     [1, 5, 15, 30][self.interval],
                     &versekit_core::edition::hobokit_version(),
                 );
                 self.consent = false;
             }
         });
-        if !self.preview.is_empty() {
+        if let Some(text) = self.preview.text() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             egui::ScrollArea::vertical().id_salt("journal_preview").max_height(160.0).show(ui, |ui| {
-                ui.monospace(&self.preview);
+                ui.monospace(text);
             });
             ui.checkbox(&mut self.consent, t("h_journal_consent"));
         }
     }
 
     fn details(&self, base: &str) -> String {
-        if self.consent && !self.preview.is_empty() {
-            clean_details(&format!("{}\n\n{base}", self.preview))
+        if self.consent
+            && let Some(text) = self.preview.text()
+        {
+            clean_details(&format!("{text}\n\n{base}"))
         } else {
             base.to_owned()
         }
@@ -465,12 +468,12 @@ mod tests {
         let mut state = State { details: Details::Ready(no_details()), ..State::default() };
         state.fill("Title", "Description");
         let plain = state.report().unwrap();
-        state.journal.preview = "receiver.expired #1".into();
+        state.journal.preview = versekit_core::journal::Preview::new(1, "r13");
         assert_eq!(state.report().unwrap(), plain);
         state.journal.consent = true;
         assert_ne!(state.report().unwrap(), plain);
         let full = state.journal.details(&"x".repeat(32000));
-        assert!(full.starts_with("receiver.expired #1") && full.len() == 32000);
+        assert!(full.starts_with("HoboKit r13") && full.len() == 32000);
         state.journal.consent = false;
         assert_eq!(state.report().unwrap(), plain);
     }

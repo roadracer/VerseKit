@@ -199,7 +199,7 @@ impl Operations {
                     self.error = None;
                 }
                 Ok(Err(e)) => {
-                    versekit_core::journal::record(versekit_core::journal::Event::RequestError);
+                    versekit_core::journal::record(versekit_core::journal::Event::PresenceError);
                     self.live = live::Live::default();
                     let message = match e.status {
                         409 => t("hk_party_changed"),
@@ -222,7 +222,7 @@ impl Operations {
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
-                    versekit_core::journal::record(versekit_core::journal::Event::RequestError);
+                    versekit_core::journal::record(versekit_core::journal::Event::PresenceError);
                     self.live = live::Live::default();
                     self.error = Some(t("hk_party_disconnected"));
                 }

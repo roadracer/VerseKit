@@ -89,8 +89,8 @@ impl Live {
         self.members.get(id).filter(|(end, _)| Instant::now() < *end).map(|(_, m)| m)
     }
 
-    pub(super) fn row(&self, id: &str, online: bool, shown: Fields) {
-        let expected = self.metrics(id).map_or(Fields { fps: false, health: false, place: false }, fields);
+    pub(super) fn row(&self, id: &str, online: bool, sample: Option<&Value>, shown: Fields) {
+        let expected = sample.map_or(Fields { fps: false, health: false, place: false }, fields);
         self.trace.borrow_mut().row(id, online, shown, expected);
     }
 
@@ -203,6 +203,16 @@ mod tests {
     use crate::telemetry_board::TelemetryBoard;
 
     #[test]
+    fn party_row_uses_the_sample_selected_before_expiry() {
+        let mut live = Live::default();
+        let m = json!({"seat":"foot","health":84,"place":"private"});
+        live.members.insert("a".into(), (Instant::now(), m.clone()));
+        assert!(live.metrics("a").is_none());
+        live.row("a", true, Some(&m), fields(&m));
+        assert_eq!(live.trace.borrow().rows[&1], (true, fields(&m), false));
+    }
+
+    #[test]
     fn party_journal_never_exports_wire_values() {
         let now = Instant::now();
         let reply = json!({"grant":"secret-token", "members":{"private-id":{
@@ -211,8 +221,8 @@ mod tests {
         let mut live = Live::default();
         live.receive(&reply, now, now);
         let shown = Fields { fps: true, health: true, place: true };
-        live.row("private-id", true, shown);
-        live.row("private-id", true, Fields { fps: false, ..shown });
+        live.row("private-id", true, live.metrics("private-id"), shown);
+        live.row("private-id", true, live.metrics("private-id"), Fields { fps: false, ..shown });
         live.receive(&reply, now, now + Duration::from_secs(2));
         assert!(live.members.is_empty());
         let report = versekit_core::journal::preview(1, "r13");
