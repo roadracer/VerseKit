@@ -216,7 +216,14 @@ impl Atlas {
 }
 
 impl Camera {
-    pub(super) fn globe(&self, p: &egui::Painter, center: egui::Pos2, side: f32, o: &Object) {
+    pub(super) fn globe(
+        &self,
+        p: &egui::Painter,
+        center: egui::Pos2,
+        side: f32,
+        o: &Object,
+        surfaces: Option<&mut surface::Cache>,
+    ) {
         let r = dimensions(o).0;
         let px = (r / self.extent) as f32 * side;
         let c = center + self.project(o.pos, side);
@@ -229,10 +236,13 @@ impl Camera {
             _ if o.kind == "Star" => Color32::from_rgb(255, 200, 100),
             _ => Color32::from_rgb(85, 171, 221),
         };
-        visual::disk(p, c, px, tint);
+        let textured = surfaces.is_some_and(|cache| cache.paint(p, &o.name, self, c, px));
+        if !textured {
+            visual::disk(p, c, px, tint);
+        }
         let tint = Color32::from_rgb(148, 216, 239);
         p.circle_stroke(c, px, (1.5, tint.gamma_multiply(0.7)));
-        if px < 28. {
+        if px < 28. || textured {
             return;
         }
         // Project meridians and parallels in the body's frame, dim the rear hemisphere.

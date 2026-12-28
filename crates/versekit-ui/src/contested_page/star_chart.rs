@@ -18,6 +18,7 @@
 //! Local, orthographic star chart. System containers have independent metre frames.
 //! Keep all world arithmetic in f64 until the subtraction of the camera origin.
 mod flight;
+mod surface;
 mod visual;
 use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
 use serde::Deserialize;
@@ -272,6 +273,7 @@ impl Camera {
 }
 
 struct Atlas {
+    surfaces: surface::Cache,
     objects: Vec<Object>,
     systems: BTreeSet<String>,
     system: Option<String>,
@@ -303,6 +305,7 @@ impl Atlas {
     fn new(CatalogData { objects, aliases }: CatalogData) -> Self {
         let systems = objects.iter().map(|o| o.system.clone()).collect();
         Self {
+            surfaces: surface::Cache::default(),
             bodies: (0..objects.len()).filter(|&i| flight::dimensions(&objects[i]).0 > 0.).collect(),
             stops: vec![],
             avoid: BTreeSet::new(),
@@ -736,10 +739,24 @@ impl Atlas {
         let scale = 10f64.powf((cam.extent * 0.25).log10().floor());
         let left = rect.left_bottom() + vec2(14., -16.);
         let cam = &self.camera;
+        // One detailed body at a time. Never load maps for tiny or off-screen discs.
+        let detailed = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let o = &self.objects[i];
+                if Some(&o.system) != self.system.as_ref() || o.kind == "Star" {
+                    return false;
+                }
+                let radius = (flight::dimensions(o).0 / cam.extent) as f32 * side;
+                radius >= 28. && radius <= side * 4. && rect.expand(radius).contains(center + cam.project(o.pos, side))
+            })
+            .max_by_key(|&i| (Some(i) == self.focus, flight::dimensions(&self.objects[i]).0 as u64));
         for &i in &self.bodies {
             let o = &self.objects[i];
             if Some(&o.system) == self.system.as_ref() {
-                cam.globe(&painter, center, side, o);
+                cam.globe(&painter, center, side, o, (Some(i) == detailed).then_some(&mut self.surfaces));
             }
         }
         let project = |i: usize| center + cam.project(self.objects[i].pos, side);
