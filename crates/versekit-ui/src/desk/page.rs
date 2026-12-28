@@ -148,20 +148,22 @@ enum Mfd {
     All,
     Flight,
     Weapons,
+    Hud,
     Energy,
     Game,
 }
 
 impl Mfd {
-    const VIEWS: [Self; 5] = [Self::All, Self::Flight, Self::Weapons, Self::Energy, Self::Game];
+    const VIEWS: [Self; 6] = [Self::Flight, Self::Weapons, Self::Hud, Self::Energy, Self::Game, Self::All];
 
     fn includes(self, item: &Item) -> bool {
         match self {
             Self::All => true,
             Self::Flight => {
-                item.def().cat == "flight"
-                    || matches!(item.t.as_str(), "setView" | "gear" | "doors" | "locks" | "lights" | "docking" | "atc")
+                !Self::Hud.includes(item) && item.def().cat == "flight"
+                    || matches!(item.t.as_str(), "gear" | "doors" | "locks" | "docking" | "atc")
             }
+            Self::Hud => matches!(item.t.as_str(), "setView" | "lights" | "lightamp" | "hud"),
             Self::Weapons => item.def().cat == "combat" && !Self::Energy.includes(item),
             Self::Energy => {
                 matches!(item.t.as_str(), "eW" | "eS" | "eT" | "pwr" | "power" | "ready" | "systems")
@@ -178,6 +180,7 @@ impl Mfd {
             Self::All => t("s_wn_f_alle"),
             Self::Flight => t("tm_g_flug"),
             Self::Weapons => t("tm_g_waffen"),
+            Self::Hud => "HUD".into(),
             Self::Energy => t("tm_g_energie"),
             Self::Game if versekit_core::language::current() == versekit_core::language::Lang::De => {
                 "Spiel-MFDs".into()
@@ -188,6 +191,8 @@ impl Mfd {
 }
 
 pub struct Desk {
+    pub(crate) header: Option<Rect>,
+    focus_view: bool,
     mfd: Mfd,
     pub tabs: Tabs,
     pub(super) sim: Sim,
@@ -254,6 +259,8 @@ impl Desk {
     pub fn new(saved: Option<&str>, follow: bool) -> Desk {
         Desk {
             tabs: Tabs::read(saved, follow),
+            header: None,
+            focus_view: false,
             mfd: Mfd::All,
             sim: Sim::default(),
             game_shown: false,
@@ -554,7 +561,10 @@ impl Desk {
         let page = ui.available_rect_before_wrap();
         ui.advance_cursor_after_rect(page);
         let colors = Colors::of(feed.scheme);
-        let canvas = Rect::from_min_max(pos2(page.left(), page.top() + TOP), page.max);
+        let header =
+            self.header.take().filter(|r| r.width() > if self.tabs.edit || self.sim.on { 950.0 } else { 420.0 });
+        let canvas =
+            Rect::from_min_max(pos2(page.left(), page.top() + if header.is_some() { 0.0 } else { TOP }), page.max);
         let tab = self.tabs.tab();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let clock = versekit_core::formats::date_time(versekit_core::language::Lang::Ru, stamp);
@@ -578,13 +588,25 @@ impl Desk {
         ui.set_clip_rect(page.intersect(ui.clip_rect()));
         ui.painter().rect_filled(page, CornerRadius::ZERO, env.tints.bg);
         self.keys(&ctx, &env);
+        if !self.tabs.edit
+            && matches!(self.tabs.tab().kind.as_str(), "flight" | "foot" | "panel" | "turret")
+            && env.canvas.height() > 260.0
+        {
+            self.summary(ui, &mut env);
+        }
         let items = self.mfd_view(
             ui,
             &mut env,
             versekit_core::theme::by_id(feed.scheme).unwrap_or_else(versekit_core::theme::current),
         );
         self.canvas(ui, &env, fast, party, items);
-        self.top(ui, &env);
+        if let Some(bar) = header {
+            let mut title = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("modes"));
+            title.set_clip_rect(bar);
+            self.top(&mut title, &env, bar);
+        } else {
+            self.top(ui, &env, Rect::from_min_size(env.page.min, vec2(env.page.width(), TOP)));
+        }
         self.boxes(&ctx, &env);
         self.toast(&ctx, &env);
         if self.hold.is_some() || !matches!(self.drag, Drag::None) {
@@ -741,7 +763,7 @@ impl Desk {
             self.tabs.tab_mut().vw.remove(kind);
         }
         if self.tabs.choose(at) {
-            self.mfd = Mfd::All;
+            self.mfd = if self.tabs.tab().kind == "panel" { Mfd::Flight } else { Mfd::All };
             if self.sim.on
                 && self.tabs.tab().kind == "party"
                 && self.sim.scene().id != "party"
@@ -886,7 +908,7 @@ impl Desk {
             if !views.contains(&self.mfd) {
                 self.mfd = Mfd::All;
             }
-            let width = (bar.width() / views.len() as f32 - 2.0).max(1.0);
+            let width = (bar.width() / views.len() as f32 - 2.0).clamp(1.0, 155.0);
             for view in views {
                 let name = view.label();
                 if widgets::tab_in(&mut row, scheme, view == self.mfd, &name, size, width).on_hover_text(name).clicked()
@@ -902,18 +924,84 @@ impl Desk {
         }
         let mut shown: Vec<_> = items.iter().filter(|it| self.mfd.includes(it)).cloned().collect();
         if self.mfd != Mfd::All {
-            // Zoom the selected controls as a group. Keep every custom ID, hold flag,
-            // rotation and relative placement. Painting and hit testing use the same list.
-            let left = shown.iter().map(|it| it.x).fold(cols, f64::min);
-            let top = shown.iter().map(|it| it.y).fold(rows, f64::min);
-            cols = 1.0;
-            rows = 1.0;
+            // Keep the side instruments fixed. Only reflow copies, never the saved layout.
+            let side = !matches!(self.mfd, Mfd::Energy) && env.canvas.width() >= 540.0;
+            let panel_width = env.canvas.width().min(if side { 1150.0 } else { 760.0 });
+            let panel_height = env.canvas.height().min(610.0);
+            env.canvas = Rect::from_min_size(
+                pos2(env.canvas.center().x - panel_width / 2.0, env.canvas.top() + 6.0),
+                vec2(panel_width, panel_height - 6.0),
+            );
+            cols = if side { 3.0 } else { 2.0 };
+            rows = 12.0;
+            let single = matches!(self.mfd, Mfd::Weapons | Mfd::Hud);
+            let mut used = 0;
+            let mut sets = 0;
             for it in &mut shown {
-                it.x -= left;
-                it.y -= top;
-                cols = cols.max(it.x + it.w);
-                rows = rows.max(it.y + it.h);
+                if it.def().kind == "switches" {
+                    (it.x, it.y, it.w, it.h) = (
+                        0.0,
+                        if sets == 0 { 0.0 } else { 9.0 + 3.0 * (sets - 1) as f64 },
+                        1.0,
+                        if sets == 0 { 9.0 } else { 3.0 },
+                    );
+                    sets += 1;
+                } else {
+                    let buttons = matches!(self.mfd, Mfd::Game);
+                    let col = if buttons {
+                        used % 2
+                    } else if single {
+                        0
+                    } else {
+                        1
+                    };
+                    let row = if buttons {
+                        used / 2
+                    } else if single {
+                        used + 7
+                    } else {
+                        used
+                    };
+                    (it.x, it.y, it.w, it.h) = (col as f64, row as f64 * 1.35, 1.0, 1.35);
+                    used += 1;
+                }
             }
+            if single {
+                for (i, key) in
+                    ["gear", "vtol", "doors", "locks", "power", "ready", "modeFly", "modeQt"].iter().enumerate()
+                {
+                    if let Some(mut item) = items.iter().find(|it| it.t == *key).cloned() {
+                        (item.x, item.y, item.w, item.h) = (1.0, i as f64 * 1.5, 1.0, 1.5);
+                        shown.push(item);
+                    }
+                }
+            }
+            if self.mfd == Mfd::Energy {
+                let n = shown.len().div_ceil(2).max(1);
+                for (i, it) in shown.iter_mut().enumerate() {
+                    (it.x, it.y, it.w, it.h) = ((i / n) as f64, (i % n) as f64 * 2.0, 1.0, 2.0);
+                }
+                rows = (n * 2) as f64;
+            } else if side {
+                for (i, key) in ["shields", "hull", "pwr", "eW", "eS", "eT"].iter().enumerate() {
+                    if let Some(mut item) = items.iter().find(|it| it.t == *key).cloned() {
+                        (item.x, item.y, item.w, item.h) =
+                            (2.0, [0., 1.5, 3., 7.5, 9., 10.5][i], 1.0, [1.5, 1.5, 4.5, 1.5, 1.5, 1.5][i]);
+                        shown.push(item);
+                    }
+                }
+            }
+            rows = shown.iter().map(|it| it.y + it.h).fold(rows, f64::max);
+        } else if self.focus_view
+            && !self.tabs.edit
+            && matches!(tab.kind.as_str(), "foot" | "flight")
+            && let Some(main) = shown.iter().find(|it| matches!(it.t.as_str(), "holo" | "figure")).cloned()
+        {
+            shown.retain(|it| it.id == main.id);
+            cols = main.w;
+            rows = main.h;
+            shown[0].x = 0.0;
+            shown[0].y = 0.0;
         }
         env.cell = (f64::from(env.canvas.width()) / cols, f64::from(env.canvas.height()) / rows);
         shown
@@ -1404,9 +1492,57 @@ impl Desk {
 
     // The row of tabs.
 
-    fn top(&mut self, ui: &mut Ui, env: &Env) {
+    fn summary(&mut self, ui: &mut Ui, env: &mut Env) {
+        let foot = self.tabs.tab().kind == "foot";
+        let metrics = if foot {
+            [
+                ("health", "tm_w_gesundheit", "%"),
+                ("pulse", "tm_w_puls", ""),
+                ("o2", "tm_w_sauerstoff", "%"),
+                ("temp", "tm_w_koerpertemperatur", "°C"),
+            ]
+        } else {
+            [
+                ("speed", "tm_w_tempo", "m/s"),
+                ("alt", "tm_w_hoehe", "m"),
+                ("heading", "tm_w_kurs", "°"),
+                ("boost", "tm_w_boost_vorrat", "%"),
+            ]
+        };
+        let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 52.0));
+        env.canvas.min.y += 56.0;
+        let width = (bar.width() - if foot || self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / 4.0;
+        for (i, (key, label, unit)) in metrics.into_iter().enumerate() {
+            let pos = bar.min + vec2(width * i as f32, 0.0);
+            let area = Rect::from_min_size(pos, vec2(width - 3.0, bar.height()));
+            let painter = ui.painter_at(area);
+            painter.rect_filled(area, 3.0, env.tints.hov);
+            let v = self.readings().n(key);
+            let value = if !self.on() || !self.readings().link || !v.is_finite() {
+                "—".to_owned()
+            } else if key == "temp" {
+                format!("{v:.1} {unit}")
+            } else {
+                format!("{v:.0} {unit}")
+            };
+            painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, t(label), medium(12.0), env.tints.mute);
+            painter.text(pos + vec2(12.0, 21.0), Align2::LEFT_TOP, value, semi(21.0), env.tints.text);
+        }
+        if foot || self.tabs.tab().kind == "flight" {
+            let rect = Rect::from_min_size(pos2(bar.right() - 38.0, bar.top()), vec2(38.0, bar.height()));
+            if ui
+                .put(rect, egui::Button::new(if self.focus_view { "+" } else { "−" }))
+                .on_hover_text(t("h_details"))
+                .clicked()
+            {
+                self.focus_view = !self.focus_view;
+                self.quiet = env.now + 250.0;
+            }
+        }
+    }
+
+    fn top(&mut self, ui: &mut Ui, env: &Env, bar: Rect) {
         let t = env.tints.clone();
-        let bar = Rect::from_min_size(env.page.min, vec2(env.page.width(), TOP));
         let painter = ui.painter_at(bar);
         painter.rect_filled(bar, CornerRadius::ZERO, t.bg);
         let under = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.max);
@@ -1441,7 +1577,7 @@ impl Desk {
         self.drag_tab(ui, env, &places);
         if over {
             let words = wide(ui.painter(), "Ещё", semi(15.0));
-            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 24.0, TOP - 1.0));
+            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 24.0, bar.height() - 1.0));
             let response = paint::area(ui, ui.scope_id().with("more"), rect, "Ещё", &t);
             let ink = if response.hovered() { t.text } else { t.mute };
             write(ui.painter(), pos2(x + 16.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Ещё", semi(15.0), ink);
@@ -1455,7 +1591,7 @@ impl Desk {
         }
         if edit {
             let words = wide(ui.painter(), "Вкладка", semi(15.0));
-            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 28.0, TOP - 1.0));
+            let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 28.0, bar.height() - 1.0));
             let response = paint::area(ui, ui.scope_id().with("newtab"), rect, "Новая вкладка", &t);
             let ink = if response.hovered() { t.text } else { t.mute };
             symbol(ui.painter(), pos2(x + 26.0, rect.center().y - 1.5), paint::PLUS, 20.0, ink);
@@ -1488,7 +1624,7 @@ impl Desk {
             None if open && edit => 28.0,
             None => 0.0,
         };
-        let mut rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + more, TOP - 1.0));
+        let mut rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + more, bar.height() - 1.0));
         let place = rect;
         let dragged = self.tab_drag.as_ref().filter(|drag| drag.moved && drag.from == i);
         if let Some(drag) = dragged
@@ -1602,7 +1738,7 @@ impl Desk {
     /// The right end of the row; tells where it begins.
     fn tools(&mut self, ui: &mut Ui, env: &Env, bar: Rect) -> f32 {
         let t = &env.tints;
-        let middle = bar.top() + (TOP - 1.0) / 2.0;
+        let middle = bar.top() + (bar.height() - 1.0) / 2.0;
         let mut right = bar.right() - 10.0;
         let id = ui.scope_id();
         let mut put = |ui: &mut Ui, tool: Tool, key: &str| -> Response {

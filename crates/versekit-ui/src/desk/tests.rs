@@ -403,6 +403,8 @@ fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing(
     for size in [vec2(1280.0, 720.0), vec2(840.0, 640.0)] {
         drill.set_size(size);
         drill.run_steps(3);
+        click_on(&mut drill, "HUD");
+        assert_eq!(drill.state().desk.tabs.text(), saved);
         for key in ["tm_g_flug", "tm_g_waffen", "tm_g_energie", "s_wn_f_alle"] {
             click_on(&mut drill, &versekit_core::language::t(key));
             assert_eq!(drill.state().desk.tabs.text(), saved);

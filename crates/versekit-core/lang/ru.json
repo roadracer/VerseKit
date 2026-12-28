@@ -5644,6 +5644,7 @@
   "hf_shader": "Кэш шейдеров",
   "hf_grafik": "Графика",
   "hf_telemetrie": "Телеметрия",
+  "h_details": "Показать или скрыть боковые приборы",
   "h_menu_fold": "Свернуть меню",
   "h_report_short": "Сообщить",
   "h_backup_short": "Копия",

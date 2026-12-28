@@ -772,7 +772,7 @@ impl Cx<'_> {
             return Look::default();
         }
         if !self.on {
-            return off("Нет игры");
+            return off("");
         }
         if !s.link {
             return off("Нет связи");
@@ -842,7 +842,7 @@ impl Cx<'_> {
                     + &text(pad, cy + z * 0.35, label, z, ink, "start")
                     + &text_in(w - pad, cy + 4.5, &q.word, 13.0, tone, "end", FT, 500);
             }
-            if o.plain && q.off {
+            if o.plain && q.off && !q.word.is_empty() {
                 let z = said(fit(label, w - pad * 2.0 - 48.0, 16.0, 10.5));
                 let word = if q.word == "Нет" { "Нет" } else { "—" };
                 return g
@@ -1233,7 +1233,6 @@ impl Cx<'_> {
         match kind {
             "holo" => return g + &self.holo(w, h, y, acc),
             "figure" => return g + &self.figure(w, h, y, acc),
-            "switches" if dead => return g + &self.note(w, h, y, "—"),
             _ if away => return g + &self.note(w, h, y, "Не в корабле"),
             "switches" => {
                 let hits = hits_of(it, w, h);

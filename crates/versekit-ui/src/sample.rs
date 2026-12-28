@@ -5287,19 +5287,29 @@ impl SamplePage {
                     entries.extend(visible.into_iter().map(|(key, _)| (*key, false)));
                 }
             }
-            egui::ScrollArea::vertical().max_height(380.0).min_scrolled_height(380.0).show(ui, |ui| {
-                for (id, heading) in entries {
-                    if heading {
+            let height = (ui.available_height() * 0.55).clamp(170.0, 300.0);
+            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for group in entries.chunk_by(|_, next| !next.1) {
+                    if group[0].1 {
                         ui.separator();
-                        ui.strong(t(id));
-                    } else {
-                        self.link_choice(ui, id);
+                        ui.strong(t(group[0].0));
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        for &(id, heading) in group {
+                            if !heading {
+                                self.link_choice(ui, id);
+                            }
+                        }
+                    });
                 }
                 ui.separator();
-                for id in ["s_sp_start_knopf", "hf_discord", "hf_github"] {
-                    self.link_choice(ui, id);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    for id in ["s_sp_start_knopf", "hf_discord", "hf_github"] {
+                        self.link_choice(ui, id);
+                    }
+                });
             });
         });
     }
@@ -5463,11 +5473,17 @@ impl SamplePage {
                 self.usage_route = Some("sprung");
             }
         }
+        self.telemetry.desk.header = None;
         // Wide windows also offer shortcuts to the visible pinned pages.
         if self.hobosec && self.extension.is_none() {
             let mut links = vec![("", "gauge", t("hf_telemetrie")), (TOP_PAGE.0, TOP_PAGE.1, t(TOP_PAGE.0))];
-            if !self.page_hidden("hf_contested") {
-                links.push(("hf_contested", "map", t("s_cz_karten")));
+            if self.telemetry_only() && left.available_width() >= 410.0 {
+                let mut room = left.available_rect_before_wrap();
+                room.min.y = rect.top();
+                room.max.y = rect.bottom();
+                room.min.x += 8.0;
+                self.telemetry.desk.header = Some(room);
+                return;
             }
             links.retain(|(page, _, _)| !self.link_hidden(if page.is_empty() { "hf_telemetrie" } else { page }));
             let width: f32 = links
@@ -5480,7 +5496,6 @@ impl SamplePage {
                     let active = self.page == page
                         && match page {
                             "" => !self.overview_tiles,
-                            "hf_contested" => self.contested.tab == contested_page::Tab::Maps,
                             _ => true,
                         };
                     let alarm = if active { widgets::Alarm::News } else { widgets::Alarm::No };
@@ -5494,8 +5509,6 @@ impl SamplePage {
                         self.usage_route = Some("sprung");
                         if page.is_empty() {
                             self.overview_tiles = false;
-                        } else if page == "hf_contested" {
-                            self.contested.tab = contested_page::Tab::Maps;
                         }
                     }
                 }
@@ -5883,7 +5896,8 @@ impl SamplePage {
             {
                 open = Some("hf_wasistneu");
             }
-            let backup = t(if self.hobosec { "h_backup_short" } else { "hf_sicherung" });
+            let backup =
+                t(if self.hobosec && bar.available_width() < 850.0 { "h_backup_short" } else { "hf_sicherung" });
             if widgets::bar_action(bar, scheme, "archive-restore", &backup, &t("hf_hinweis_sich"), false).clicked() {
                 if self.real() {
                     self.open_backup();
@@ -7534,27 +7548,27 @@ impl SamplePage {
                             shopping_page::show_page(page, scheme, &mut self.shopping, &mut self.crafting)
                         }
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
-                        "hf_contested" => {
-                            if self.contested.tab == contested_page::Tab::Chart {
+                        "s_atlas_title" => {
+                            {
                                 self.contested.prepare_chart(
                                     self.store.as_ref().and_then(|s| s.paths.archive_file()),
                                     self.streamer,
                                 );
                             }
-                            self.contested.chart_place =
-                                if !self.streamer && self.contested.tab == contested_page::Tab::Chart {
-                                    self.store.as_ref().and_then(|store| {
-                                        self.place_look
-                                            .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
-                                            .flatten()
-                                            .filter(|place| !place.travelling)
-                                            .and_then(|place| place.key)
-                                    })
-                                } else {
-                                    None
-                                };
-                            contested_page::show_page(page, scheme, &mut self.contested);
+                            self.contested.chart_place = if !self.streamer {
+                                self.store.as_ref().and_then(|store| {
+                                    self.place_look
+                                        .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
+                                        .flatten()
+                                        .filter(|place| !place.travelling)
+                                        .and_then(|place| place.key)
+                                })
+                            } else {
+                                None
+                            };
+                            self.contested.show_chart(page);
                         }
+                        "hf_contested" => contested_page::show_page(page, scheme, &mut self.contested),
                         "hf_serverstatus" => {
                             crate::serverstatus_page::show_page(page, scheme, &mut self.server_status);
                         }
@@ -8342,6 +8356,7 @@ const NAV: [(&str, &[(&str, &str)]); 9] = [
     (
         "hf_gruppe_flotte",
         &[
+            ("s_atlas_title", "map"),
             ("hf_hangar", "plane"),
             ("hf_meinlager", "package"),
             ("hf_staffellager", "boxes"),
@@ -11694,6 +11709,13 @@ mod tests {
                 },
                 page,
             );
+        drill.set_size(egui::vec2(2752.0, 1152.0));
+        drill.run_steps(3);
+        let mode = drill.get_by_label("MFD");
+        assert!(mode.rect().center().y < 40.0);
+        mode.click();
+        drill.run_steps(3);
+        assert_eq!(drill.state().telemetry.desk.tabs.tab().kind, "panel");
         for size in [egui::vec2(1280.0, 720.0), egui::vec2(840.0, 640.0)] {
             drill.set_size(size);
             drill.run_steps(3);
@@ -11717,7 +11739,7 @@ mod tests {
     }
 
     #[test]
-    fn hobokit_header_opens_the_contested_maps_directly() {
+    fn hobokit_chart_is_a_separate_menu_destination_not_a_cz_header_shortcut() {
         let _language = crate::language_lock();
         let (ctx, mut page, _) = framed_page();
         page.hobosec = true;
@@ -11741,9 +11763,10 @@ mod tests {
                 }
             }
         }
-        click_at(&ctx, &mut page, at.expect("Maps tab in the title bar"), 0.4, false);
-        assert_eq!(page.page, "hf_contested");
-        assert_eq!(page.contested.tab, contested_page::Tab::Maps);
+        assert!(at.is_none());
+        assert_eq!(group_of("s_atlas_title"), Some("hf_gruppe_flotte"));
+        assert_eq!(contested_page::Tab::showing(&t("s_cz_karten")), Some(contested_page::Tab::Maps));
+        assert_eq!(contested_page::Tab::showing(&t("s_atlas_title")), None);
     }
 
     /// The head bar shows the icon of the program before its name.

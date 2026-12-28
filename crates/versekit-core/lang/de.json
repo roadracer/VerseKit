@@ -5644,6 +5644,7 @@
   "hf_shader": "Shader-Cache",
   "hf_grafik": "Grafik",
   "hf_telemetrie": "Telemetrie",
+  "h_details": "Seitliche Anzeigen ein- oder ausblenden",
   "h_menu_fold": "Menü einklappen",
   "h_report_short": "Melden",
   "h_backup_short": "Sichern",

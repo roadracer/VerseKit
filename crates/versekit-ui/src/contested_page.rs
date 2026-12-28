@@ -66,24 +66,20 @@ pub enum Tab {
     Hangar,
     Timers,
     Maps,
-    Chart,
 }
 
 impl Tab {
     /// Every tab in its order: the word the setting keeps and the name of the tab.
-    pub const ALL: [(Tab, &'static str, &'static str); 4] = [
+    pub const ALL: [(Tab, &'static str, &'static str); 3] = [
         (Tab::Hangar, "hangar", "s_cz_reiter_hangar"),
         (Tab::Timers, "timer", "s_cz_timer"),
         (Tab::Maps, "karten", "s_cz_karten"),
-        (Tab::Chart, "atlas", "s_atlas_title"),
     ];
 
     /// The tab that shows the text `found` of the menu filter, when one of the timers or the maps does.
     pub fn showing(found: &str) -> Option<Tab> {
         let names = |keys: &[&str]| keys.iter().any(|key| t(key) == found);
-        if names(&["s_atlas_title"]) {
-            Some(Tab::Chart)
-        } else if names(&["s_cz_timer", "s_cz_timer_lead", "s_cz_start", "s_cz_stopp", "s_cz_zurueck", "s_cz_fertig"]) {
+        if names(&["s_cz_timer", "s_cz_timer_lead", "s_cz_start", "s_cz_stopp", "s_cz_zurueck", "s_cz_fertig"]) {
             Some(Tab::Timers)
         } else if names(&["s_cz_karten", "s_cz_karten_lead", "s_cz_karte_von"]) {
             Some(Tab::Maps)
@@ -160,6 +156,10 @@ impl Default for ContestedState {
 }
 
 impl ContestedState {
+    pub(crate) fn show_chart(&mut self, ui: &mut Ui) {
+        self.chart.show(ui, self.chart_place.as_deref());
+    }
+
     pub(crate) fn prepare_chart(&mut self, archive: Option<String>, streamer: bool) {
         self.chart.prepare(archive, streamer);
     }
@@ -458,7 +458,6 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
         }
         Tab::Timers => timers_card(ui, scheme, state, now),
         Tab::Maps => maps_section(ui, scheme, state),
-        Tab::Chart => state.chart.show(ui, state.chart_place.as_deref()),
     }
 }
 
