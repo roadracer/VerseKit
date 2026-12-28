@@ -606,6 +606,8 @@ impl Atlas {
                 "s_atlas_pick_start"
             } else if self.finish.is_none() {
                 "s_atlas_pick_finish"
+            } else if path.len() == 1 {
+                "s_atlas_same_place"
             } else {
                 "s_atlas_no_route"
             }));
@@ -1157,6 +1159,16 @@ mod tests {
     }
 
     #[test]
+    fn star_chart_coincident_endpoints_have_no_leg_but_allow_a_round_trip() {
+        let mut a = atlas();
+        a.start = Some(0);
+        a.finish = Some(0);
+        assert_eq!(a.itinerary(), vec![0]);
+        a.stops = vec![0, 1, 1, 0];
+        assert_eq!(a.itinerary(), vec![0, 1, 0]);
+    }
+
+    #[test]
     fn star_chart_uses_reciprocal_gates_and_never_joins_unrelated_frames() {
         let mut a = atlas();
         a.start = a.logged("Nyx1");
@@ -1171,6 +1183,9 @@ mod tests {
         a.systems.insert("stanton".into());
         a.objects[a.finish.unwrap()].system = "stanton".into();
         assert_eq!(a.itinerary(), vec![a.start.unwrap(), 3, 4, 5, 6, a.finish.unwrap()]);
+        a.stops = vec![3, 3, 4, 5, 6];
+        assert_eq!(a.itinerary(), vec![a.start.unwrap(), 3, 4, 5, 6, a.finish.unwrap()]);
+        a.stops.clear();
         a.objects[6].key = "JumpPoint_Stanton_Pyro_Wrecksite".into();
         assert!(a.itinerary().is_empty());
     }

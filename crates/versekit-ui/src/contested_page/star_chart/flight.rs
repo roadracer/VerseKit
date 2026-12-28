@@ -207,7 +207,10 @@ impl Atlas {
                 return vec![];
             }
             for pair in chain.windows(2) {
-                path.extend(self.detour(pair[0], pair[1]))
+                // A stop can itself be the arrival or departure gate.
+                if pair[0] != pair[1] {
+                    path.extend(self.detour(pair[0], pair[1]));
+                }
             }
             a = dest;
         }
