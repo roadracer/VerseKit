@@ -117,18 +117,21 @@ const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 /// as the last one ended.
 #[derive(Clone)]
 pub(super) struct LogLook<T> {
-    /// The last answer: `None` before the first.
-    found: Arc<Mutex<Option<T>>>,
-    busy: Arc<AtomicBool>,
-    /// Size and time of the log when it was read last.
-    stamp: Arc<Mutex<Option<(u64, std::time::SystemTime)>>>,
-    /// When the last reading started.
-    started: Arc<Mutex<Option<std::time::Instant>>>,
+    state: Arc<Mutex<LogState<T>>>,
+}
+
+struct LogState<T> {
+    source: Option<String>,
+    found: Option<T>,
+    stamp: Stamp,
+    started: Option<std::time::Instant>,
+    busy: bool,
 }
 
 impl<T> Default for LogLook<T> {
     fn default() -> Self {
-        LogLook { found: Arc::default(), busy: Arc::default(), stamp: Arc::default(), started: Arc::default() }
+        let state = LogState { source: None, found: None, stamp: None, started: None, busy: false };
+        Self { state: Arc::new(Mutex::new(state)) }
     }
 }
 
@@ -148,35 +151,39 @@ impl<T: Clone + Send + 'static> LogLook<T> {
     }
 
     fn poll_every(&self, paths: &Paths, read: fn(&Paths) -> T, pause: std::time::Duration) -> Option<T> {
-        let stamp = paths
-            .game_log(None)
+        let source = paths.game_log(None);
+        let stamp = source
+            .as_ref()
             .and_then(|log| std::fs::metadata(log).ok())
             .and_then(|m| Some((m.len(), m.modified().ok()?)));
-        let due = {
-            let mut seen = self.stamp.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut started = self.started.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = *seen != stamp || stamp.is_none();
-            let rested = started.is_none_or(|at| at.elapsed() >= pause);
-            let due = changed && rested && !self.busy.load(Ordering::Acquire);
-            if due {
-                *seen = stamp;
-                *started = Some(std::time::Instant::now());
-            }
-            due
-        };
-        if due && !self.busy.swap(true, Ordering::AcqRel) {
-            let (found, busy, own) = (self.found.clone(), self.busy.clone(), paths.working_copy());
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.source != source {
+            state.source.clone_from(&source);
+            state.found = None;
+            state.stamp = None;
+            state.started = None;
+        }
+        let changed = state.stamp != stamp || stamp.is_none();
+        let rested = state.started.is_none_or(|at| at.elapsed() >= pause);
+        if changed && rested && !state.busy {
+            let (shared, own) = (self.state.clone(), paths.working_copy());
             let started =
                 std::thread::Builder::new().name("uebersicht-spielprotokoll".into()).spawn_with_language(move || {
                     let answer = read(&own);
-                    *found.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
-                    busy.store(false, Ordering::Release);
+                    let mut state = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // The folder may have changed while reading a large log.
+                    if state.source == source {
+                        state.found = Some(answer);
+                    }
+                    state.busy = false;
                 });
-            if started.is_err() {
-                self.busy.store(false, Ordering::Release);
+            if started.is_ok() {
+                state.busy = true;
+                state.stamp = stamp;
+                state.started = Some(std::time::Instant::now());
             }
         }
-        self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        state.found.clone()
     }
 }
 
@@ -1228,6 +1235,26 @@ mod tests {
     }
 
     #[test]
+    fn switching_log_sources_clears_the_answer_even_with_identical_stamps() {
+        let dir = std::env::temp_dir().join(format!("versekit-log-switch-{}", versekit_core::testdir::run_tag()));
+        let paths = Paths::new(super::super::real_data::host_apart(&dir));
+        let look = LogLook::default();
+        let read: fn(&Paths) -> String = |paths| std::fs::read_to_string(paths.game_log(None).unwrap()).unwrap();
+        let time = std::time::SystemTime::now();
+        for name in ["LIVE", "TEST"] {
+            let folder = dir.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let log = folder.join("Game.log");
+            std::fs::write(&log, name).unwrap();
+            std::fs::File::options().write(true).open(log).unwrap().set_modified(time).unwrap();
+            paths.set_given_game(&folder.to_string_lossy(), versekit_core::given::GivenBy::CommandLine);
+            assert_eq!(look.poll(&paths, read), None);
+            assert!(crate::wait_for(|| look.poll(&paths, read).as_deref() == Some(name)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_log_that_keeps_changing_is_read_again_only_after_the_pause() {
         use std::sync::atomic::AtomicUsize;
         static READS: AtomicUsize = AtomicUsize::new(0);
@@ -1244,7 +1271,7 @@ mod tests {
         let look: LogLook<usize> = LogLook::default();
         let read: fn(&Paths) -> usize = |_| READS.fetch_add(1, Ordering::SeqCst) + 1;
         let settled = |look: &LogLook<usize>, pause, want: usize| {
-            crate::wait_for(|| look.poll_every(&paths, read, pause) == Some(want) && !look.busy.load(Ordering::Acquire))
+            crate::wait_for(|| look.poll_every(&paths, read, pause) == Some(want))
         };
         assert!(settled(&look, LOOK_EVERY, 1), "the first reading starts at once");
         // The game writes on: within the pause nothing is read again.

@@ -390,8 +390,10 @@ impl Atlas {
         if let Some(id) = self.aliases.get(&alias) {
             return *id;
         }
-        let name = versekit_core::location::in_game_name(key)?;
-        self.aliases.get(&name.to_ascii_lowercase()).copied().flatten()
+        // The parenthesized label of a generated key is only for display.
+        versekit_core::location::in_game_name(&alias)?;
+        let (id, _) = alias.split_once(" (")?;
+        self.aliases.get(id).copied().flatten()
     }
 
     fn visit_logged(&mut self, i: usize, now: f64) {
@@ -769,6 +771,21 @@ mod tests {
         {"guid":"d","className":"Port","entityName":"PortAlias","name":{"en":"Landing"},"system":"pyro","position":[0,0,0]},
         {"guid":"e","className":"unplaced","name":{"en":"Nyx I"},"system":"nyx","position":null}
         ]}"#).unwrap())
+    }
+
+    #[test]
+    fn star_chart_never_locates_an_unknown_generated_id_by_its_label() {
+        let a = Atlas::new(
+            parse(
+                br#"{"starmapObjects":[
+            {"guid":"a","className":"location_known","name":{"en":"Landing"},"system":"nyx","position":[1,2,3]}
+        ]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(a.logged("Landing"), Some(0));
+        assert_eq!(a.logged("location_other (Landing)"), None);
+        assert_eq!(a.logged("location_known (Another name)"), Some(0));
     }
 
     #[test]
