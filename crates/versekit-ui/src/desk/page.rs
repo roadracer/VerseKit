@@ -1601,7 +1601,11 @@ impl Desk {
             painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
             painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
         }
-        if self.tabs.tab().kind == "flight" && bar.width() >= 840. && !self.factory_grid("flight") {
+        if self.tabs.tab().kind == "flight" && (bar.width() >= 840. || self.focus_view) && !self.factory_grid("flight")
+        {
+            if bar.width() < 700. {
+                metrics.retain(|(key, _, _)| matches!(*key, "speed" | "heading"));
+            }
             metrics.extend([("radarAlt", "", "m"), ("vspeed", "", "m/s")]);
         }
         let width = (bar.width() - if self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / metrics.len() as f32;
@@ -1623,7 +1627,12 @@ impl Desk {
             } else {
                 format!("{v:.0} {unit}")
             };
-            let label = if label.is_empty() { tr(&def(key).name).into_owned() } else { t(label).to_string() };
+            let label = match key {
+                "radarAlt" if bar.width() < 840. => "AGL".into(),
+                "vspeed" if bar.width() < 840. && self.tabs.tab().kind == "flight" => "V/S".into(),
+                _ if label.is_empty() => tr(&def(key).name).into_owned(),
+                _ => t(label).to_string(),
+            };
             let mut size = 21.;
             while size > 10. && wide(&painter, &value, semi(size)) > area.width() - 15. {
                 size -= 1.;

@@ -237,7 +237,8 @@ impl Desk {
             base,
             Stroke::new(1., if lit || q.wait || pressed { tone } else { c.line2 }),
         ));
-        let y = r.top() + 4.;
+        let compact = r.height() < 34.;
+        let y = r.top() + if compact { 2. } else { 4. };
         let x = r.left() + 8.;
         let bright = lit || q.wait || q.moving || pressed;
         p.line_segment([pos2(x, y), pos2(r.right() - 8., y)], Stroke::new(1., c.line2));
@@ -254,7 +255,7 @@ impl Desk {
             );
         }
         // A guarded rocker shows an observed latch only. Transient replies and unknowns stay neutral.
-        let rocker = r.width() >= 168. && def(act).state && !q.off && !q.wait && q.on.is_some();
+        let rocker = r.width() >= 168. && !(compact && hold) && def(act).state && !q.off && !q.wait && q.on.is_some();
         if rocker {
             let slot = Rect::from_center_size(r.right_center() - vec2(23., -2.), vec2(31., 16.));
             p.rect_filled(slot, 2., c.bg);
@@ -280,7 +281,7 @@ impl Desk {
         } else {
             String::new()
         };
-        let two = r.height() >= 34. && (!note.is_empty() || hold);
+        let two = !note.is_empty() || hold;
         let label = tr(if label.is_empty() { &def(act).name } else { label });
         // Keep the command reply on the title line and reserve the lower line for telemetry.
         let (label, note) = if act == "gear" && q.wait {
@@ -291,14 +292,18 @@ impl Desk {
         } else {
             (label.into_owned(), note)
         };
-        let mut size = if r.width() > 150. { 16. } else { 14. };
+        let (mut size, offset, lift, gap) = if compact {
+            (12., 0., 5., 1.)
+        } else {
+            (if r.width() > 150. { 16. } else { 14. }, if pressed { 3. } else { 1. }, 7., 2.)
+        };
         let room = r.width() - left - if rocker { 43. } else { 5. };
         while size > 10. && wide(&p, &label, semi(size)) > room {
             size -= 1.;
         }
-        let a = r.left_center() + vec2(left, if pressed { 3. } else { 1. });
+        let a = r.left_center() + vec2(left, offset);
         let g = paint::line(&p, &label, semi(size), ink, room);
-        p.galley(a - vec2(0., g.size().y / 2. + if two { 7. } else { 0. }), g, ink);
+        p.galley(a - vec2(0., g.size().y / 2. + if two { lift } else { 0. }), g, ink);
         if two {
             let hint = if hold && !q.off && !q.wait {
                 let full = format!("{} · {}", note, tr("Удерживайте"));
@@ -307,7 +312,7 @@ impl Desk {
                 note.clone()
             };
             let g = paint::line(&p, &hint, medium(11.), tone, room);
-            p.galley(a + vec2(0., 2.), g, tone);
+            p.galley(a + vec2(0., gap), g, tone);
         }
         let gesture =
             if hold && !q.off { format!(" · {} 0.7 s", tr("Удерживайте")) } else { String::new() };
