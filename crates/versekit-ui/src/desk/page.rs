@@ -88,6 +88,7 @@ pub(super) struct Env<'a> {
     pub now: f64,
     pub page: Rect,
     pub canvas: Rect,
+    mfd: bool,
     pub cell: (f64, f64),
     pub calm: bool,
     clock: String,
@@ -143,6 +144,8 @@ struct Later {
 
 mod displays;
 
+type Homing = Option<(&'static str, holo::Turned, f64)>;
+
 pub struct Desk {
     pub(crate) header: Option<Rect>,
     focus_view: bool,
@@ -174,9 +177,10 @@ pub struct Desk {
     seat: &'static str,
     drawn: HashMap<String, Drawn>,
     /// A model let go of on its way back: which, from where and since when.
-    homing: Option<(&'static str, holo::Turned, f64)>,
+    homing: Homing,
+    pub(super) display_models: HashMap<String, (draw::Views, Homing)>,
     /// A model was turned in this frame.
-    turned: bool,
+    turned: HashSet<String>,
     hold: Option<Hold>,
     pub(super) pop: Pop,
     pub(super) toast: Option<Toast>,
@@ -237,7 +241,8 @@ impl Desk {
             seat: "",
             drawn: HashMap::new(),
             homing: None,
-            turned: false,
+            display_models: HashMap::new(),
+            turned: HashSet::new(),
             hold: None,
             pop: Pop::None,
             toast: None,
@@ -468,6 +473,22 @@ impl Desk {
 
     /// Works with everything a picture is made from.
     pub(super) fn with_cx<R>(&self, ctx: &Context, env: &Env, mini: bool, work: impl FnOnce(&Cx) -> R) -> R {
+        self.with_views(ctx, env, mini, &self.tabs.tab().vw, work)
+    }
+
+    fn model_views(&self, env: &Env, it: &Item) -> &draw::Views {
+        static RESTING: draw::Views = draw::Views::new();
+        if env.mfd { self.display_models.get(&it.id).map_or(&RESTING, |model| &model.0) } else { &self.tabs.tab().vw }
+    }
+
+    fn with_views<R>(
+        &self,
+        ctx: &Context,
+        env: &Env,
+        mini: bool,
+        views: &draw::Views,
+        work: impl FnOnce(&Cx) -> R,
+    ) -> R {
         let s = self.readings();
         let unavailable = |act: &str| {
             if self.sim.on {
@@ -503,7 +524,7 @@ impl Desk {
             cell: env.cell,
             edit: self.tabs.edit && !mini,
             mini,
-            views: &self.tabs.tab().vw,
+            views,
             model: &model,
             solid: RefCell::default(),
             clock: &env.clock,
@@ -527,6 +548,7 @@ impl Desk {
             now: self.begun.elapsed().as_secs_f64() * 1000.0,
             page,
             canvas,
+            mfd: false,
             cell: (f64::from(canvas.width()) / tab.cols, f64::from(canvas.height()) / tab.rows),
             calm: versekit_core::motion::reduced(),
             clock: clock.split(' ').next_back().unwrap_or_default().into(),
@@ -895,8 +917,9 @@ impl Desk {
                     && old.edit == edit
             });
             if !fresh {
-                let (svg, model) =
-                    self.with_cx(&ctx, env, false, |cx| (cx.render(&now, size.0, size.1), cx.solid.take()));
+                let (svg, model) = self.with_views(&ctx, env, false, self.model_views(env, it), |cx| {
+                    (cx.render(&now, size.0, size.1), cx.solid.take())
+                });
                 let (back, front) = match svg.split_once(CUT) {
                     Some((back, front)) if matches!(kind, "holo" | "figure") => (back.to_string(), front.to_string()),
                     _ => (svg, String::new()),
@@ -1069,7 +1092,7 @@ impl Desk {
             (i.pointer.primary_pressed(), i.pointer.primary_down(), fresh, key_down)
         });
         let by_pointer = response.is_pointer_button_down_on() && down && pointer;
-        let focused = response.has_focus();
+        let focused = response.has_focus() && focus_visible(ui, &response);
         if hold {
             let ours = self.hold.as_ref().filter(|hold| hold.id == spot.id).map(|hold| (hold.since, hold.keyboard));
             match ours {
@@ -1119,49 +1142,50 @@ impl Desk {
             WidgetInfo::labeled(Role::Canvas, true, tr(name))
         });
         let kind = if it.def().kind == "figure" || !self.readings().in_ship() { draw::FIGURE } else { draw::HOLO };
-        let by = |desk: &mut Desk, dx: f64, dy: f64, dz: f64| {
-            let views = &mut desk.tabs.tab_mut().vw;
+        let (views, homing) = if env.mfd {
+            let model = self.display_models.entry(it.id.clone()).or_default();
+            (&mut model.0, &mut model.1)
+        } else {
+            (&mut self.tabs.tab_mut().vw, &mut self.homing)
+        };
+        let by = |views: &mut draw::Views, dx: f64, dy: f64, dz: f64| {
             let now = views.get(kind).copied().unwrap_or_else(|| home(kind));
             views.insert(kind.into(), turn(&now, dx, dy, dz));
-            desk.turned = true;
         };
-        // On the way back to how it stands by itself.
-        let back = |desk: &mut Desk| {
-            let view = desk.tabs.tab().vw.get(kind).copied();
-            desk.homing = view.map(|view| (kind, view, env.now));
-        };
+        let back = |views: &draw::Views| views.get(kind).copied().map(|view| (kind, view, env.now));
+        let before = views.get(kind).copied();
         // Slower than the picture is drawn, the model would jump: only its picture is due, not its fading in.
         let since = self.drawn.get(&it.id).map(|old| old.since);
-        if response.drag_started() || response.clicked() {
+        let visible = focus_visible(ui, &response);
+        if response.drag_started() || (visible && response.clicked()) {
             response.request_focus();
-            self.homing = None;
+            *homing = None;
         }
         if response.dragged_by(PointerButton::Primary) {
             let moved = response.drag_delta() / 170.0;
             if moved != Vec2::ZERO {
                 let (dx, dy) = (f64::from(moved.x), f64::from(moved.y));
-                if ui.input(|i| i.modifiers.shift) { by(self, 0.0, 0.0, dx) } else { by(self, dx, dy, 0.0) }
+                if ui.input(|i| i.modifiers.shift) { by(views, 0.0, 0.0, dx) } else { by(views, dx, dy, 0.0) }
             }
         }
         // Let go of, the model turns back to how it stands by itself.
         if response.drag_stopped() || response.double_clicked() {
-            back(self);
+            *homing = back(views);
         }
-        if let Some((_, from, begun)) = self.homing.filter(|(of, ..)| *of == kind) {
+        if let Some((_, from, begun)) = homing.filter(|(of, ..)| *of == kind) {
             let part = if versekit_core::motion::wished() { 1.0 } else { (env.now - begun) / HOMING };
             if part >= 1.0 {
-                self.homing = None;
-                self.tabs.tab_mut().vw.remove(kind);
+                *homing = None;
+                views.remove(kind);
             } else {
                 // Sets off and arrives gently.
                 let part = part * part * (3.0 - 2.0 * part);
                 let view = holo::toward(&from, &holo::resting(kind, env.now, env.calm), part);
-                self.tabs.tab_mut().vw.insert(kind.into(), view);
+                views.insert(kind.into(), view);
             }
-            self.turned = true;
             ui.ctx().request_repaint();
         }
-        if response.has_focus() {
+        if response.has_focus() && visible {
             let filter = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
             let step = 0.13;
@@ -1174,12 +1198,12 @@ impl Desk {
                 (Key::E, [0.0, 0.0, step]),
             ] {
                 if ui.input(|i| i.key_pressed(key)) {
-                    self.homing = None;
-                    by(self, dx, dy, dz);
+                    *homing = None;
+                    by(views, dx, dy, dz);
                 }
             }
             if ui.input(|i| i.key_pressed(Key::Home)) {
-                back(self);
+                *homing = back(views);
             }
         }
         let over = ui.ctx().pointer_latest_pos().is_some_and(|at| rect.contains(at)) && response.contains_pointer();
@@ -1189,7 +1213,7 @@ impl Desk {
         }
         let shown = ui.ctx().animate_bool_with_time(id.with("bar"), over || response.has_focus(), 0.15);
         if shown > 0.0 {
-            let turned = self.tabs.tab().vw.contains_key(kind);
+            let turned = views.contains_key(kind);
             let roll = std::f64::consts::PI / 12.0;
             let mut list = vec![("Крен влево", paint::UNDO, -roll), ("Крен вправо", paint::REDO, roll)];
             if turned {
@@ -1202,18 +1226,18 @@ impl Desk {
                 let ground = if button.hovered() { env.tints.sel2 } else { env.tints.sel };
                 paint::frame(ui.painter(), place, 6.0, ground.gamma_multiply(shown), Stroke::NONE);
                 symbol(ui.painter(), place.center(), icon, 16.0, env.tints.text.gamma_multiply(shown));
-                if button.on_hover_text(tr(name)).clicked() {
+                if focus_visible(ui, &button) && button.on_hover_text(tr(name)).clicked() {
                     if roll == 0.0 {
-                        back(self);
+                        *homing = back(views);
                     } else {
-                        self.homing = None;
-                        by(self, 0.0, 0.0, roll);
+                        *homing = None;
+                        by(views, 0.0, 0.0, roll);
                     }
                 }
                 at.x += 34.0;
             }
         }
-        if std::mem::take(&mut self.turned) || !self.drawn.contains_key(&it.id) {
+        if self.turned.remove(&it.id) || before != views.get(kind).copied() || !self.drawn.contains_key(&it.id) {
             self.redraw(ui.ctx(), env, it, since);
             ui.ctx().request_repaint();
         }
@@ -1222,7 +1246,9 @@ impl Desk {
     /// Makes the picture of `it` anew within the frame.
     fn redraw(&mut self, ctx: &Context, env: &Env, it: &Item, since: Option<f64>) {
         let size = self.inner(env, it);
-        let (svg, solid) = self.with_cx(ctx, env, false, |cx| (cx.render(it, size.0, size.1), cx.solid.take()));
+        let (svg, solid) = self.with_views(ctx, env, false, self.model_views(env, it), |cx| {
+            (cx.render(it, size.0, size.1), cx.solid.take())
+        });
         let since = since.unwrap_or(env.now);
         // Only the model follows every movement; the platform under it comes after, it takes as long to draw.
         let every = if versekit_core::motion::light() { 160.0 } else { 48.0 };
@@ -1232,7 +1258,7 @@ impl Desk {
         {
             (old.solid, old.since) = (solid, since);
             // Still due when the turning ends within that time.
-            self.turned = true;
+            self.turned.insert(it.id.clone());
             return;
         }
         let (back, front) = svg.split_once(CUT).map_or((svg.clone(), String::new()), |(a, b)| (a.into(), b.into()));
@@ -1819,6 +1845,14 @@ fn fill(painter: &Painter, points: &[Pos2], color: Color32) {
     if points.len() > 2 {
         painter.add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
     }
+}
+
+/// Scrolling may take several frames. Ignore keyboard activation until the control is visible.
+fn focus_visible(ui: &Ui, response: &Response) -> bool {
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me(None);
+    }
+    ui.clip_rect().contains(response.rect.center())
 }
 
 /// Whether the click of this frame came from the keyboard.

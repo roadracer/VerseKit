@@ -398,6 +398,61 @@ fn mfd_weapon_switch_sends_its_own_action_after_zoom() {
 }
 
 #[test]
+fn mfd_models_turn_and_return_independently() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(1, "landing".into());
+    let mut drill = of(desk);
+    for (index, direction) in [(0, Key::ArrowRight), (1, Key::ArrowLeft)] {
+        drill
+            .query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Модель.")))
+            .nth(index)
+            .unwrap()
+            .focus();
+        drill.run_steps(2);
+        key(&mut drill, direction, true, false);
+        key(&mut drill, direction, false, false);
+    }
+    let models = &drill.state().desk.display_models;
+    let first = models["display-0-holo"].0.clone();
+    assert!(!first.is_empty());
+    assert!(!models["display-1-holo"].0.is_empty());
+    assert_ne!(first, models["display-1-holo"].0);
+    key(&mut drill, Key::Home, true, false);
+    key(&mut drill, Key::Home, false, false);
+    pass(&mut drill, 0.6);
+    let desk = &drill.state().desk;
+    assert_eq!(desk.display_models["display-0-holo"].0, first);
+    assert!(desk.display_models["display-1-holo"].0.is_empty());
+    assert!(desk.tabs.tab().vw.is_empty());
+}
+
+#[test]
+fn mfd_hidden_action_scrolls_into_view_before_activation() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(3, "landing".into());
+    let mut drill = of(desk);
+    drill.set_size(vec2(500., 700.));
+    pass(&mut drill, 0.4);
+    let label = def("gear").said();
+    let gear_y = |drill: &Drill| {
+        drill.query_all_by_label(label).map(|node| node.rect().center().y).max_by(f32::total_cmp).unwrap()
+    };
+    assert!(gear_y(&drill) > 700., "gear at {} / {:?}", gear_y(&drill), drill.state().desk.tabs.tab().kind);
+    drill.query_all_by_label(label).max_by_key(|node| node.rect().center().y as i32).unwrap().focus();
+    key(&mut drill, Key::Enter, true, false);
+    key(&mut drill, Key::Enter, false, false);
+    assert!(sent(&drill).is_empty());
+    drill.run_steps(30);
+    assert!((0.0..660.0).contains(&gear_y(&drill)), "gear at {}", gear_y(&drill));
+    key(&mut drill, Key::Enter, true, false);
+    assert_eq!(sent(&drill), ["gear"]);
+}
+
+#[test]
 fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();

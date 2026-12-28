@@ -57,7 +57,7 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
         size -= 1.0;
     }
     painter.text(rect.center(), Align2::CENTER_CENTER, label, semi(size), if active { c.text } else { c.acc });
-    response.clicked()
+    focus_visible(ui, &response) && response.clicked()
 }
 
 fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, groups: &[(f32, &[&str])]) {
@@ -174,7 +174,9 @@ impl Desk {
                 rows(&mut items, slot, body, content(page));
                 frames.push((frame.translate(grid.min.to_vec2()), page));
             }
+            env.mfd = true;
             self.canvas(ui, env, fast, party, items);
+            env.mfd = false;
             for (slot, (frame, page)) in frames.into_iter().enumerate() {
                 ui.painter().rect_stroke(frame, 6., Stroke::new(1., env.tints.line2), StrokeKind::Inside);
                 let inner = frame.shrink(6.);
