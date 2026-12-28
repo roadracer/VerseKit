@@ -559,7 +559,7 @@ fn mfd_menu_escape_and_drag_do_not_activate_power_controls() {
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
     desk.tabs.choose(at);
     let mut drill = of(desk);
-    click_on(&mut drill, &format!("{}  ▾", versekit_core::language::t("tm_g_energie")));
+    click_on(&mut drill, &versekit_core::language::t("tm_g_energie"));
     assert!(drill.query_all_by_label(def("power").said()).next().is_none());
     key(&mut drill, Key::Escape, true, false);
     key(&mut drill, Key::Escape, false, false);
@@ -581,7 +581,10 @@ fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
     let mut drill = of(desk);
     let max = middle(&drill, "eSX");
     down(&mut drill, max);
-    drill.hover_at(max + vec2(0., 16.));
+    drill.hover_at(max + vec2(0., 7.));
+    pass(&mut drill, 0.7);
+    assert!(sent(&drill).is_empty());
+    drill.hover_at(max);
     pass(&mut drill, 0.9);
     drill.drop_at(max);
     drill.run_steps(2);
