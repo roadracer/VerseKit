@@ -93,6 +93,9 @@ pub struct Saved {
     /// The menu of the window is folded to its symbols.
     #[serde(default)]
     pub min: bool,
+    /// Optional so older layouts and unknown display names keep their original tabs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub displays: BTreeMap<usize, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,7 +149,16 @@ pub struct Tabs {
 impl Tabs {
     /// The tabs as shipped.
     pub fn shipped(follow: bool) -> Tabs {
-        let saved = Saved { v: VERSION, tabs: Vec::new(), at: 0, snap: 1.0, fx: full(), auto: follow, min: false };
+        let saved = Saved {
+            v: VERSION,
+            tabs: Vec::new(),
+            at: 0,
+            snap: 1.0,
+            fx: full(),
+            auto: follow,
+            displays: BTreeMap::new(),
+            min: false,
+        };
         let mut tabs = Tabs::with(saved);
         tabs.saved.tabs = SHIPPED.iter().map(|kind| tabs.fresh(kind)).collect();
         tabs

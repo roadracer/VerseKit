@@ -386,7 +386,11 @@ fn mfd_weapon_switch_sends_its_own_action_after_zoom() {
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
     desk.tabs.choose(at);
     let mut drill = of(desk);
-    click_on(&mut drill, &versekit_core::language::t("tm_g_waffen"));
+    let label = versekit_core::language::t("tm_g_waffen");
+    let tab =
+        drill.query_all_by_label(&label).map(|node| node.rect().center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    click(&mut drill, tab);
+    assert_eq!(drill.state().desk.tabs.saved.displays.get(&2).map(String::as_str), Some("weapons"));
     pass(&mut drill, 0.4);
     let at = middle(&drill, "stagger");
     click(&mut drill, at);
@@ -399,21 +403,24 @@ fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing(
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
     desk.tabs.choose(at);
     let mut drill = of(desk);
-    let saved = drill.state().desk.tabs.text();
-    for size in [vec2(1280.0, 720.0), vec2(840.0, 640.0)] {
+    let original = drill.state().desk.tabs.saved.tabs.clone();
+    click_on(&mut drill, "HUD");
+    click_on(&mut drill, "›");
+    let saved = &drill.state().desk.tabs.saved;
+    assert_eq!(saved.displays[&0], "energy");
+    assert_eq!(saved.displays[&2], "hud");
+    assert_eq!(saved.displays.len(), 2);
+    let restored = Desk::new(Some(&drill.state().desk.text()), false);
+    assert_eq!(restored.tabs.saved.displays, saved.displays);
+    for size in [vec2(1280.0, 720.0), vec2(840.0, 640.0), vec2(500.0, 700.0)] {
         drill.set_size(size);
         drill.run_steps(3);
-        click_on(&mut drill, "HUD");
-        assert_eq!(drill.state().desk.tabs.text(), saved);
-        for key in ["tm_g_flug", "tm_g_waffen", "tm_g_energie", "s_wn_f_alle"] {
-            click_on(&mut drill, &versekit_core::language::t(key));
-            assert_eq!(drill.state().desk.tabs.text(), saved);
-        }
+        assert_eq!(drill.state().desk.tabs.saved.tabs, original);
     }
-    click_on(&mut drill, &versekit_core::language::t("tm_g_energie"));
+    click_on(&mut drill, &versekit_core::language::t("s_wn_f_alle"));
     drill.state_mut().desk.set_edit(true);
     drill.run_steps(3);
-    assert_eq!(drill.state().desk.tabs.text(), saved);
+    assert_eq!(drill.state().desk.tabs.saved.tabs, original);
     assert!(sent(&drill).is_empty());
 }
 

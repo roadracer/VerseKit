@@ -141,99 +141,12 @@ struct Later {
     asked: bool,
 }
 
-/// A temporary viewport on the existing MFD. Never serialized or used by the editor.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Mfd {
-    #[default]
-    All,
-    Flight,
-    Weapons,
-    Hud,
-    Energy,
-    Game,
-}
-
-impl Mfd {
-    const VIEWS: [Self; 6] = [Self::Flight, Self::Weapons, Self::Hud, Self::Energy, Self::Game, Self::All];
-
-    fn panel_width(self, available: f32) -> f32 {
-        available.min(if self == Self::Energy { 760.0 } else { 1150.0 })
-    }
-
-    fn arrange_controls(self, shown: &mut [Item]) {
-        // A custom layout may put buttons before the first block, or repeat blocks.
-        // Allocate each switch stack before placing any independent button below it.
-        let mut bottom = 0.0;
-        for it in shown.iter_mut().filter(|it| it.def().kind == "switches") {
-            let height = 0.7 + it.def().acts.len() as f64 * 0.84;
-            (it.x, it.y, it.w, it.h) = (0.0, bottom, 1.0, height);
-            bottom += height;
-        }
-        for (i, it) in shown.iter_mut().filter(|it| it.def().kind != "switches").enumerate() {
-            let (col, row) = match self {
-                Self::Game => ((i % 2) as f64, (i / 2) as f64 * 1.35),
-                Self::Weapons | Self::Hud => (0.0, bottom + i as f64 * 1.35),
-                _ => (1.0, i as f64 * 1.35),
-            };
-            (it.x, it.y, it.w, it.h) = (col, row, 1.0, 1.35);
-        }
-    }
-
-    fn includes(self, item: &Item) -> bool {
-        match self {
-            Self::All => true,
-            Self::Flight => {
-                !Self::Hud.includes(item) && item.def().cat == "flight"
-                    || matches!(item.t.as_str(), "gear" | "doors" | "locks" | "docking" | "atc")
-            }
-            Self::Hud => matches!(item.t.as_str(), "setView" | "lights" | "lightamp" | "hud"),
-            Self::Weapons => item.def().cat == "combat" && !Self::Energy.includes(item),
-            Self::Energy => {
-                matches!(item.t.as_str(), "eW" | "eS" | "eT" | "pwr" | "power" | "ready" | "systems")
-                    || item.t.starts_with("eW")
-                    || item.t.starts_with("eS")
-                    || item.t.starts_with("eT")
-            }
-            Self::Game => item.def().cat == "mfd",
-        }
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::All => t("s_wn_f_alle"),
-            Self::Flight => t("tm_g_flug"),
-            Self::Weapons => t("tm_g_waffen"),
-            Self::Hud => "HUD".into(),
-            Self::Energy => t("tm_g_energie"),
-            Self::Game if versekit_core::language::current() == versekit_core::language::Lang::De => {
-                "Spiel-MFDs".into()
-            }
-            Self::Game => tr("Игровые MFD").into_owned(),
-        }
-    }
-}
-
-#[test]
-fn mfd_repeated_switch_blocks_leave_clear_button_targets() {
-    let desk = Desk::new(None, false);
-    let mut tabs = desk.tabs;
-    let at = tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
-    tabs.choose(at);
-    for (view, block) in [(Mfd::Weapons, "setGun"), (Mfd::Hud, "setView")] {
-        let find = |name: &str| tabs.list().iter().find(|it| it.t == name).unwrap().clone();
-        let mut items = [find("modeGuns"), find(block), find(block), find("modeFly")];
-        view.arrange_controls(&mut items);
-        assert!(items[0].y >= items[2].y + items[2].h);
-        for (i, item) in items.iter().enumerate() {
-            assert!(items[..i].iter().all(|other| !Room::of(item).hits(Room::of(other))));
-        }
-    }
-}
+mod displays;
 
 pub struct Desk {
     pub(crate) header: Option<Rect>,
     focus_view: bool,
-    mfd: Mfd,
+    full_panel: bool,
     pub tabs: Tabs,
     pub(super) sim: Sim,
     /// In the simulator: as if the game had started meanwhile.
@@ -301,7 +214,7 @@ impl Desk {
             tabs: Tabs::read(saved, follow),
             header: None,
             focus_view: false,
-            mfd: Mfd::All,
+            full_panel: false,
             sim: Sim::default(),
             game_shown: false,
             live: Live::default(),
@@ -634,12 +547,12 @@ impl Desk {
         {
             self.summary(ui, &mut env);
         }
-        let items = self.mfd_view(
-            ui,
-            &mut env,
-            versekit_core::theme::by_id(feed.scheme).unwrap_or_else(versekit_core::theme::current),
-        );
-        self.canvas(ui, &env, fast, party, items);
+        if self.tabs.tab().kind == "panel" && !self.tabs.edit && env.canvas.height() > 150.0 {
+            self.displays(ui, &mut env, fast, party);
+        } else {
+            let items = self.layout_items(&mut env);
+            self.canvas(ui, &env, fast, party, items);
+        }
         if let Some(bar) = header {
             let mut title = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("modes"));
             title.set_clip_rect(bar);
@@ -803,7 +716,7 @@ impl Desk {
             self.tabs.tab_mut().vw.remove(kind);
         }
         if self.tabs.choose(at) {
-            self.mfd = if self.tabs.tab().kind == "panel" { Mfd::Flight } else { Mfd::All };
+            self.full_panel = false;
             if self.sim.on
                 && self.tabs.tab().kind == "party"
                 && self.sim.scene().id != "party"
@@ -821,7 +734,7 @@ impl Desk {
     }
 
     pub(super) fn set_edit(&mut self, on: bool) {
-        self.mfd = Mfd::All;
+        self.full_panel = false;
         self.tabs.set_edit(on);
         self.pop = Pop::None;
         self.drag = Drag::None;
@@ -928,86 +841,11 @@ impl Desk {
 
     // The elements.
 
-    fn mfd_view(&mut self, ui: &mut Ui, env: &mut Env, scheme: &Scheme) -> Vec<Item> {
+    fn layout_items(&self, env: &mut Env) -> Vec<Item> {
         let tab = self.tabs.tab();
-        let items = self.tabs.list();
-        let mut cols = tab.cols;
-        let mut rows = tab.rows;
-        if tab.kind == "panel" && !self.tabs.edit && env.canvas.height() > 90.0 {
-            let width = self.mfd.panel_width(env.canvas.width());
-            let large = width >= 750.0;
-            let bar = Rect::from_min_size(
-                pos2(env.canvas.center().x - width / 2.0, env.canvas.top()),
-                vec2(width, if large { 40.0 } else { 32.0 }),
-            );
-            let mut row = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("mfd-view")
-                    .max_rect(bar)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            row.spacing_mut().item_spacing.x = 2.0;
-            let size = if large { widgets::TabSize::Page } else { widgets::TabSize::Small };
-            let views: Vec<_> =
-                Mfd::VIEWS.into_iter().filter(|v| *v == Mfd::All || items.iter().any(|it| v.includes(it))).collect();
-            if !views.contains(&self.mfd) {
-                self.mfd = Mfd::All;
-            }
-            let width = (bar.width() / views.len() as f32 - 2.0).clamp(1.0, 155.0);
-            for view in views {
-                let name = view.label();
-                if widgets::tab_in(&mut row, scheme, view == self.mfd, &name, size, width).on_hover_text(name).clicked()
-                {
-                    self.mfd = view;
-                    self.hold = None;
-                    self.quiet = env.now + 250.0;
-                }
-            }
-            env.canvas.min.y = bar.bottom();
-        } else {
-            self.mfd = Mfd::All;
-        }
-        let mut shown: Vec<_> = items.iter().filter(|it| self.mfd.includes(it)).cloned().collect();
-        if self.mfd != Mfd::All {
-            // Keep the side instruments fixed. Only reflow copies, never the saved layout.
-            let side = !matches!(self.mfd, Mfd::Energy) && env.canvas.width() >= 540.0;
-            let panel_width = self.mfd.panel_width(env.canvas.width());
-            let panel_height = env.canvas.height().min(610.0);
-            env.canvas = Rect::from_min_size(
-                pos2(env.canvas.center().x - panel_width / 2.0, env.canvas.top() + 6.0),
-                vec2(panel_width, panel_height - 6.0),
-            );
-            cols = if side { 3.0 } else { 2.0 };
-            rows = 12.0;
-            let single = matches!(self.mfd, Mfd::Weapons | Mfd::Hud);
-            self.mfd.arrange_controls(&mut shown);
-            if single {
-                for (i, key) in
-                    ["gear", "vtol", "doors", "locks", "power", "ready", "modeFly", "modeQt"].iter().enumerate()
-                {
-                    if let Some(mut item) = items.iter().find(|it| it.t == *key).cloned() {
-                        (item.x, item.y, item.w, item.h) = (1.0, i as f64 * 1.5, 1.0, 1.5);
-                        shown.push(item);
-                    }
-                }
-            }
-            if self.mfd == Mfd::Energy {
-                let n = shown.len().div_ceil(2).max(1);
-                for (i, it) in shown.iter_mut().enumerate() {
-                    (it.x, it.y, it.w, it.h) = ((i / n) as f64, (i % n) as f64 * 2.0, 1.0, 2.0);
-                }
-                rows = (n * 2) as f64;
-            } else if side {
-                for (i, key) in ["shields", "hull", "pwr", "eW", "eS", "eT"].iter().enumerate() {
-                    if let Some(mut item) = items.iter().find(|it| it.t == *key).cloned() {
-                        (item.x, item.y, item.w, item.h) =
-                            (2.0, [0., 1.5, 3., 7.5, 9., 10.5][i], 1.0, [1.5, 1.5, 4.5, 1.5, 1.5, 1.5][i]);
-                        shown.push(item);
-                    }
-                }
-            }
-            rows = shown.iter().map(|it| it.y + it.h).fold(rows, f64::max);
-        } else if self.focus_view
+        let mut shown = self.tabs.list().to_vec();
+        let (mut cols, mut rows) = (tab.cols, tab.rows);
+        if self.focus_view
             && !self.tabs.edit
             && matches!(tab.kind.as_str(), "foot" | "flight")
             && let Some(main) = shown.iter().find(|it| matches!(it.t.as_str(), "holo" | "figure")).cloned()
@@ -1526,6 +1364,17 @@ impl Desk {
         };
         let bar = Rect::from_min_size(env.canvas.min, vec2(env.canvas.width(), 52.0));
         env.canvas.min.y += 56.0;
+        let mut bar = bar;
+        if self.tabs.tab().kind == "panel" {
+            let ship = Rect::from_min_size(bar.min, vec2(bar.width() * 0.245, bar.height()));
+            bar.min.x = ship.right() + 4.0;
+            let painter = ui.painter_at(ship);
+            painter.rect_filled(ship, 3.0, env.tints.hov);
+            let name = &self.readings().ship_name;
+            let text = if self.on() && self.readings().link && !name.is_empty() { name.as_str() } else { "—" };
+            painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
+            painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
+        }
         let width = (bar.width() - if foot || self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / 4.0;
         for (i, (key, label, unit)) in metrics.into_iter().enumerate() {
             let pos = bar.min + vec2(width * i as f32, 0.0);
