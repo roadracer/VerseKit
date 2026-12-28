@@ -5486,6 +5486,9 @@ impl SamplePage {
     /// The version the head button and the update bar name: on real data the one on offer in the remembered list
     /// of releases, else the one an embedding program named (the sample page names a made-up one).
     fn update_name(&self) -> String {
+        if let Some(version) = self.hobokit_update.version() {
+            return version;
+        }
         match self.updates.newer() {
             Some(newer) if self.real() => newer.to_string(),
             _ => self.update_version.clone(),
@@ -5567,6 +5570,20 @@ impl SamplePage {
         self.updates = update_page::UpdateUi::manual(&versekit_core::edition::hobokit_version(), url);
     }
 
+    pub fn check_hobokit_updates(
+        &mut self,
+        ctx: &egui::Context,
+        check: Option<
+            impl FnOnce() -> Result<
+                Option<versekit_core::hobokit_release::Release>,
+                versekit_core::hobokit_release::ReleaseError,
+            > + Send
+            + 'static,
+        >,
+    ) {
+        self.hobokit_update.startup(ctx, check);
+    }
+
     pub fn use_hobokit_updates(
         &mut self,
         install: fn(
@@ -5609,6 +5626,7 @@ impl SamplePage {
     /// What updating does every frame on real data: the list of releases is read again now and then, the fetching
     /// tells its sentences, and the question stands over the window.
     fn update_frame(&mut self, ctx: &egui::Context, scheme: &Scheme) {
+        self.hobokit_update.poll();
         let Some(store) = &self.store else { return };
         let now = ctx.input(|i| i.time);
         let stage = self.update_stage();
@@ -6161,6 +6179,10 @@ impl SamplePage {
                     urgent: days.is_some(),
                 };
                 match settings::update_bar(&mut page, scheme, &texts) {
+                    Some(_) if self.hobokit_update.version().is_some() => {
+                        self.page = "hf_ueber".into();
+                        self.usage_route = Some("sprung");
+                    }
                     Some(settings::UpdateChoice::Update) if self.real() => {
                         let now = page.input(|i| i.time);
                         self.ask_update(now);

@@ -59,6 +59,7 @@ struct MainWindow {
     /// This is the start of a program that was not set up: the window opened with the assistant and the
     /// overlay follows its end. The copy of the data the run works on, to pass on to the overlay.
     first_start: Option<Option<String>>,
+    assistant_release: bool,
     /// The copy of the data the run works on, to start the program anew on it.
     data: Option<String>,
     /// A restore asked for the program to start anew: the helper is at work until this is set.
@@ -409,7 +410,16 @@ impl eframe::App for MainWindow {
             // assistant, as 4.12 does.
             if end.finished || self.page.is_set_up() {
                 versekit_overlay::release_startup_instance();
-                start_overlay(data.as_deref(), false);
+                let session = (self.assistant_release && end.finished && end.overview)
+                    .then(crate::startup_release::new_id)
+                    .flatten();
+                start_overlay(data.as_deref(), false, session);
+                if self.assistant_release && end.finished && end.overview {
+                    self.page.check_hobokit_updates(
+                        ui.ctx(),
+                        session.map(|id| move || crate::startup_release::after_setup(id)),
+                    );
+                }
             }
             if end.finished && end.overview {
                 // The window stays: what it would have started on its own at the beginning starts now.
@@ -436,9 +446,13 @@ fn end_for_update(handed_over: bool, find: impl Fn() -> Option<isize>, close: im
 }
 
 /// Starts the overlay as a program of its own: this file, with the copy of the data ([`overlay_args`]).
-fn start_overlay(data: Option<&str>, reopen: bool) {
+fn start_overlay(data: Option<&str>, reopen: bool, release: Option<u128>) {
     let Ok(program) = std::env::current_exe() else { return };
-    let _ = std::process::Command::new(program).args(overlay_args(data, reopen)).spawn();
+    let mut args = overlay_args(data, reopen);
+    if let Some(id) = release {
+        args.push(crate::startup_release::argument(id));
+    }
+    let _ = std::process::Command::new(program).args(args).spawn();
 }
 
 /// The command line of the overlay this window starts: the mark that this window started it (it should not hand
@@ -471,7 +485,7 @@ fn restart(data: Option<String>, reopen: bool) -> Arc<AtomicBool> {
             |hwnd| {
                 window_signal::close_window(hwnd);
             },
-            || start_overlay(data.as_deref(), reopen),
+            || start_overlay(data.as_deref(), reopen, None),
             // At most ten seconds for it to go; then a moment for its process to end and give up the mutex.
             (Duration::from_millis(250), 40, Duration::from_millis(1500)),
         );
@@ -647,12 +661,20 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     let mut options = native_options(viewport);
     keep_place(&mut options, placing.is_some());
     trail::step("Hauptfenster wird gebaut");
+    let assistant_release = first_start.is_some()
+        && own
+        && crate::startup_release::supported()
+        && versekit_core::edition::MANUAL_RELEASE_PAGE.is_some();
+    let session = crate::startup_release::session(args);
     let ended = versekit_ui::renderer::run_native(
         "versekit",
         options,
         versekit_ui::renderer::Look::Opaque,
         Box::new(move |cc| {
             versekit_ui::install(&cc.egui_ctx);
+            if own && crate::startup_release::supported() && !assistant_release {
+                page.check_hobokit_updates(&cc.egui_ctx, session.map(|id| move || crate::startup_release::read(id)));
+            }
             // The overlay finds this window as the main window.
             let signals = MainSignals::serve(cc, &cc.egui_ctx);
             let hwnd = versekit_ui::sample::system_handle(cc);
@@ -666,6 +688,7 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
                 running: false,
                 signals,
                 first_start,
+                assistant_release,
                 data: root,
                 restarting: None,
                 ending: false,
@@ -684,7 +707,7 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
 
 /// A copy or an externally selected profile cannot send reports or update the installed program.
 fn uses_own_profile(args: &[String], custom_home: bool) -> bool {
-    data_folder(args).is_none() && !custom_home
+    data_folder(args).is_none() && !custom_home && !args.iter().any(|arg| arg == "--probe")
 }
 
 #[cfg(test)]
@@ -972,6 +995,7 @@ mod tests {
     /// The window's own start line by line: the copy of the data comes from its switches, as `run` reads them.
     #[test]
     fn the_window_of_a_copy_sends_no_report_and_touches_nothing_of_the_player() {
+        assert!(!uses_own_profile(&["--probe".into()], false));
         assert!(uses_own_profile(&["--hauptfenster".to_string()], false));
         assert!(!uses_own_profile(&crate::main_window_args(Some("C:/kopie")), false));
         assert!(!uses_own_profile(&["--hauptfenster".to_string()], true));

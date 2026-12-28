@@ -37,6 +37,7 @@ mod hang_window;
 mod hobokit_install;
 mod learn_window;
 mod main_window;
+mod startup_release;
 mod updates;
 
 use first_backup_window::Gate;
@@ -405,6 +406,13 @@ fn main() -> eframe::Result {
         overlay.main_program = Some(own);
         overlay.main_args = main_window_args(overlay.data.as_deref());
     }
+    // The overlay owns the single check even when no main window is wanted.
+    let _release = if own_run && !upstream_updates && startup_release::supported() {
+        let inherited = if by_main_window { startup_release::session(&args_for_edition) } else { None };
+        startup_release::start(&mut overlay.main_args, inherited, versekit_core::hobokit_release::check)
+    } else {
+        None
+    };
     let ended = versekit_overlay::run(overlay);
     // The steps of counting still pending are done before the process ends, for a limited time.
     versekit_core::usage::finish(versekit_core::usage::FINISH_WAIT);

@@ -6,11 +6,13 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import http.server
 import ipaddress
 import json
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +21,7 @@ import time
 import unicodedata
 import urllib.request
 
+TICKETS = "/api/hobokit/v2/issues"
 ROUTE = "/api/hobokit/v1/issues"
 ISSUES = "https://api.github.com/repos/roadracer/VerseKit/issues"
 TITLE = "HoboKit bug report"
@@ -102,9 +105,9 @@ class GitHub:
         self.key_file = key_file
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def post(self, url, credentials, data, status):
+    def request(self, url, credentials, data=None, status=200):
         request = urllib.request.Request(
-            url, method="POST", data=json_bytes(data),
+            url, data=json_bytes(data) if data is not None else None,
             headers={
                 "Authorization": f"Bearer {credentials}",
                 "Accept": "application/vnd.github+json",
@@ -114,8 +117,8 @@ class GitHub:
             },
         )
         with self.http.open(request, timeout=8) as response:
-            raw = response.read(65_537)
-            if response.status != status or len(raw) > 65_536:
+            raw = response.read(4_194_305)
+            if response.status != status or len(raw) > 4_194_304:
                 raise ValueError("unexpected GitHub response")
             return json.loads(raw)
 
@@ -131,7 +134,7 @@ class GitHub:
             input=message, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
         )
         jwt = (message + b"." + b64(signed.stdout)).decode("ascii")
-        token = self.post(
+        token = self.request(
             self.token_url, jwt, {"repositories": ["VerseKit"], "permissions": {"issues": "write"}}, 201
         )["token"]
         if not isinstance(token, str) or not token.isascii() or not token.isprintable():
@@ -139,10 +142,71 @@ class GitHub:
         return token
 
     def create_issue(self, token, title, body):
-        number = self.post(ISSUES, token, {"title": title, "body": body, "labels": ["bug"]}, 201)["number"]
+        number = self.request(ISSUES, token, {"title": title, "body": body, "labels": ["bug"]}, 201)["number"]
         if type(number) is not int or not 0 < number <= 2**32 - 1:
             raise ValueError("invalid GitHub issue number")
         return number
+
+
+    def issue(self, token, number):
+        issue = self.request(f"{ISSUES}/{number}", token)
+        if issue["number"] != number or "pull_request" in issue:
+            raise ValueError("unexpected issue")
+        return issue
+
+    def comments(self, token, number, page):
+        return self.request(f"{ISSUES}/{number}/comments?per_page=20&page={page}", token)
+
+    def comment(self, token, number, body):
+        return self.request(f"{ISSUES}/{number}/comments", token, {"body": body}, 201)["id"]
+
+    def reconcile(self, token, number, marker, reserved=0):
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(max(0, reserved - 300)))
+        path = f"{ISSUES}/{number}/comments?since={since}" if number else (
+            ISSUES + "?state=all&sort=created&direction=desc"
+        )
+        page = 1
+        while True:
+            items = self.request(f"{path}&per_page=20&page={page}", token)
+            for item in items:
+                if ("pull_request" not in item and (item.get("performed_via_github_app") or {}).get("id") == self.app_id
+                        and (item.get("body") or "").replace("\r\n", "\n").startswith(marker)):
+                    return item["id" if number else "number"]
+            if len(items) < 20:
+                break
+            page += 1
+        return None
+
+
+def ticket_request(raw):
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
+    if (not isinstance(data, dict) or not isinstance(data.get("key"), str)
+            or not re.fullmatch("[0-9a-f]{64}", data["key"])):
+        raise ValueError("invalid key")
+    fields = set(data) - {"key"}
+    if fields == {"report"}:
+        validate(json_bytes(data["report"]))
+    elif fields == {"page"}:
+        if type(data["page"]) is not int or not 0 <= data["page"] <= 100000:
+            raise ValueError("invalid page")
+    elif fields == {"reply", "operation", "public_consent"}:
+        text = data["reply"]
+        if (data["public_consent"] is not True or not isinstance(data["operation"], str)
+                or not re.fullmatch("[0-9a-f]{64}", data["operation"])
+                or not isinstance(text, str) or not text.strip() or len(text.encode()) > 4000
+                or any(c != "\n" and (c == "@" or unicodedata.category(c) in {"Cc", "Cf", "Cs"}) for c in text)):
+            raise ValueError("invalid reply")
+    else:
+        raise ValueError("invalid action")
+    return data
+
+
+def visible(item):
+    return re.sub(r"^<!-- hobokit:[a-f0-9]{32} -->\r?\n\r?\n", "", item.get("body") or "")
+
+
+UPSTREAM_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, http.client.HTTPException)
+UNCERTAIN = 409, {"error": "publication_unconfirmed"}
 
 
 class Relay:
@@ -158,11 +222,104 @@ class Relay:
                 " state INTEGER NOT NULL)"
             )
 
+            db.execute("CREATE TABLE IF NOT EXISTS operations("
+                       "owner BLOB, action TEXT, digest BLOB, marker TEXT UNIQUE, result INTEGER,"
+                       " PRIMARY KEY(owner,action))")
+            if "reserved" not in {row[1] for row in db.execute("PRAGMA table_info(operations)")}:
+                db.execute("ALTER TABLE operations ADD COLUMN reserved INTEGER DEFAULT 0")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ticket_number ON operations(result) WHERE action='create'")
+            db.execute("CREATE TABLE IF NOT EXISTS traffic(client BLOB, created INTEGER, kind TEXT)")
+
     def connect(self):
         return contextlib.closing(sqlite3.connect(self.database, isolation_level=None))
 
     def fingerprint(self, label, value):
         return hmac.digest(self.pepper, label + b"\x00" + value, hashlib.sha256)
+
+    def ticket(self, client, data):
+        owner = self.fingerprint(b"ticket", data["key"].encode())
+        address = self.fingerprint(b"client", client.encode())
+        action = "create" if "report" in data else data.get("operation", "read")
+        digest = self.fingerprint(b"request", json_bytes(data))
+        now = int(self.now())
+        with self.connect() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT result FROM operations WHERE owner=? AND action='create'", (owner,)).fetchone()
+            number = row[0] if row else None
+            if action != "create" and not number:
+                return 404, {"error": "unknown_ticket"}
+            previous = db.execute("SELECT digest,marker,result,reserved FROM operations WHERE owner=? AND action=?",
+                                  (owner, action)).fetchone()
+            if previous:
+                if previous[0] != digest:
+                    return UNCERTAIN
+                if previous[2]:
+                    return 200, {"issue": number}
+            kind = "read" if previous or action == "read" else "create" if action == "create" else "reply"
+            db.execute("DELETE FROM traffic WHERE created<=?", (now - HOUR,))
+            total, local, recent = db.execute(
+                "SELECT COUNT(*),COUNT(CASE WHEN client=? THEN 1 END),COUNT(CASE WHEN created>? THEN 1 END)"
+                " FROM traffic WHERE kind=?", (address, now - 60, kind)).fetchone()
+            limits = {"read": (600, 120, 60), "create": (20, 3, 5), "reply": (100, 20, 10)}
+            if any(n >= limit for n, limit in zip((total, local, recent), limits[kind])):
+                return 429, {"error": "rate_limited"}
+            db.execute("INSERT INTO traffic VALUES (?,?,?)", (address, now, kind))
+            marker = previous[1] if previous else secrets.token_hex(16)
+            if not previous and action != "read":
+                db.execute("INSERT INTO operations VALUES (?,?,?,?,NULL,?)", (owner, action, digest, marker, now))
+        prefix = f"<!-- hobokit:{marker} -->\n\n"
+        publishing = False
+        try:
+            token = self.publisher.installation_token()
+            if previous:
+                result = self.publisher.reconcile(token, number, prefix, previous[3])
+                if not result:
+                    return UNCERTAIN
+            elif action == "create":
+                report = data["report"]
+                publishing = True
+                result = self.publisher.create_issue(token, report.get("title", TITLE), prefix + issue_body(report))
+            else:
+                issue = self.publisher.issue(token, number)
+                if action == "read":
+                    return self.thread(token, owner, issue, data["page"])
+                if issue["state"] == "closed":
+                    self.release(owner, action)
+                    return 422, {"error": "closed"}
+                body = prefix + "### HoboKit reporter\n\n" + "\n".join("    " + line for line in data["reply"].split("\n"))
+                publishing = True
+                result = self.publisher.comment(token, number, body)
+            if type(result) is not int or not 0 < result < 2**63:
+                return UNCERTAIN
+        except UPSTREAM_ERRORS:
+            if publishing or previous:
+                return UNCERTAIN
+            self.release(owner, action)
+            return 503, {"error": "unavailable"}
+        with self.connect() as db:
+            db.execute("UPDATE operations SET result=? WHERE owner=? AND action=?", (result, owner, action))
+        return 200 if previous else 201, {"issue": number or result}
+
+    def release(self, owner, action):
+        with self.connect() as db:
+            db.execute("DELETE FROM operations WHERE owner=? AND action=? AND result IS NULL", (owner, action))
+
+    def thread(self, token, owner, issue, page):
+        number = issue["number"]
+        count = issue["comments"]
+        page = min(page or 100000, max(1, (count + 19) // 20))
+        comments = self.publisher.comments(token, number, page)
+        status = "closed" if issue["state"] == "closed" else (
+            "needs_reply" if any(label["name"] == "question" for label in issue["labels"]) else "open")
+        messages = []
+        with self.connect() as db:
+            for comment in comments:
+                mine = db.execute("SELECT 1 FROM operations WHERE owner=? AND action!='create' AND result=?",
+                                  (owner, comment["id"])).fetchone()
+                messages.append({"author": (comment.get("user") or {}).get("login") or "ghost", "mine": bool(mine),
+                                 "body": visible(comment), "date": comment["created_at"]})
+        return 200, {"issue": number, "status": status, "title": issue["title"], "body": visible(issue),
+                     "messages": messages, "page": page, "more": count > page * 20}
 
     def submit(self, client, report):
         now = int(self.now())
@@ -253,7 +410,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
-        if self.path != ROUTE:
+        if self.path not in (ROUTE, TICKETS):
             self.reply(404, {"error": "not_found"})
             return
         lengths = self.headers.get_all("Content-Length", [])
@@ -287,12 +444,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 raise ValueError("incomplete body")
-            report = validate(raw)
+            report = ticket_request(raw) if self.path == TICKETS else validate(raw)
         except (ValueError, RecursionError, TimeoutError):
             self.reply(400, {"error": "invalid_request"})
             return
         try:
-            status, data = self.server.relay.submit(client, report)
+            submit = self.server.relay.ticket if self.path == TICKETS else self.server.relay.submit
+            status, data = submit(client, report)
         except sqlite3.Error:
             self.reply(503, {"error": "unavailable"})
             return

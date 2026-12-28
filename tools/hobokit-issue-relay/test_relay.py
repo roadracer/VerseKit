@@ -41,6 +41,29 @@ class MockPublisher:
         return 40 + len(self.bodies)
 
 
+    labels = []
+    state = "open"
+
+    def issue(self, token, number):
+        return {"number": number, "title": self.title, "body": self.bodies[0],
+                "comments": 21, "state": self.state, "labels": self.labels}
+
+    def comments(self, token, number, page):
+        return [{"id": i + 1, "body": "response", "created_at": "2026-01-01", "user": {"login": "dev"}}
+                for i in range((page - 1) * 20, min(page * 20, 21))]
+
+    def comment(self, token, number, body):
+        self.bodies.append(body)
+        if self.uncertain:
+            raise TimeoutError
+        return 21
+
+    def reconcile(self, token, number, marker, reserved):
+        if self.bodies[-1].startswith(marker):
+            return 21 if number else 41
+        return None
+
+
 class TestRelay(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -100,6 +123,78 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(self.relay.submit("127.0.0.1", REPORT)[0], 409)
         self.assertEqual(len(self.publisher.bodies), 1)
 
+    def ticket(self, **fields):
+        raw = relay.json_bytes({"key": "a" * 64} | fields)
+        return self.relay.ticket("127.0.0.1", relay.ticket_request(raw))
+
+    def test_ticket_identity_consent_and_limits(self):
+        for bad in [{"page": 1, "issue": 41}, {"page": True}, {"key": "bad", "page": 1},
+                    {"reply": "text", "operation": "b" * 64, "public_consent": False},
+                    {"reply": "@ping", "operation": "b" * 64, "public_consent": True}]:
+            with self.assertRaises(ValueError):
+                self.ticket(**bad)
+        self.assertEqual(self.ticket(report=FULL), (201, {"issue": 41}))
+        self.assertEqual(self.ticket(key="b" * 64, page=1)[0], 404)
+        self.assertEqual(self.ticket(key="b" * 64, report=FULL), (201, {"issue": 42}))
+        self.assertEqual(self.ticket(report=REPORT)[0], 409)
+        self.assertEqual(self.ticket(key="c" * 64, report=FULL)[0], 201)
+        self.assertEqual(self.ticket(key="d" * 64, report=FULL)[0], 429)
+        self.now += 2 * relay.DAY
+        self.assertEqual(self.ticket(report=FULL), (200, {"issue": 41}))
+        self.assertEqual(len(self.publisher.bodies), 3)
+        self.assertNotIn("a" * 64, "".join(self.publisher.bodies))
+
+    def test_lost_acknowledgements_and_thread(self):
+        self.publisher.uncertain = True
+        self.assertEqual(self.ticket(report=FULL)[0], 409)
+        self.assertEqual(self.ticket(report=FULL), (200, {"issue": 41}))
+        self.assertEqual(self.ticket(page=1)[1]["status"], "open")
+        reply = {"operation": "e" * 64, "reply": "Thanks", "public_consent": True}
+        self.assertEqual(self.ticket(key="c" * 64, **reply)[0], 404)
+        self.assertEqual(self.ticket(**reply)[0], 409)
+        self.assertEqual(self.ticket(**reply), (200, {"issue": 41}))
+        self.assertEqual(self.ticket(**reply), (200, {"issue": 41}))
+        self.assertEqual(self.ticket(**(reply | {"reply": "changed"}))[0], 409)
+        self.assertEqual(len(self.publisher.bodies), 2)
+        self.assertNotIn("Diagnostics", self.publisher.bodies[-1])
+        self.assertNotIn("a" * 64, self.publisher.bodies[-1])
+        self.publisher.labels = [{"name": "question"}]
+        first = self.ticket(page=1)[1]
+        self.assertEqual(first["status"], "needs_reply")
+        self.assertTrue(first["more"])
+        self.assertEqual(first["messages"][0]["author"], "dev")
+        self.assertFalse(first["messages"][0]["mine"])
+        last = self.ticket(page=2)[1]
+        self.assertEqual(self.ticket(page=0)[1], last)
+        self.assertEqual(last["page"], 2)
+        self.assertTrue(last["messages"][0]["mine"])
+        self.assertFalse(last["more"])
+        self.publisher.state = "closed"
+        self.assertEqual(self.ticket(page=1)[1]["status"], "closed")
+        self.assertEqual(self.ticket(**(reply | {"operation": "f" * 64}))[0], 422)
+        self.assertEqual(len(self.publisher.bodies), 2)
+
+    def test_recovery_requires_our_app_and_exact_marker(self):
+        github = relay.GitHub(123, 123, "unused")
+        github.request = lambda *args: [
+            {"body": "marker", "performed_via_github_app": {"id": 321}, "number": 45},
+            {"body": "other", "performed_via_github_app": {"id": 123}, "number": 46},
+            {"body": "marker", "performed_via_github_app": {"id": 123}, "number": 47}]
+        self.assertEqual(github.reconcile("stub", None, "marker"), 47)
+        self.assertIsNone(github.reconcile("stub", None, "missing"))
+
+    def test_recover_comment_beyond_sixty_results(self):
+        github = relay.GitHub(123, 123, "unused")
+
+        def request(path, token):
+            self.assertIn("/41/comments?since=1970-01-01T00:05:00Z&", path)
+            if path.endswith("&page=4"):
+                return [{"body": "marker", "performed_via_github_app": {"id": 123}, "id": 61}]
+            return [{}] * 20
+
+        github.request = request
+        self.assertEqual(github.reconcile("stub", 41, "marker", 600), 61)
+
     def test_http_endpoint_requires_proxy_and_sends_only_one_github_request(self):
         with relay.Server(("127.0.0.1", 0), self.relay, "fixture-token") as server:
             thread = threading.Thread(target=server.serve_forever)
@@ -121,6 +216,10 @@ class TestRelay(unittest.TestCase):
                 self.assertEqual(request(**via), (201, {"issue": 41}))
                 self.assertEqual(request(**via), (200, {"issue": 41}))
                 self.assertEqual(len(self.publisher.bodies), 1)
+                raw = relay.json_bytes({"key": "a" * 64, "report": FULL})
+                self.assertEqual(request(path=relay.TICKETS, raw=raw)[0], 403)
+                self.assertEqual(request(path=relay.TICKETS, raw=raw, **via), (201, {"issue": 42}))
+                self.assertEqual(request(path=relay.TICKETS, raw=raw, **via), (200, {"issue": 42}))
                 client.close()
             finally:
                 server.shutdown()
