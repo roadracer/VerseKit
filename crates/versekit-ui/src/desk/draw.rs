@@ -624,7 +624,7 @@ impl Cx<'_> {
         }
     }
 
-    fn value(&self, id: &str) -> f64 {
+    pub(super) fn value(&self, id: &str) -> f64 {
         let s = self.s;
         let above_ground = |v: f64| if s.n("alt") > 0.0 { v } else { f64::NAN };
         match id {

@@ -165,6 +165,8 @@ pub struct Desk {
     ecg: Ecg,
     pub(super) reach: Reach,
     pictures: Pictures,
+    reactor: Option<(Id, f64)>,
+    display_menu: Option<usize>,
     pub(super) pending: BTreeMap<String, Pending>,
     later: Vec<Later>,
     begun: Instant,
@@ -230,6 +232,8 @@ impl Desk {
             ecg: Ecg::default(),
             reach: Reach::default(),
             pictures: Pictures::default(),
+            reactor: None,
+            display_menu: None,
             pending: BTreeMap::new(),
             later: Vec::new(),
             begun: Instant::now(),
@@ -572,6 +576,8 @@ impl Desk {
         if self.tabs.tab().kind == "panel" && !self.tabs.edit && env.canvas.height() > 150.0 {
             self.displays(ui, &mut env, fast, party);
         } else {
+            self.reactor = None;
+            self.display_menu = None;
             let items = self.layout_items(&mut env);
             self.canvas(ui, &env, fast, party, items);
         }
@@ -800,7 +806,8 @@ impl Desk {
         } else {
             let word = self.reach.first_word(act);
             self.say(act, word, 1e9, false, now);
-            if matches!(act, "esp" | "stab" | "aero" | "core")
+            if (matches!(act, "esp" | "stab" | "aero" | "core")
+                || (env.mfd && matches!(act, "power" | "eWT" | "eST" | "eTT")))
                 && let Some(pending) = self.pending.get_mut(act)
             {
                 let sent = Instant::now();
@@ -903,6 +910,9 @@ impl Desk {
         let edit = self.tabs.edit;
         self.drawn.retain(|id, _| items.iter().any(|it| it.id == *id));
         for it in &items {
+            if env.mfd && displays::native(it) {
+                continue;
+            }
             let room = sized.as_ref().filter(|(id, _)| *id == it.id).map_or(Room::of(it), |(_, room)| *room);
             let mut now = it.clone();
             (now.x, now.y, now.w, now.h) = (room.x, room.y, room.w, room.h);
@@ -1037,6 +1047,10 @@ impl Desk {
         let base = ui.scope_id();
         let mut seen = HashSet::new();
         for it in items {
+            if env.mfd && displays::native(it) {
+                self.instrument(ui, env, it, &mut seen);
+                continue;
+            }
             let Some(drawn) = self.drawn.get(&it.id) else { continue };
             let (w, h) = drawn.size;
             let rect = Rect::from_center_size(env.place(Room::of(it)).center(), vec2(w as f32, h as f32));
@@ -1071,14 +1085,20 @@ impl Desk {
 
     fn spot(&mut self, ui: &mut Ui, env: &Env, spot: &Spot, act: &str, label: &str, held: bool) {
         let d = def(act);
-        let hold = d.hold || held;
+        let reactor = env.mfd && act == "power";
+        let hold = !reactor && (d.hold || held);
         let corners: Vec<Pos2> = spot.shape.iter().map(|p| spot.on_screen(*p)).collect();
         // A long press ends as a click, but not as a drag.
         let sense = if hold { Sense::click_and_drag() } else { Sense::click() };
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(&spoken)));
+        let enabled =
+            !env.mfd || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr(&spoken)));
+        if env.mfd {
+            self.face(ui, env, &response, act, hold);
+        }
         paint::focus_frame(ui, &response, &env.tints);
         let pointer = ui.ctx().pointer_latest_pos().is_some_and(|at| spot.inside(at));
         let over = response.hovered() && pointer;
@@ -1091,8 +1111,24 @@ impl Desk {
             let key_down = i.key_down(Key::Space) || i.key_down(Key::Enter);
             (i.pointer.primary_pressed(), i.pointer.primary_down(), fresh, key_down)
         });
-        let by_pointer = response.is_pointer_button_down_on() && down && pointer;
+        let by_pointer = response.is_pointer_button_down_on()
+            && down
+            && pointer
+            && (!env.mfd || ui.input(|i| i.pointer.total_drag_delta().is_none_or(|delta| delta.length() < 8.)));
         let focused = response.has_focus() && focus_visible(ui, &response);
+        if !enabled {
+            if self.hold.as_ref().is_some_and(|h| h.id == spot.id) {
+                self.hold = None;
+            }
+            if self.reactor.is_some_and(|(id, _)| id == spot.id) {
+                self.reactor = None;
+            }
+            if over {
+                ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+            }
+
+            return;
+        }
         if hold {
             let ours = self.hold.as_ref().filter(|hold| hold.id == spot.id).map(|hold| (hold.since, hold.keyboard));
             match ours {
@@ -1121,7 +1157,16 @@ impl Desk {
         } else if (response.clicked_by(PointerButton::Primary) && pointer && !focused_click(ui))
             || (focused && fresh_key && response.clicked())
         {
-            self.press(ui.ctx(), env, act);
+            if reactor && self.ready(act, env.now) {
+                if self.reactor.take().is_some_and(|(id, until)| id == spot.id && until > env.now) {
+                    self.press(ui.ctx(), env, act);
+                } else {
+                    self.reactor = Some((spot.id, env.now + 4000.));
+                }
+                ui.ctx().request_repaint();
+            } else if !reactor {
+                self.press(ui.ctx(), env, act);
+            }
         }
         if over {
             fill(ui.painter(), &corners, Color32::from_white_alpha(if by_pointer { 0x1c } else { 0x0d }));

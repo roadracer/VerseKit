@@ -647,3 +647,4 @@ MedPen: травмы остались = MedPen: injuries remain
 Потеря связи = Signal lost
 Выход из пати = Leave party
 Восстановление = Recover
+Нажмите ещё раз = Press again

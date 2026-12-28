@@ -467,7 +467,17 @@ fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing(
     assert_eq!(saved.displays.len(), 2);
     let restored = Desk::new(Some(&drill.state().desk.text()), false);
     assert_eq!(restored.tabs.saved.displays, saved.displays);
-    for size in [vec2(1280.0, 720.0), vec2(840.0, 640.0), vec2(500.0, 700.0)] {
+    for size in [
+        vec2(2560., 1080.),
+        vec2(1920., 1080.),
+        vec2(1280.0, 720.0),
+        vec2(1061., 768.),
+        vec2(1024., 768.),
+        vec2(840.0, 640.0),
+        vec2(550., 700.),
+        vec2(500.0, 700.0),
+        vec2(1400., 860.),
+    ] {
         drill.set_size(size);
         drill.run_steps(3);
         assert_eq!(drill.state().desk.tabs.saved.tabs, original);
@@ -521,4 +531,76 @@ fn a_model_turned_with_the_mouse_glides_back_when_it_is_let_go_of() {
     assert!(!views(&drill).is_empty(), "on its way, not there at once");
     pass(&mut drill, 0.6);
     assert!(views(&drill).is_empty(), "back as it stood");
+}
+
+#[test]
+fn mfd_reactor_requires_a_second_press_in_the_same_display_before_timeout() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(0, "energy".into());
+    let mut drill = of(desk);
+    let buttons: Vec<_> = drill.query_all_by_label(def("power").said()).map(|n| n.rect().center()).collect();
+    assert_eq!(buttons.len(), 2);
+    click(&mut drill, buttons[0]);
+    click(&mut drill, buttons[1]);
+    assert!(sent(&drill).is_empty());
+    pass(&mut drill, 4.1);
+    click(&mut drill, buttons[1]);
+    assert!(sent(&drill).is_empty());
+    click(&mut drill, buttons[1]);
+    click(&mut drill, buttons[1]);
+    assert_eq!(sent(&drill), ["power"]);
+}
+
+#[test]
+fn mfd_menu_escape_and_drag_do_not_activate_power_controls() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    click_on(&mut drill, &format!("{}  ▾", versekit_core::language::t("tm_g_energie")));
+    assert!(drill.query_all_by_label(def("power").said()).next().is_none());
+    key(&mut drill, Key::Escape, true, false);
+    key(&mut drill, Key::Escape, false, false);
+    let at = middle(&drill, "eSM");
+    down(&mut drill, at);
+    drill.drop_at(at + vec2(0., 100.));
+    drill.run_steps(2);
+    assert!(sent(&drill).is_empty());
+    click(&mut drill, at);
+    click(&mut drill, at);
+    assert_eq!(sent(&drill), ["eSM"]);
+}
+
+#[test]
+fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    let max = middle(&drill, "eSX");
+    down(&mut drill, max);
+    drill.hover_at(max + vec2(0., 16.));
+    pass(&mut drill, 0.9);
+    drill.drop_at(max);
+    drill.run_steps(2);
+    assert!(sent(&drill).is_empty());
+    let at = middle(&drill, "eTX");
+    down(&mut drill, at);
+    pass(&mut drill, 0.9);
+    drill.drop_at(at);
+    drill.run_steps(2);
+    assert_eq!(sent(&drill), ["eTX"]);
+    drill.query_all_by_label(def("eWM").said()).next().unwrap().focus();
+    drill.run_steps(2);
+    key(&mut drill, Key::Space, true, false);
+    key(&mut drill, Key::Space, true, true);
+    key(&mut drill, Key::Space, false, false);
+    assert_eq!(sent(&drill), ["eTX", "eWM"]);
+    drill.state_mut().live = false;
+    drill.run_steps(3);
+    let at = middle(&drill, "eSM");
+    click(&mut drill, at);
+    assert_eq!(sent(&drill), ["eTX", "eWM"]);
 }

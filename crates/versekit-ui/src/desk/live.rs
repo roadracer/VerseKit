@@ -111,6 +111,12 @@ const SWITCHES: [(&str, &str); 30] = [
 ];
 
 pub(super) fn switch_enabled(state: &State, act: &str, now: Instant) -> Option<bool> {
+    let act = match act {
+        "eWT" => "pwW",
+        "eST" => "pwS",
+        "eTT" => "pwT",
+        _ => act,
+    };
     let (_, from) = SWITCHES.iter().find(|(key, _)| *key == act)?;
     read_switch(state, from, now)
 }
