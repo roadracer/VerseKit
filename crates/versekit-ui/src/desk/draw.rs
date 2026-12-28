@@ -1169,10 +1169,10 @@ impl Cx<'_> {
 
     /// The picture of `it` at `w` × `h`.
     pub fn render(&self, it: &Item, w: f64, h: f64) -> String {
-        self.render_foot(it, w, h, None)
+        self.render_foot(it, w, h, None, false)
     }
 
-    pub(super) fn render_foot(&self, it: &Item, w: f64, h: f64, foot: Option<&[(u8, String)]>) -> String {
+    pub(super) fn render_foot(&self, it: &Item, w: f64, h: f64, foot: Option<&[(u8, String)]>, neck: bool) -> String {
         let (d, c, s) = (it.def(), self.c, self.s);
         let acc = it.text("accent").unwrap_or(&c.acc);
         let (shape, own_bg) = (it.shape(), it.text("bg"));
@@ -1250,7 +1250,7 @@ impl Cx<'_> {
         let away = ship_only && !dead && !s.in_ship();
         match kind {
             "holo" => return g + &self.holo(w, h, y, acc),
-            "figure" => return g + &self.figure(w, h, y, acc),
+            "figure" => return g + &self.figure(w, h, y, acc, neck),
             _ if away => return g + &self.note(w, h, y, "Не в корабле"),
             "switches" => {
                 let hits = hits_of(it, w, h);
@@ -1524,6 +1524,19 @@ impl Cx<'_> {
             };
             return text(8.0, y + h / 2.0 + 5.0, words, 16.0, &c.mute, "start");
         };
+        // A narrow five-cell card has only about 90 points for eight reported zones.
+        if foot.is_some() && hurt.len() >= 6 && w <= 300.0 {
+            let row = (h / (hurt.len() + 1) as f64).min(18.0);
+            let z = (row * 0.93).min(14.0);
+            let mut list =
+                text(4.0, y + row * 0.82, &format!("Кровать {}", bed(worst)), z, &severity_color(c, worst), "start");
+            for (i, (tier, name)) in hurt.iter().enumerate() {
+                let base = y + row * (i as f64 + 1.82);
+                list += &text(4.0, base, name, z, &c.text, "start");
+                list += &text(w - 4.0, base, &format!("T{tier}"), z, &severity_color(c, *tier), "end");
+            }
+            return list;
+        }
         let hz = (h * 0.2).min(20.0).min(fit("Кровать T3, T2 или T1", w - 20.0, 20.0, 9.0));
         let y0 = y + hz + 6.0;
         let two = hurt.len() > 3 && w > 300.0;

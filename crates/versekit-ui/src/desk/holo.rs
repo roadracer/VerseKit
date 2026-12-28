@@ -162,7 +162,7 @@ impl Cx<'_> {
         Some(text_in(w / 2.0, y0 + (h - y0) / 2.0 + 5.0, words, z, &self.c.mute, "middle", FT, 500))
     }
 
-    pub(super) fn figure(&self, w: f64, h: f64, y0: f64, acc: &str) -> String {
+    pub(super) fn figure(&self, w: f64, h: f64, y0: f64, acc: &str, neck: bool) -> String {
         if let Some(words) = self.silent(w, h, y0) {
             return words;
         }
@@ -216,6 +216,7 @@ impl Cx<'_> {
         if !self.mini && k > 9.0 {
             for part in hurt_of(s) {
                 let (key, _, x, y) = BODY[part];
+                let y = if neck && key == "head" { 15.9 } else { y };
                 let (a, b) = place([x, y, 0.0]);
                 let color = severity_color(c, s.inj[part]);
                 let middle = matches!(key, "torso" | "head");
@@ -266,7 +267,7 @@ impl Cx<'_> {
         }
         let (c, s) = (self.c, self.s);
         if !s.in_ship() {
-            return self.figure(w, h, y0, acc);
+            return self.figure(w, h, y0, acc, false);
         }
         let real = self.now / 1000.0;
         let now = if self.calm { 0.0 } else { real };

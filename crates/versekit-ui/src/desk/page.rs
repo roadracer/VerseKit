@@ -90,6 +90,7 @@ pub(super) struct Env<'a> {
     pub canvas: Rect,
     mfd: bool,
     flight: Option<Rect>,
+    foot_neck: bool,
     foot_injuries: Option<Vec<(u8, String)>>,
     pub cell: (f64, f64),
     pub calm: bool,
@@ -565,6 +566,7 @@ impl Desk {
             canvas,
             mfd: false,
             flight: None,
+            foot_neck: false,
             foot_injuries: None,
             cell: (f64::from(canvas.width()) / tab.cols, f64::from(canvas.height()) / tab.rows),
             calm: versekit_core::motion::reduced(),
@@ -582,7 +584,7 @@ impl Desk {
         self.keys(&ctx, &env);
         if !self.tabs.edit
             && matches!(self.tabs.tab().kind.as_str(), "flight" | "foot" | "panel" | "turret")
-            && env.canvas.height() > 260.0
+            && (env.canvas.height() > 260.0 || (self.tabs.tab().kind == "foot" && env.canvas.height() > 125.0))
         {
             if self.tabs.tab().kind == "foot" {
                 self.foot_summary(ui, &mut env, feed);
@@ -963,6 +965,7 @@ impl Desk {
             }
         }
         if self.focus_view
+            && (tab.kind != "foot" || env.foot_injuries.is_some())
             && !self.tabs.edit
             && matches!(tab.kind.as_str(), "foot" | "flight")
             && let Some(main) = shown.iter().find(|it| matches!(it.t.as_str(), "holo" | "figure")).cloned()
@@ -1020,7 +1023,7 @@ impl Desk {
             if !fresh {
                 let (svg, model) = self.with_views(&ctx, env, false, self.model_views(env, it), |cx| {
                     let svg = if let Some(injuries) = &env.foot_injuries {
-                        cx.render_foot(&now, size.0, size.1, Some(injuries))
+                        cx.render_foot(&now, size.0, size.1, Some(injuries), env.foot_neck)
                     } else {
                         cx.render(&now, size.0, size.1)
                     };

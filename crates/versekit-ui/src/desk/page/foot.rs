@@ -16,12 +16,36 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! The on-foot watch stays visible when the figure fills the canvas.
-use super::{Desk, Env, Feed, draw, medium, paint, semi, tr, wide};
+use super::{Desk, Env, Feed, draw, medium, paint, semi, wide};
 use egui::{Align2, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use std::collections::VecDeque;
 use std::time::Instant;
 use versekit_core::language::t;
 use versekit_core::telemetry::{biometrics::Part, catalog::Reading};
+
+fn tr(text: &str) -> std::borrow::Cow<'_, str> {
+    use versekit_core::language::{Lang, current};
+    if current() == Lang::De {
+        return std::borrow::Cow::Borrowed(match text {
+            "Воздух непригоден" => "Nicht atembar",
+            "Проверь шлем" => "Helm prüfen",
+            "Воздух" => "Luft",
+            "Пригоден" => "Atembar",
+            "Травмы" => "Verletzungen",
+            "Тяжёлая" => "Schwer",
+            "Средняя" => "Mittel",
+            "Лёгкая" => "Leicht",
+            "Левая нога" => "Linkes Bein",
+            "Правая нога" => "Rechtes Bein",
+            "Левая рука" => "Linker Arm",
+            "Правая рука" => "Rechter Arm",
+            "Вернуть приборы" => "Instrumente zeigen",
+            "Увеличить голограмму" => "Hologramm vergrößern",
+            _ => return super::tr(text),
+        });
+    }
+    super::tr(text)
+}
 
 /// Only distinct game frames count. Never project a remaining lifetime from a short fall.
 #[derive(Default)]
@@ -131,6 +155,8 @@ impl Desk {
         let injuries = env.foot_injuries.insert(Vec::new());
         if health.is_finite() {
             if let Some((_, body)) = live {
+                env.foot_neck =
+                    body.tier(Part::Neck).is_some_and(|neck| body.tier(Part::Head).is_none_or(|head| neck < head));
                 for part in Part::ALL {
                     if let Some(tier) = body.tier(part) {
                         let name = match part {
@@ -213,7 +239,7 @@ impl Desk {
         let name =
             if self.focus_view { "Вернуть приборы" } else { "Увеличить голограмму" };
         let response =
-            paint::area(ui, ui.scope_id().with("foot-focus"), rect, name, &env.tints).on_hover_text(tr(name));
+            paint::area(ui, ui.scope_id().with("foot-focus"), rect, &tr(name), &env.tints).on_hover_text(tr(name));
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, if response.hovered() { env.tints.sel } else { env.tints.field });
         painter.text(
@@ -223,7 +249,15 @@ impl Desk {
             semi(26.0),
             env.tints.acc,
         );
-        if response.clicked() {
+        let repeat = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { key: egui::Key::Space | egui::Key::Enter, pressed: true, repeat: true, .. }
+                )
+            })
+        });
+        if response.clicked() && !(super::focused_click(ui) && repeat) {
             self.focus_view = !self.focus_view;
             self.quiet = env.now + 250.0;
         }
@@ -267,6 +301,7 @@ mod tests {
             (1920, 1080, 1.0, dark, Choice::Ru, false),
             (1024, 768, 1.0, light, Choice::Ru, false),
             (500, 700, 1.0, dark, Choice::Ru, false),
+            (500, 700, 1.0, light, Choice::Ru, false),
             (839, 700, 1.0, dark, Choice::De, true),
             (840, 700, 1.0, dark, Choice::De, false),
             (2560, 1080, 1.0, dark, Choice::En, false),
@@ -285,6 +320,12 @@ mod tests {
             let mut body = Body::default();
             body.hurt(Part::Neck, 1, Some(0.28));
             body.hurt(Part::LeftLeg, 2, Some(0.28));
+            let all = w == 500 && scheme.id == light.id;
+            if all {
+                for part in Part::ALL {
+                    body.hurt(part, 3, Some(0.28));
+                }
+            }
             let vitals = Writer::new()
                 .message(1, Writer::new().float(1, 28.0))
                 .message(2, Writer::new().float(1, 12.0).float(2, 100.0))
@@ -308,7 +349,8 @@ mod tests {
                 // Let the CPU model loader and rasterizer finish between frames.
                 std::thread::sleep(Duration::from_millis(300));
             });
-            assert!(keep(&image, &format!("foot-{w}.png")).is_some());
+            let suffix = if all { "-all" } else { "" };
+            assert!(keep(&image, &format!("foot-{w}{suffix}.png")).is_some());
             solid::forget();
         }
     }

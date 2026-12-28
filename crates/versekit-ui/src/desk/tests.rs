@@ -725,6 +725,8 @@ fn gear_reading_survives_dispatch_and_reply() {
 
 #[test]
 fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
+    let _guard = crate::language_lock();
+    versekit_core::language::set_thread_language(versekit_core::language::Choice::Ru);
     let mut scene = Desk::new(None, false);
     let at = scene.tabs.saved.tabs.iter().position(|tab| tab.kind == "foot").unwrap();
     scene.pose_idle(at);
@@ -754,6 +756,8 @@ fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
     drill.run_steps(2);
     click_on(&mut drill, &zoom);
     assert!(drill.query_all_by_label(&hazard).next().is_some());
+    drill.set_size(vec2(839., 306.));
+    drill.run_steps(2);
     drill.get_by_label(&restore).focus();
     drill.run_steps(2);
     drill.state_mut().live = false;
@@ -763,7 +767,11 @@ fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
     );
     assert!(drill.query_all_by_label(&hazard).next().is_none());
     key(&mut drill, Key::Enter, true, false);
+    key(&mut drill, Key::Enter, true, true);
     key(&mut drill, Key::Enter, false, false);
+    assert!(drill.query_all_by_label(&zoom).next().is_some());
+    drill.set_size(vec2(500., 700.));
+    drill.run_steps(2);
     drill.state_mut().telemetry = None;
     drill.state_mut().live = true;
     pass(&mut drill, 0.3);
@@ -789,6 +797,7 @@ fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
     drill.get_by_label(&restore).focus();
     drill.run_steps(2);
     key(&mut drill, Key::Space, true, false);
+    key(&mut drill, Key::Space, true, true);
     key(&mut drill, Key::Space, false, false);
     assert!(drill.query_all_by_label(&zoom).next().is_some());
     assert_eq!(drill.state().desk.text(), layout);
