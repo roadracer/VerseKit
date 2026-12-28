@@ -67,7 +67,7 @@ fn shields(ui: &Ui, c: Pos2, r: Vec2, m: &Value, cyan: Color32, red: Color32) {
             ));
         }
         let sign = if side == 0 { -1.0 } else { 1.0 };
-        let at = if r.x < 62. {
+        let at = if r.x < 62. || r.y < 30. {
             c + vec2(sign * (r.x + 17.), 0.)
         } else {
             c + vec2(sign * r.x * 0.77, -sign * (r.y + 10.0))
@@ -108,9 +108,13 @@ impl Operations {
         if !members.iter().any(|m| m["id"] == self.patrol_focus) {
             self.patrol_focus.clear();
         }
+        let training = self.scene_frame.is_some();
+        let reading = |seat: &Value| {
+            if training && seat["online"] == false { &Value::Null } else { &metrics[txt(seat, "id")] }
+        };
         ui.horizontal_wrapped(|ui| {
             ui.strong(t("hk_party_hologram"));
-            let count = members.iter().filter(|m| metrics[txt(m, "id")]["ship"].is_string()).count();
+            let count = members.iter().filter(|m| reading(m)["ship"].is_string()).count();
             ui.small(tf("hk_party_ship_count", &[("0", Arg::from(count))]));
         });
         let (area, _) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), egui::Sense::hover());
@@ -123,7 +127,6 @@ impl Operations {
         }
         let gap = 4.0;
         let wide = area.width() > area.height() * 2.15;
-        let training = self.scene_frame.is_some();
         let cols = if wide { 4 } else { 2 };
         let w = (area.width() - gap * (cols + 1) as f32) / cols as f32;
         let rows = if training { if wide { 1 } else { 2 } } else { members.len().div_ceil(cols).max(1) };
@@ -163,7 +166,7 @@ impl Operations {
             if !ui.is_rect_visible(r) {
                 continue;
             }
-            let m = &metrics[id];
+            let m = reading(seat);
             let class = m["ship"].as_str().or(m["last_model"].as_str());
             let event = |field: &str| if training { m[field].as_f64().unwrap_or_default() } else { 0.0 };
             let leg = event("leg");
@@ -270,7 +273,7 @@ impl Operations {
             crate::desk::fleet_picture(ui, Rect::from_center_size(c, dim), id, class, theme, damage);
             let text = ui.visuals().strong_text_color();
             label(ui, pos2(c.x, r.top() + 10.0), txt(seat, "name"), text, 14.0);
-            let status = if !flag(seat, "online") {
+            let status = if !flag(seat, "online") && (!training || m.is_null()) {
                 t("hk_party_no_contact")
             } else if m["no_feed"] == true {
                 t("hk_party_no_feed")

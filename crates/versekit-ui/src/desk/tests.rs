@@ -68,8 +68,12 @@ fn of(desk: Desk) -> Drill {
                 let body = Body::default();
                 let live = seen.live.then_some((seen.telemetry.as_ref().unwrap_or(&state), &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _, _| {
-                    ui.label(format!("party-body-{panel}"));
+                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _, frame| {
+                    if panel == "partyRoster" && frame.is_some() {
+                        super::preview_party(ui, panel, frame, "eis");
+                    } else {
+                        ui.label(format!("party-body-{panel}"));
+                    }
                 }));
             },
             Seen { desk, asked: Vec::new(), live: true, telemetry: None },
@@ -135,6 +139,29 @@ fn patrol_panel_steps_and_playback_are_clickable_without_sending_game_actions() 
     click_on(&mut drill, &versekit_core::language::t("hk_patrol_play"));
     assert!(!drill.state().desk.sim.play);
     assert!(drill.state().asked.is_empty());
+}
+
+#[test]
+fn party_space_on_priority_opens_the_compact_scene_without_starting_playback() {
+    let mut scene = Desk::new(None, false);
+    scene.pose(4, false, "party", 10);
+    let mut drill = of(scene);
+    drill.set_size(vec2(500., 490.));
+    drill.run_steps(3);
+    click_on(&mut drill, &versekit_core::language::t("hk_party_ops"));
+    drill
+        .query_all_by(|n| n.label().is_some_and(|s| s.contains("Nova") && s.contains("52%")))
+        .next()
+        .expect("priority row")
+        .focus();
+    key(&mut drill, Key::Enter, true, false);
+    key(&mut drill, Key::Enter, false, false);
+    assert!(drill.query_all_by_label("party-body-partyScene").next().is_none());
+    drill.run_steps(30);
+    key(&mut drill, Key::Space, true, false);
+    key(&mut drill, Key::Space, false, false);
+    assert!(!drill.state().desk.sim.play);
+    assert!(drill.query_all_by_label("party-body-partyScene").next().is_some());
 }
 
 #[test]
@@ -674,6 +701,26 @@ fn flight_deck_resize_keeps_gear_and_cancels_dragged_holds() {
     let at = middle(&drill, "gear");
     click(&mut drill, at);
     assert_eq!(sent(&drill), ["gear"]);
+}
+
+#[test]
+fn gear_reading_survives_dispatch_and_reply() {
+    let mut scene = Desk::new(None, false);
+    scene.pose(0, false, "landing", 2);
+    let mut drill = of(scene);
+    drill.set_size(vec2(500., 700.));
+    drill.run_steps(2);
+    let gear = middle(&drill, "gear");
+    click(&mut drill, gear);
+    let reading = |drill: &Drill, state: &str, reply: &str| {
+        drill.query_all_by(|n| n.label().is_some_and(|s| s.contains(state) && s.contains(reply)))
+            .any(|n| n.rect().contains(gear))
+    };
+    assert!(reading(&drill, "Выпущено", "Отправлено"));
+    pass(&mut drill, 0.5);
+    drill.state_mut().desk.reach.reply("gear", Said { word: "Принято", bad: false });
+    drill.run_steps(1);
+    assert!(reading(&drill, "Убирается", "Принято"));
 }
 
 #[test]

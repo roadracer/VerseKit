@@ -181,6 +181,10 @@ pub fn preview_party(ui: &mut egui::Ui, panel: &str, frame: Option<(usize, f64)>
     crate::social::preview_party(ui, panel, frame, scheme);
 }
 
+pub(crate) fn roster_selected() -> egui::Id {
+    egui::Id::unique("desk-roster-selected")
+}
+
 /// Paints a party panel with the simulator step and elapsed seconds when selected.
 pub type PartyPanel<'a> = dyn FnMut(&mut egui::Ui, &str, bool, Option<(usize, f64)>) + 'a;
 

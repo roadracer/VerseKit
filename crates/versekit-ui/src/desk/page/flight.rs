@@ -220,7 +220,7 @@ impl Desk {
                 p.vline(knob.center().x + dx, knob.top() + 2. ..=knob.bottom() - 2., Stroke::new(1., c.bg));
             }
         }
-        let show_icon = r.width() >= 116. && (act != "limiter" || r.width() >= 150.);
+        let show_icon = !(act == "gear" && q.wait) && r.width() >= 116. && (act != "limiter" || r.width() >= 150.);
         let left = if show_icon { 36. } else { 7. };
         if show_icon {
             symbol(&p, r.left_center() + vec2(18., 2.), icon(act), 20., tone);
@@ -237,6 +237,15 @@ impl Desk {
         };
         let two = r.height() >= 34. && (!note.is_empty() || hold);
         let label = tr(&def(act).name);
+        // Keep the command reply on the title line and reserve the lower line for telemetry.
+        let (label, note) = if act == "gear" && q.wait {
+            let state = self.with_cx(ui.ctx(), env, false, |cx| {
+                if cx.on && cx.s.link && cx.s.in_ship() && !cx.s.vehicle() { cx.told(act).word } else { String::new() }
+            });
+            (format!("{label} · {note}"), if state.is_empty() { "—".into() } else { tr(&state).into_owned() })
+        } else {
+            (label.into_owned(), note)
+        };
         let mut size = if r.width() > 150. { 16. } else { 14. };
         let room = r.width() - left - if rocker { 43. } else { 5. };
         while size > 10. && wide(&p, &label, semi(size)) > room {
@@ -261,7 +270,7 @@ impl Desk {
             symbol(&p, r.right_top() + vec2(-10., 12.), "M12 5a8 8 0 1 0 0.1 0M12 9v5l3 2M9 2h6", 13., c.warn);
         }
         response.clone().on_hover_text(format!("{label}  {note}{gesture}"));
-        Some(note)
+        Some(if act == "gear" && q.wait { format!("{note}, {}", tr(&q.word)) } else { note })
     }
 }
 

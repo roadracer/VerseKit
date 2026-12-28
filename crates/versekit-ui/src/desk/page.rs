@@ -391,7 +391,10 @@ impl Desk {
                 if prev || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
                     self.sim.set_scene(self.sim.scene, self.sim.step.saturating_sub(1), &mut self.watch);
                 }
-                if play || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                if play
+                    || (ui.memory(|m| m.focused().is_none())
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)))
+                {
                     if time >= total {
                         self.sim.set_scene(self.sim.scene, 0, &mut self.watch);
                     }
@@ -631,7 +634,15 @@ impl Desk {
                     };
                 }
             }
+            ui.ctx().data_mut(|d| d.remove::<bool>(super::roster_selected()));
             self.canvas(ui, &env, fast, party, items);
+            if compact_party
+                && self.party_management
+                && ui.ctx().data(|d| d.get_temp::<bool>(super::roster_selected()).is_some())
+            {
+                self.party_management = false;
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(bar) = header {
             let mut title = ui.new_child(UiBuilder::new().max_rect(bar).id_salt("modes"));

@@ -26,9 +26,9 @@ struct Vessel<'a> {
 }
 
 /// Older snapshots can contain telemetry without a separate presence bit.
-/// Explicit disconnect always takes precedence over a cached sample.
+/// Demo frames can retain old readings. Live polls expire independently of the slower room snapshot.
 fn member_reading<'a>(live: &'a Live, room: &'a Value, member: &Value, demo: bool) -> Option<&'a Value> {
-    if member["online"] == false {
+    if demo && member["online"] == false {
         return None;
     }
     readings(live, room, txt(member, "id"), demo)
@@ -143,7 +143,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
 }
 
 fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> String {
-    if member["online"] == false {
+    if m.is_none() && !flag(member, "online") {
         return t("hk_party_no_contact");
     }
     if m.is_none() {
@@ -348,6 +348,26 @@ fn caption(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
     ui.painter_at(rect).galley(at, galley, color);
 }
 
+fn roster_click(ui: &Ui, response: &egui::Response) -> bool {
+    if response.has_focus() {
+        if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+            response.scroll_to_me(None);
+        }
+        ui.painter().rect_stroke(
+            response.rect,
+            2,
+            egui::Stroke::new(2., ui.visuals().strong_text_color()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let clicked = response.clicked()
+        && (response.clicked_by(egui::PointerButton::Primary) || ui.clip_rect().contains(response.rect.center()));
+    if clicked {
+        ui.ctx().data_mut(|d| d.insert_temp(crate::desk::roster_selected(), true));
+    }
+    clicked
+}
+
 impl Operations {
     pub(super) fn roster(&mut self, ui: &mut Ui, room: &Value, demo: bool) {
         let members = list(room, "members");
@@ -357,7 +377,15 @@ impl Operations {
             ui.small(tf(
                 "hk_party_online_count",
                 &[
-                    ("0", Arg::from(members.iter().filter(|s| flag(s, "online")).count())),
+                    (
+                        "0",
+                        Arg::from(
+                            members
+                                .iter()
+                                .filter(|s| flag(s, "online") || member_reading(&self.live, room, s, demo).is_some())
+                                .count(),
+                        ),
+                    ),
                     ("1", Arg::from(members.len())),
                 ],
             ));
@@ -405,7 +433,7 @@ impl Operations {
             if selected {
                 ui.painter().rect_filled(card, 2, ui.visuals().selection.bg_fill);
             }
-            if response.clicked() {
+            if roster_click(ui, &response) {
                 if self.scene_frame.is_some() || !demo {
                     Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
                 }
@@ -532,7 +560,7 @@ impl Operations {
                 job.wrap.max_rows = 1;
                 let line = ui.painter().layout_job(job);
                 ui.painter_at(r).galley(r.left_center() + egui::vec2(9., -line.size().y / 2.), line, color);
-                if response.clicked() {
+                if roster_click(ui, &response) {
                     if self.scene_frame.is_some() || !demo {
                         Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
                     }
@@ -750,6 +778,25 @@ impl Operations {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn live_poll_overrides_old_presence_without_restoring_hidden_fields() {
+        let now = std::time::Instant::now();
+        let mut live = Live::default();
+        let room = json!({"preview_metrics":{"a":{"place":"old","health":5}}});
+        let member = json!({"id":"a","online":false});
+        live.receive(&json!({"members":{"a":{"remaining":5,"metrics":{"seat":"foot","health":91}}}}), now, now);
+        for who in [&member, &json!({"id":"a"})] {
+            let m = member_reading(&live, &room, who, false);
+            assert_eq!(member_status(who, m, None), "FPS");
+            assert_eq!(percent(m, "health"), "91%");
+            assert_eq!(live_place(m), None);
+        }
+        assert!(member_reading(&live, &room, &member, true).is_none());
+        live.receive(&json!({"members":{"a":{"remaining":0,"metrics":{"health":91}}}}), now, now);
+        assert!(member_reading(&live, &room, &member, false).is_none());
+        assert_eq!(member_status(&json!({"id":"a"}), None, None), t("hk_party_no_contact"));
+    }
+
     #[test]
     fn priority_focus_targets_the_injured_member_and_ignores_offline_metrics() {
         use egui_kittest::{Harness, kittest::Queryable};

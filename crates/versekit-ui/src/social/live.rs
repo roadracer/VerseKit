@@ -94,7 +94,7 @@ impl Live {
         self.trace.borrow_mut().row(id, online, shown, expected);
     }
 
-    fn receive(&mut self, reply: &Value, sent: Instant, instant: Instant) {
+    pub(super) fn receive(&mut self, reply: &Value, sent: Instant, instant: Instant) {
         let trace = self.trace.get_mut();
         let absent = reply["absent"].as_object();
         for id in self.members.keys() {
