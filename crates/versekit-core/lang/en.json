@@ -8297,6 +8297,7 @@
   "s_atlas_labels": "Labels",
   "s_atlas_route": "Route",
   "s_atlas_help": "Wheel to zoom · Drag to pan · Right drag to rotate · Double-click to focus",
+  "s_atlas_schematic": "Reciprocal jump gates. Choose a system on the map or in the list. System spacing is schematic.",
   "s_atlas_static": "Static system coordinates without daily rotation. Straight-line distances.",
   "s_atlas_no_route": "No verified jump connection",
   "s_atlas_focus": "Focus",

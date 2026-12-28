@@ -223,9 +223,15 @@ impl Camera {
         if px < 5. || px > side * 4. || !p.clip_rect().expand(px).contains(c) {
             return;
         }
-        let tint = if o.kind == "Star" { Color32::from_rgb(240, 166, 60) } else { Color32::from_rgb(69, 174, 216) };
-        p.circle_filled(c, px, tint.gamma_multiply(0.13));
-        p.circle_stroke(c, px, (1., tint.gamma_multiply(0.8)));
+        let tint = match o.name.as_str() {
+            "Pyro I" | "Hurston" | "Daymar" => Color32::from_rgb(227, 152, 90),
+            "Bloom" | "microTech" => Color32::from_rgb(104, 207, 189),
+            _ if o.kind == "Star" => Color32::from_rgb(255, 200, 100),
+            _ => Color32::from_rgb(85, 171, 221),
+        };
+        visual::disk(p, c, px, tint);
+        let tint = Color32::from_rgb(148, 216, 239);
+        p.circle_stroke(c, px, (1.5, tint.gamma_multiply(0.7)));
         if px < 28. {
             return;
         }
@@ -348,6 +354,26 @@ mod tests {
  {"guid":"e","className":"StantonStar","type":"Star","system":"stanton","name":{"en":"Stanton"},"position":[0,0,0]}
  ]}"#).unwrap())
     }
+    #[test]
+    fn star_chart_focused_hurston_keeps_all_six_markers_outside_the_disk() {
+        let mut a = system();
+        let body = a.logged("Stanton1").unwrap();
+        a.choose(body, true, 0.);
+        let camera = a.transition.as_ref().map_or(&a.camera, |(_, target, _)| target);
+        let radius = (dimensions(&a.objects[body]).0 / camera.extent) as f32;
+        let markers: Vec<_> = a
+            .objects
+            .iter()
+            .filter(|o| o.parent == Some(body) && o.kind == "OM")
+            .map(|o| camera.project(o.pos, 1.))
+            .collect();
+        assert_eq!(markers.len(), 6);
+        for (i, p) in markers.iter().enumerate() {
+            assert!(p.length() > radius);
+            assert!(markers[..i].iter().all(|other| (*p - *other).length() > 0.1));
+        }
+    }
+
     #[test]
     fn star_chart_orbit_detour_is_clear_and_stays_in_the_body_frame() {
         let mut a = system();

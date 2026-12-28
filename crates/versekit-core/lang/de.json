@@ -8297,6 +8297,7 @@
   "s_atlas_labels": "Namen",
   "s_atlas_route": "Route",
   "s_atlas_help": "Mausrad zum Zoomen · Ziehen zum Verschieben · Rechts ziehen zum Drehen · Doppelklick zum Fokussieren",
+  "s_atlas_schematic": "Beidseitige Sprungtore. System auf der Karte oder in der Liste wählen. Abstände zwischen Systemen sind schematisch.",
   "s_atlas_static": "Statische Systemkoordinaten ohne Tagesrotation. Entfernungen in Luftlinie.",
   "s_atlas_no_route": "Keine bestätigte Sprungverbindung",
   "s_atlas_focus": "Zentrieren",
