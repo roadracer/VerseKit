@@ -56,11 +56,47 @@ impl Desk {
         let preset = &super::super::state::data().presets[kind];
         let original = preset.sit.get(self.tabs.shown()).unwrap_or(&preset.items);
         let current = self.tabs.list();
-        current.len() == original.len()
-            && current
-                .iter()
-                .zip(original)
-                .all(|(a, b)| a.t == b.t && (a.x, a.y, a.w, a.h) == (b.x, b.y, b.w, b.h) && a.more == b.more)
+        let tab = self.tabs.tab();
+        if (tab.cols, tab.rows) != (50., 27.) {
+            return false;
+        }
+        // Before cruise was added the first pair occupied the entire row.
+        // Match every other property, including overrides on individual keys.
+        let legacy = kind == "flight" && current.len() + 1 == original.len();
+        let same = |old_party: bool| {
+            let mut items = current.iter();
+            for b in original {
+                let (x, w) = match b.t.as_str() {
+                    "mode" if legacy => (38., 6.),
+                    "limiter" if legacy => (44., 6.),
+                    "cruise" if legacy => continue,
+                    "partyRoster" if old_party => (0., 14.),
+                    "partyScene" if old_party => (14., 23.),
+                    "partyManage" if old_party => (37., 13.),
+                    _ => (b.x, b.w),
+                };
+                let Some(a) = items.next() else { return false };
+                if a.t != b.t || (a.x, a.y, a.w, a.h) != (x, b.y, w, b.h) || a.more != b.more {
+                    return false;
+                }
+            }
+            items.next().is_none()
+        };
+        same(false) || (kind == "party" && same(true))
+    }
+
+    pub(super) fn flight_button(&self, env: &Env, it: &Item) -> bool {
+        if self.tabs.edit
+            || self.tabs.tab().kind != "flight"
+            || (it.t != "systems" && (it.def().kind != "button" || !key(&it.t)))
+        {
+            return false;
+        }
+        let rect = env.place(Room::of(it));
+        env.flight.is_some()
+            || (rect.width() >= if it.t == "systems" { 225. } else { 58. }
+                && rect.height() >= 38.
+                && it.more.keys().all(|k| matches!(k.as_str(), "label" | "hold")))
     }
 
     pub(super) fn flight_strip(&mut self, ui: &mut Ui, env: &Env, seen: &mut HashSet<Id>) {
@@ -141,6 +177,7 @@ impl Desk {
             let id = ui.scope_id().with(("flight-deck", act));
             seen.insert(id);
             let spot = Spot {
+                flight: true,
                 id,
                 around: r.center(),
                 corner: r.min,
@@ -151,7 +188,15 @@ impl Desk {
         }
     }
 
-    pub(super) fn flight_face(&self, ui: &Ui, env: &Env, response: &Response, act: &str, hold: bool) -> Option<String> {
+    pub(super) fn flight_face(
+        &self,
+        ui: &Ui,
+        env: &Env,
+        response: &Response,
+        act: &str,
+        label: &str,
+        hold: bool,
+    ) -> Option<String> {
         let q = self.with_cx(ui.ctx(), env, false, |cx| cx.look(act));
         let c = &env.tints;
         let p = ui.painter_at(response.rect);
@@ -236,7 +281,7 @@ impl Desk {
             String::new()
         };
         let two = r.height() >= 34. && (!note.is_empty() || hold);
-        let label = tr(&def(act).name);
+        let label = tr(if label.is_empty() { &def(act).name } else { label });
         // Keep the command reply on the title line and reserve the lower line for telemetry.
         let (label, note) = if act == "gear" && q.wait {
             let state = self.with_cx(ui.ctx(), env, false, |cx| {
@@ -280,4 +325,17 @@ fn approach_needs_both_measurements_and_real_descent() {
     for (a, v) in [(0., -3.), (f64::NAN, -3.), (60., f64::NAN), (60., 0.), (60., 2.), (60., -0.5), (600., -1.)] {
         assert_eq!(eta(a, v), None);
     }
+}
+
+#[test]
+fn saved_party_grid_keeps_custom_column_widths() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "party").unwrap();
+    desk.tabs.choose(at);
+    for (item, (x, w)) in desk.tabs.tab_mut().items.iter_mut().zip([(0., 14.), (14., 23.), (37., 13.)]) {
+        (item.x, item.w) = (x, w);
+    }
+    assert!(desk.factory_grid("party"));
+    desk.tabs.tab_mut().items[0].w -= 1.;
+    assert!(!desk.factory_grid("party"));
 }

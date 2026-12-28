@@ -402,6 +402,7 @@ impl Desk {
             let id = ui.scope_id().with((&it.id, &hit.act));
             seen.insert(id);
             let spot = Spot {
+                flight: false,
                 id,
                 around: r.center(),
                 corner: r.min,

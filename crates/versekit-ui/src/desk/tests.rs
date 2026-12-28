@@ -844,3 +844,46 @@ fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
     assert_eq!(drill.state().desk.text(), layout);
     assert!(sent(&drill).is_empty());
 }
+
+#[test]
+fn saved_flight_deck_upgrades_only_the_view() {
+    let mut desk = Desk::new(None, false);
+    let tab = desk.tabs.tab_mut();
+    for items in std::iter::once(&mut tab.items).chain(tab.sit.values_mut()) {
+        items.retain(|it| it.t != "cruise");
+        for it in items {
+            match it.t.as_str() {
+                "mode" => it.w = 6.,
+                "limiter" => (it.x, it.w) = (44., 6.),
+                _ => {}
+            }
+        }
+    }
+    let saved = desk.tabs.text();
+    let mut drill = of(Desk::new(Some(&saved), false));
+    for width in [2752., 500.] {
+        drill.set_size(vec2(width, 700.));
+        drill.run_steps(3);
+        assert!(middle(&drill, "gear").y > 480.);
+        assert!(middle(&drill, "cruise").x < width);
+    }
+    assert_eq!(drill.state().desk.tabs.text(), saved);
+
+    let tab = desk.tabs.tab_mut();
+    tab.pin = "landing".into();
+    let systems = tab.sit.get_mut("landing").unwrap().iter_mut().find(|it| it.t == "systems").unwrap();
+    systems.set("hold", Some(true.into()));
+    let saved = desk.tabs.text();
+    let mut drill = of(Desk::new(Some(&saved), false));
+    let at = middle(&drill, "gear");
+    assert!(at.y < 750.);
+    click(&mut drill, at);
+    assert!(sent(&drill).is_empty());
+    pass(&mut drill, 1.2);
+    down(&mut drill, at);
+    pass(&mut drill, 0.9);
+    drill.drop_at(at);
+    drill.run_steps(2);
+    assert_eq!(sent(&drill), ["gear"]);
+    assert_eq!(drill.state().desk.tabs.text(), saved);
+}

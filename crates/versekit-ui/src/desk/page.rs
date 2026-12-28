@@ -945,6 +945,17 @@ impl Desk {
         let mut shown = self.tabs.list().to_vec();
         let (mut cols, mut rows) = (tab.cols, tab.rows);
         if let Some(strip) = env.flight {
+            if !shown.iter().any(|it| it.t == "cruise") {
+                // Upgrade the projection only. Keep the saved grid and editor untouched.
+                let preset = &super::state::data().presets["flight"];
+                for key in preset.items.iter().filter(|it| matches!(it.t.as_str(), "mode" | "limiter" | "cruise")) {
+                    if let Some(it) = shown.iter_mut().find(|it| it.t == key.t) {
+                        (it.x, it.w) = (key.x, key.w);
+                    } else {
+                        shown.push(Item { id: "flight-cruise".into(), ..key.clone() });
+                    }
+                }
+            }
             shown.retain(|it| it.t != "systems");
             if let Some(holo) = shown.iter_mut().find(|it| it.t == "holo") {
                 holo.h = 19.;
@@ -1009,7 +1020,7 @@ impl Desk {
             if env.mfd && displays::native(it) {
                 continue;
             }
-            if env.flight.is_some() && it.def().kind == "button" {
+            if self.flight_button(env, it) {
                 continue;
             }
             let room = sized.as_ref().filter(|(id, _)| *id == it.id).map_or(Room::of(it), |(_, room)| *room);
@@ -1078,7 +1089,7 @@ impl Desk {
                                 );
                             });
                         }
-                    } else {
+                    } else if !self.flight_button(env, it) {
                         self.element(&painter, env, it, rect, 1.0);
                     }
                 }
@@ -1152,22 +1163,18 @@ impl Desk {
                 self.instrument(ui, env, it, &mut seen);
                 continue;
             }
-            if env.flight.is_some() && it.def().kind == "button" {
-                let r = env.place(Room::of(it)).shrink(2.);
-                let id = base.with(("flight-key", &it.id));
-                seen.insert(id);
-                let spot = Spot {
-                    id,
-                    around: r.center(),
-                    corner: r.min,
-                    shape: shape_points("chamfer", r.width().into(), r.height().into()),
-                    degrees: 0,
-                };
-                self.spot(ui, env, &spot, &it.t, "", false);
-                continue;
-            }
-            let Some(drawn) = self.drawn.get(&it.id) else { continue };
-            let (w, h) = drawn.size;
+            let flight = self.flight_button(env, it);
+            let (w, h) = if flight {
+                if env.flight.is_some() {
+                    let r = env.place(Room::of(it)).shrink(2.);
+                    (r.width().into(), r.height().into())
+                } else {
+                    self.inner(env, it)
+                }
+            } else {
+                let Some(drawn) = self.drawn.get(&it.id) else { continue };
+                drawn.size
+            };
             let rect = Rect::from_center_size(env.place(Room::of(it)).center(), vec2(w as f32, h as f32));
             if matches!(it.def().kind.as_str(), "holo" | "figure") {
                 self.spin(ui, env, it, rect);
@@ -1175,17 +1182,28 @@ impl Desk {
             }
             // Switch rows can change columns when zoomed. Never hit-test a
             // different geometry from the texture actually on screen.
-            if !self.pictures.has_size(&it.id, drawn.size) {
+            if !flight && !self.pictures.has_size(&it.id, (w, h)) {
                 continue;
             }
             for (at, hit) in hits_of(it, w, h).into_iter().enumerate() {
                 let id = base.with(("hit", &it.id, at));
                 seen.insert(id);
                 let spot = Spot {
+                    flight,
                     id,
                     around: rect.center(),
                     corner: rect.min + vec2(hit.x as f32, hit.y as f32),
-                    shape: shape_points(if it.def().kind == "switches" { "rect" } else { it.shape() }, hit.w, hit.h),
+                    shape: shape_points(
+                        if flight {
+                            "chamfer"
+                        } else if it.def().kind == "switches" {
+                            "rect"
+                        } else {
+                            it.shape()
+                        },
+                        hit.w,
+                        hit.h,
+                    ),
                     degrees: it.rot(),
                 };
                 let label = if it.t == hit.act { it.label() } else { "" };
@@ -1208,12 +1226,13 @@ impl Desk {
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
-        let enabled = (!env.mfd && env.flight.is_none())
-            || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
+        let guarded = env.mfd || (self.tabs.tab().kind == "flight" && flight::key(act));
+        let enabled =
+            !guarded || (!self.pending.contains_key(act) && !self.with_cx(ui.ctx(), env, false, |cx| cx.look(act).off));
         let status = if env.mfd {
             self.face(ui, env, &response, act, hold)
-        } else if env.flight.is_some() && flight::key(act) {
-            self.flight_face(ui, env, &response, act, hold)
+        } else if spot.flight {
+            self.flight_face(ui, env, &response, act, label, hold)
         } else {
             None
         };
@@ -1236,7 +1255,7 @@ impl Desk {
         });
         // A stationary hold outlasts egui's click timeout. Check all movement, even a
         // drag that returned to its origin within the same frame.
-        let stationary = (!env.mfd && env.flight.is_none()) || !hold || {
+        let stationary = !guarded || !hold || {
             let limit = ui.ctx().options(|o| o.input_options.max_click_dist);
             ui.input(|i| {
                 i.pointer.press_origin().is_some_and(|origin| {
@@ -1582,6 +1601,9 @@ impl Desk {
             painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
             painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
         }
+        if self.tabs.tab().kind == "flight" && bar.width() >= 840. && !self.factory_grid("flight") {
+            metrics.extend([("radarAlt", "", "m"), ("vspeed", "", "m/s")]);
+        }
         let width = (bar.width() - if self.tabs.tab().kind == "flight" { 40.0 } else { 0.0 }) / metrics.len() as f32;
         for (i, (key, label, unit)) in metrics.into_iter().enumerate() {
             let pos = bar.min + vec2(width * i as f32, 0.0);
@@ -1594,9 +1616,9 @@ impl Desk {
             } else if matches!(key, "gear" | "mode") {
                 let word = self.with_cx(ui.ctx(), env, false, |cx| cx.told(key).word);
                 if word.is_empty() { "—".into() } else { tr(&word).into_owned() }
-            } else if !v.is_finite() {
+            } else if !v.is_finite() || (matches!(key, "radarAlt" | "vspeed") && self.readings().vehicle()) {
                 "—".to_owned()
-            } else if matches!(key, "temp" | "g") {
+            } else if matches!(key, "temp" | "g" | "vspeed" | "radarAlt") {
                 format!("{v:.1} {unit}")
             } else {
                 format!("{v:.0} {unit}")
@@ -1981,6 +2003,7 @@ impl Desk {
 
 /// A place that can be pressed, turned with its element.
 struct Spot {
+    flight: bool,
     id: Id,
     around: Pos2,
     corner: Pos2,
