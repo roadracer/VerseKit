@@ -220,23 +220,72 @@ impl Journal {
             {
                 continue;
             }
-            lines.push((*first, format!("-{}ms {key} {detail}\n", now.saturating_duration_since(*first).as_millis())));
+            lines.push((
+                *first,
+                key,
+                detail.clone(),
+                format!("-{}ms {key} {detail}\n", now.saturating_duration_since(*first).as_millis()),
+            ));
         }
-        lines.sort_by_key(|(at, _)| *at);
+        lines.sort_by_key(|(at, ..)| *at);
         let mut out =
             format!("HoboKit {build} | last {}s | F=FPS H=health L=location (presence only)\n", span.as_secs());
         let total = lines.len();
         for (key, n) in counts {
             let _ = writeln!(out, "{key} x{n}");
         }
-        // Sample evenly across the interval if transitions alone exceed the public report budget.
-        let stride = lines.iter().map(|(_, s)| s.len()).sum::<usize>().div_ceil(13500).max(1);
-        let _ = writeln!(out, "Timeline ({total} transitions, stride {stride}, relative to preview)");
-        for (_, line) in lines.into_iter().step_by(stride) {
-            if out.len() + line.len() > 15500 {
-                break;
+        // Preserve neighbouring observations around each cause before filling the
+        // remaining space with contiguous excerpts distributed across the interval.
+        // Sampling single lines at a fixed stride can hide every other phase.
+        let mut keep = vec![false; total];
+        let mut budget = 14000usize;
+        let mut include = |index: usize| {
+            let cost = lines[index].3.len() + 4; // reserve a possible gap marker
+            if !keep[index] && cost <= budget {
+                keep[index] = true;
+                budget -= cost;
             }
-            out.push_str(&line);
+        };
+        let mut causes = BTreeMap::new();
+        let mut variants = BTreeMap::new();
+        for (i, (_, key, detail, _)) in lines.iter().enumerate() {
+            causes.entry(key).or_insert(i);
+            variants.entry((key, detail)).or_insert(i);
+        }
+        let mut window = |i: usize| {
+            for j in i.saturating_sub(1)..(i + 2).min(total) {
+                include(j);
+            }
+        };
+        for &i in causes.values() {
+            window(i);
+        }
+        if total > 0 {
+            window(total - 1);
+        }
+        for &i in variants.values() {
+            window(i);
+        }
+        // Round-robin across time slices so a long burst cannot crowd out later episodes.
+        for offset in 0..total.div_ceil(16) {
+            for slice in 0..16 {
+                let i = slice * total / 16 + offset;
+                if i < (slice + 1) * total / 16 {
+                    include(i);
+                }
+            }
+        }
+        let shown = keep.iter().filter(|&&k| k).count();
+        let _ = writeln!(out, "Timeline ({shown}/{total} transitions, relative to preview; ... = omitted)");
+        let mut gap = false;
+        for ((_, _, _, line), selected) in lines.into_iter().zip(keep) {
+            if selected {
+                if gap {
+                    out.push_str("...\n");
+                }
+                out.push_str(&line);
+            }
+            gap = !selected;
         }
         out.trim_end().to_owned()
     }
@@ -270,6 +319,23 @@ mod tests {
         j.prune(now + RETENTION + Duration::from_secs(1));
         assert!(j.0.is_empty());
     }
+    #[test]
+    fn journal_keeps_both_phases_of_periodic_dropouts() {
+        let start = Instant::now();
+        let mut j = Journal(VecDeque::new());
+        let sample = Event::Received(7, Fields { fps: true, health: true, place: true }, 7);
+        for i in 0..440 {
+            j.push(start + Duration::from_secs(i * 3), if i % 2 == 0 { sample } else { Event::Empty(7) });
+        }
+        let text = j.render(start + Duration::from_secs(1320), 30, "r13");
+        assert!(text.len() < 16000 && text.contains("server.sender_empty x220"));
+        assert!(text.contains("-1320000ms receiver.sample #7 FHL ttl=7s\n-1317000ms server.sender_empty #7"));
+        assert!(text.contains("-6000ms receiver.sample #7 FHL ttl=7s\n-3000ms server.sender_empty #7"));
+        assert!(text.contains("\n...\n"));
+        assert!(text.matches("server.sender_empty #7").count() > 100);
+        assert!(text.matches("receiver.sample #7").count() > 100);
+    }
+
     #[test]
     fn journal_retains_early_transitions_across_busy_roster_polls() {
         let start = Instant::now();
