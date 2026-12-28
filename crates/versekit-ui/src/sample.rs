@@ -7534,7 +7534,20 @@ impl SamplePage {
                             shopping_page::show_page(page, scheme, &mut self.shopping, &mut self.crafting)
                         }
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
-                        "hf_contested" => contested_page::show_page(page, scheme, &mut self.contested),
+                        "hf_contested" => {
+                            if self.contested.tab == contested_page::Tab::Chart {
+                                self.contested.prepare_chart(self.store.as_ref().and_then(|s|s.paths.archive_file()),self.streamer);
+                            }
+                            self.contested.chart_place = if !self.streamer && self.contested.tab == contested_page::Tab::Chart {
+                                self.store.as_ref().and_then(|store| {
+                                    self.place_look.poll(&store.paths, |paths| versekit_core::location::place(paths, None))
+                                        .flatten().filter(|place| !place.travelling).and_then(|place| place.key)
+                                })
+                            } else {
+                                None
+                            };
+                            contested_page::show_page(page, scheme, &mut self.contested);
+                        }
                         "hf_serverstatus" => {
                             crate::serverstatus_page::show_page(page, scheme, &mut self.server_status);
                         }
