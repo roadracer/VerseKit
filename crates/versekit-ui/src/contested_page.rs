@@ -160,6 +160,10 @@ impl Default for ContestedState {
 }
 
 impl ContestedState {
+    pub(crate) fn prepare_chart(&mut self,archive:Option<String>,streamer:bool){
+        self.chart.prepare(archive,streamer);
+    }
+
     pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
         self.local_only = local_only;
         if local_only {
@@ -454,7 +458,7 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
         }
         Tab::Timers => timers_card(ui, scheme, state, now),
         Tab::Maps => maps_section(ui, scheme, state),
-        Tab::Chart => state.chart.show(ui, state.paths.as_ref(), state.chart_place.as_deref()),
+        Tab::Chart => state.chart.show(ui, state.chart_place.as_deref()),
     }
 }
 

@@ -7348,6 +7348,9 @@ impl SamplePage {
                         }
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
                         "hf_contested" => {
+                            if self.contested.tab == contested_page::Tab::Chart {
+                                self.contested.prepare_chart(self.store.as_ref().and_then(|s|s.paths.archive_file()),self.streamer);
+                            }
                             self.contested.chart_place = if !self.streamer && self.contested.tab == contested_page::Tab::Chart {
                                 self.store.as_ref().and_then(|store| {
                                     self.place_look.poll(&store.paths, |paths| versekit_core::location::place(paths, None))

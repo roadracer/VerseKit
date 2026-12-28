@@ -21,10 +21,7 @@ use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use versekit_core::{
-    language::{SpawnWithLanguage as _, t},
-    paths::Paths,
-};
+use versekit_core::language::{SpawnWithLanguage as _, t};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +48,7 @@ struct Object {
     system: String,
     name: String,
     key: String,
-    entity: String,
+
     kind: String,
     pos: [f64; 3],
     parent: Option<usize>,
@@ -63,7 +60,12 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
-fn parse(bytes: &[u8]) -> Option<Vec<Object>> {
+struct CatalogData {
+    objects: Vec<Object>,
+    aliases: HashMap<String, Option<usize>>,
+}
+
+fn parse(bytes: &[u8]) -> Option<CatalogData> {
     #[derive(Deserialize)]
     struct Catalog {
         #[serde(rename = "starmapObjects")]
@@ -140,7 +142,7 @@ fn parse(bytes: &[u8]) -> Option<Vec<Object>> {
             system,
             name,
             key: r.class_name.clone(),
-            entity: r.entity_name.clone().unwrap_or_default(),
+
             kind: r.kind.clone().unwrap_or_default(),
             pos: r.position?,
             parent,
@@ -153,18 +155,51 @@ fn parse(bytes: &[u8]) -> Option<Vec<Object>> {
             objects[p].children.push(i)
         }
     }
-    (!objects.is_empty()).then_some(objects)
+    // A hidden or unplaced record still owns its aliases. Never let a visible
+    // namesake inherit that record's position in the log.
+    let mut aliases = HashMap::new();
+    for r in &raw.objects {
+        let id = ids.get(r.guid.as_str()).copied();
+        for alias in
+            [Some(r.class_name.as_str()), r.entity_name.as_deref(), r.name.as_ref().and_then(|n| n.en.as_deref())]
+                .into_iter()
+                .flatten()
+        {
+            let alias = alias.trim().to_ascii_lowercase();
+            if !alias.is_empty() {
+                aliases
+                    .entry(alias)
+                    .and_modify(|old| {
+                        if *old != id {
+                            *old = None
+                        }
+                    })
+                    .or_insert(id);
+            }
+        }
+    }
+    (!objects.is_empty()).then_some(CatalogData { objects, aliases })
 }
 
 #[derive(Default)]
 pub(super) struct Chart {
-    job: Option<Receiver<Option<Vec<Object>>>>,
+    archive: Option<String>,
+    job: Option<Receiver<Option<CatalogData>>>,
     failed: bool,
     atlas: Option<Atlas>,
 }
 
 impl Chart {
-    pub(super) fn show(&mut self, ui: &mut Ui, paths: Option<&Paths>, key: Option<&str>) {
+    pub(super) fn prepare(&mut self, archive: Option<String>, streamer: bool) {
+        if archive != self.archive {
+            *self = Self { archive, ..Default::default() };
+        }
+        if streamer && let Some(atlas) = &mut self.atlas {
+            atlas.hide_logged_view();
+        }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
         if let Some(job) = &self.job {
             match job.try_recv() {
                 Err(TryRecvError::Empty) => {
@@ -183,19 +218,18 @@ impl Chart {
             atlas.show(ui, key);
             return;
         }
-        if self.failed || paths.is_none() {
+        if self.failed || self.archive.is_none() {
             ui.label(t("s_atlas_failed"));
         }
-        if let Some(paths) = paths
+        if let Some(file) = &self.archive
             && ui.button(t("s_atlas_load")).clicked()
         {
-            let paths = paths.working_copy();
+            let file = file.clone();
             let (send, recv) = mpsc::channel();
             let ctx = ui.ctx().clone();
             let started = std::thread::Builder::new().name("star-chart".into()).spawn_with_language(move || {
-                let data = paths
-                    .archive_file()
-                    .and_then(|file| versekit_gamedata::GameData::open_file(file).ok())
+                let data = versekit_gamedata::GameData::open_file(file)
+                    .ok()
                     .and_then(|game| game.catalog_of("records/starmap/pu/").ok())
                     .and_then(|bytes| parse(&bytes));
                 let _ = send.send(data);
@@ -248,10 +282,12 @@ struct Atlas {
     outposts: bool,
     route: bool,
     player: bool,
+    from_log: bool,
+    aliases: HashMap<String, Option<usize>>,
 }
 
 impl Atlas {
-    fn new(objects: Vec<Object>) -> Self {
+    fn new(CatalogData { objects, aliases }: CatalogData) -> Self {
         let systems = objects.iter().map(|o| o.system.clone()).collect();
         Self {
             objects,
@@ -271,11 +307,16 @@ impl Atlas {
             outposts: true,
             route: true,
             player: true,
+            from_log: false,
+            aliases,
         }
     }
 
     fn navigate(&mut self, system: Option<String>, focus: Option<usize>, now: f64) {
         let same = system == self.system;
+        if !same || system.is_none() {
+            self.from_log = false;
+        }
         self.system = system;
         self.focus = focus;
         self.selected = focus;
@@ -301,6 +342,9 @@ impl Atlas {
 
     fn choose(&mut self, i: usize, focus: bool, now: f64) {
         let o = &self.objects[i];
+        if focus && self.focus != Some(i) {
+            self.from_log = false;
+        }
         if focus || self.system.as_ref() != Some(&o.system) || self.focus != o.parent {
             self.navigate(Some(o.system.clone()), if focus { Some(i) } else { o.parent }, now);
         }
@@ -342,21 +386,28 @@ impl Atlas {
     }
 
     fn logged(&self, key: &str) -> Option<usize> {
-        if key.is_empty() {
-            return None;
+        let alias = key.trim().to_ascii_lowercase();
+        if let Some(id) = self.aliases.get(&alias) {
+            return *id;
         }
-        let mut exact = self
-            .objects
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.key.eq_ignore_ascii_case(key) || o.entity.eq_ignore_ascii_case(key));
-        if let Some((i, _)) = exact.next() {
-            return exact.next().is_none().then_some(i);
+        let name = versekit_core::location::in_game_name(key)?;
+        self.aliases.get(&name.to_ascii_lowercase()).copied().flatten()
+    }
+
+    fn visit_logged(&mut self, i: usize, now: f64) {
+        self.choose(i, true, now);
+        self.from_log = true;
+    }
+
+    fn hide_logged_view(&mut self) {
+        if self.from_log {
+            self.system = None;
+            self.selected = None;
+            self.focus = None;
+            self.camera = Camera::default();
+            self.transition = None;
+            self.from_log = false;
         }
-        let name = versekit_core::location::in_game_name(key).unwrap_or(key);
-        let mut names = self.objects.iter().enumerate().filter(|(_, o)| o.name.eq_ignore_ascii_case(name));
-        let (i, _) = names.next()?;
-        names.next().is_none().then_some(i)
     }
 
     fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
@@ -395,7 +446,7 @@ impl Atlas {
                 ui.checkbox(&mut self.player, t("s_atlas_last"));
                 if let Some(i) = logged {
                     if ui.button(&self.objects[i].name).clicked() {
-                        self.choose(i, true, now)
+                        self.visit_logged(i, now)
                     }
                 } else {
                     ui.label(k);
@@ -713,10 +764,10 @@ mod tests {
     fn atlas() -> Atlas {
         Atlas::new(parse(br#"{"starmapObjects":[
         {"guid":"a","className":"Nyx1","name":{"en":"Nyx I"},"position":[10000000000,0,0],"system":"nyx"},
-        {"guid":"b","className":"hidden","hideInStarmap":true,"parentGuid":"a","system":"nyx","position":[0,0,0]},
+        {"guid":"b","className":"hidden","entityName":"PortAlias","hideInStarmap":true,"parentGuid":"a","system":"nyx","position":[0,0,0]},
         {"guid":"c","className":"Nyx1_site","name":{"en":"Landing"},"placedUnderGuid":"b","system":"nyx","position":[10000000003,4,0]},
-        {"guid":"d","className":"Port","name":{"en":"Landing"},"system":"pyro","position":[0,0,0]},
-        {"guid":"e","className":"unplaced","system":"nyx","position":null}
+        {"guid":"d","className":"Port","entityName":"PortAlias","name":{"en":"Landing"},"system":"pyro","position":[0,0,0]},
+        {"guid":"e","className":"unplaced","name":{"en":"Nyx I"},"system":"nyx","position":null}
         ]}"#).unwrap())
     }
 
@@ -725,6 +776,8 @@ mod tests {
         let mut a = atlas();
         assert_eq!(a.objects.len(), 3);
         assert_eq!(a.logged("Landing"), None);
+        assert_eq!(a.logged("Nyx I"), None);
+        assert_eq!(a.logged("PortAlias"), None);
         assert_eq!(a.logged(""), None);
         let site = a.logged("nyx1_site").unwrap();
         let body = a.logged("Nyx1").unwrap();
@@ -751,13 +804,40 @@ mod tests {
             [("nyx", "pyro"), ("pyro", "nyx"), ("pyro", "stanton"), ("stanton", "pyro")].iter().enumerate()
         {
             let row = serde_json::json!({"starmapObjects":[{"guid":i.to_string(),"className":format!("JumpPoint_{from}_{to}"),"type":"JumpPoint","system":from,"position":[1,2,3]}]});
-            a.objects.extend(parse(row.to_string().as_bytes()).unwrap());
+            a.objects.extend(parse(row.to_string().as_bytes()).unwrap().objects);
         }
         a.systems.insert("stanton".into());
         a.objects[a.finish.unwrap()].system = "stanton".into();
         assert_eq!(a.itinerary(), vec![a.start.unwrap(), 3, 4, 5, 6, a.finish.unwrap()]);
         a.objects[6].key = "JumpPoint_Stanton_Pyro_Wrecksite".into();
         assert!(a.itinerary().is_empty());
+    }
+
+    #[test]
+    fn star_chart_streamer_drops_log_camera_but_keeps_manual_navigation() {
+        let mut a = atlas();
+        let body = a.logged("Nyx1").unwrap();
+        let site = a.logged("Nyx1_site").unwrap();
+        a.choose(body, true, 0.);
+        a.hide_logged_view();
+        assert_eq!(a.focus, Some(body));
+        a.visit_logged(site, 1.);
+        assert!(a.transition.is_some());
+        a.hide_logged_view();
+        assert!(a.transition.is_none() && a.system.is_none() && a.focus.is_none() && a.selected.is_none());
+        assert_eq!(a.camera.origin, [0.; 3]);
+    }
+
+    #[test]
+    fn star_chart_switching_archives_discards_loaded_and_pending_data() {
+        let (send, recv) = mpsc::channel();
+        let mut chart =
+            Chart { archive: Some("LIVE".into()), atlas: Some(atlas()), job: Some(recv), ..Default::default() };
+        chart.prepare(Some("LIVE".into()), false);
+        assert!(chart.atlas.is_some());
+        chart.prepare(Some("PTU".into()), false);
+        assert!(chart.atlas.is_none() && chart.job.is_none());
+        assert!(send.send(None).is_err());
     }
 
     #[test]
