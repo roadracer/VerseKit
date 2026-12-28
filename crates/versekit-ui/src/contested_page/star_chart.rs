@@ -1,0 +1,834 @@
+// VerseKit — companion for Star Citizen.
+// Copyright (C) 2026 Xharig
+//
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! Local, orthographic star chart. System containers have independent metre frames.
+//! Keep all world arithmetic in f64 until the subtraction of the camera origin.
+use egui::{Align2, Color32, FontId, PointerButton, Sense, Ui, Vec2, vec2};
+use serde::Deserialize;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use versekit_core::{
+    language::{SpawnWithLanguage as _, t},
+    paths::Paths,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    guid: String,
+    class_name: String,
+    name: Option<Name>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    parent_guid: Option<String>,
+    placed_under_guid: Option<String>,
+    system: Option<String>,
+    entity_name: Option<String>,
+    hide_in_starmap: Option<bool>,
+    position: Option<[f64; 3]>,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    en: Option<String>,
+}
+
+struct Object {
+    system: String,
+    name: String,
+    key: String,
+    entity: String,
+    kind: String,
+    pos: [f64; 3],
+    parent: Option<usize>,
+    children: Vec<usize>,
+    search: String,
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+fn parse(bytes: &[u8]) -> Option<Vec<Object>> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        #[serde(rename = "starmapObjects")]
+        objects: Vec<Record>,
+    }
+    let raw: Catalog = serde_json::from_slice(bytes).ok()?;
+    let records: HashMap<_, _> = raw.objects.iter().map(|r| (r.guid.as_str(), r)).collect();
+    // Jump points are hidden in LIVE. Only expose reciprocal records, never a wreck
+    // or a gate whose translated name disagrees with the available system IDs.
+    let gates: BTreeSet<_> = raw
+        .objects
+        .iter()
+        .filter(|r| r.kind.as_deref() == Some("JumpPoint") && r.position.is_some())
+        .filter_map(|r| {
+            let mut fields = r.class_name.split('_');
+            if fields.next()? != "JumpPoint" {
+                return None;
+            }
+            let a = fields.next()?.to_lowercase();
+            let b = fields.next()?.to_lowercase();
+            (fields.next().is_none() && r.system.as_ref() == Some(&a)).then_some((a, b))
+        })
+        .collect();
+    let paired: BTreeSet<_> = gates
+        .iter()
+        .filter(|(a, b)| gates.contains(&(b.clone(), a.clone())))
+        .map(|(a, b)| format!("jumppoint_{a}_{b}"))
+        .collect();
+    let mut visible: Vec<_> = raw
+        .objects
+        .iter()
+        .filter(|r| {
+            (r.hide_in_starmap != Some(true) || paired.contains(&r.class_name.to_lowercase()))
+                && r.system.as_ref().is_some_and(|s| !s.is_empty())
+                && r.position.is_some_and(|v| v.into_iter().all(f64::is_finite))
+        })
+        .collect();
+    visible.sort_by_key(|r| (&r.system, &r.class_name));
+    let ids: HashMap<_, _> = visible.iter().enumerate().map(|(i, r)| (r.guid.as_str(), i)).collect();
+    let mut objects = Vec::new();
+    for r in &visible {
+        let system = r.system.clone()?;
+        let name = r
+            .name
+            .as_ref()
+            .and_then(|n| n.en.as_deref())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&r.class_name)
+            .to_owned();
+        let mut next = *r;
+        let mut parent = None;
+        // Intervening hidden containers can still link a surface site to its body.
+        for _ in 0..32 {
+            let Some(up) =
+                next.placed_under_guid.as_ref().or(next.parent_guid.as_ref()).and_then(|id| records.get(id.as_str()))
+            else {
+                break;
+            };
+            if up.kind.as_deref() == Some("Star")
+                || up.guid == r.guid
+                || up.system.as_ref().is_some_and(|s| s != &system)
+            {
+                break;
+            }
+            if let Some(id) = ids.get(up.guid.as_str()) {
+                parent = Some(*id);
+                break;
+            }
+            next = up;
+        }
+        let search = format!("{system} {name} {}", r.class_name).to_lowercase();
+        objects.push(Object {
+            system,
+            name,
+            key: r.class_name.clone(),
+            entity: r.entity_name.clone().unwrap_or_default(),
+            kind: r.kind.clone().unwrap_or_default(),
+            pos: r.position?,
+            parent,
+            children: vec![],
+            search,
+        });
+    }
+    for i in 0..objects.len() {
+        if let Some(p) = objects[i].parent {
+            objects[p].children.push(i)
+        }
+    }
+    (!objects.is_empty()).then_some(objects)
+}
+
+#[derive(Default)]
+pub(super) struct Chart {
+    job: Option<Receiver<Option<Vec<Object>>>>,
+    failed: bool,
+    atlas: Option<Atlas>,
+}
+
+impl Chart {
+    pub(super) fn show(&mut self, ui: &mut Ui, paths: Option<&Paths>, key: Option<&str>) {
+        if let Some(job) = &self.job {
+            match job.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.label(t("s_atlas_loading"));
+                    return;
+                }
+                result => {
+                    self.job = None;
+                    self.atlas = result.ok().flatten().map(Atlas::new);
+                    self.failed = self.atlas.is_none();
+                }
+            }
+        }
+        if let Some(atlas) = &mut self.atlas {
+            atlas.show(ui, key);
+            return;
+        }
+        if self.failed || paths.is_none() {
+            ui.label(t("s_atlas_failed"));
+        }
+        if let Some(paths) = paths
+            && ui.button(t("s_atlas_load")).clicked()
+        {
+            let paths = paths.working_copy();
+            let (send, recv) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            let started = std::thread::Builder::new().name("star-chart".into()).spawn_with_language(move || {
+                let data = paths
+                    .archive_file()
+                    .and_then(|file| versekit_gamedata::GameData::open_file(file).ok())
+                    .and_then(|game| game.catalog_of("records/starmap/pu/").ok())
+                    .and_then(|bytes| parse(&bytes));
+                let _ = send.send(data);
+                ctx.request_repaint();
+            });
+            if started.is_ok() { self.job = Some(recv) } else { self.failed = true }
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+struct Camera {
+    origin: [f64; 3],
+    extent: f64,
+    pan: Vec2,
+    yaw: f64,
+    pitch: f64,
+}
+
+impl Camera {
+    fn project(&self, p: [f64; 3], size: f32) -> Vec2 {
+        let [x, y, z] = std::array::from_fn(|i| p[i] - self.origin[i]);
+        let (s, c) = self.yaw.sin_cos();
+        let (a, b) = self.pitch.sin_cos();
+        let scale = f64::from(size) / self.extent;
+        self.pan + vec2(((x * c - y * s) * scale) as f32, (-((x * s + y * c) * b + z * a) * scale) as f32)
+    }
+    fn zoom(&mut self, anchor: Vec2, delta: f32) {
+        let old = self.extent;
+        self.extent = (old * (-f64::from(delta) * 0.004).exp()).clamp(100., 1e13);
+        self.pan = anchor + (self.pan - anchor) * (old / self.extent) as f32;
+    }
+}
+
+struct Atlas {
+    objects: Vec<Object>,
+    systems: BTreeSet<String>,
+    system: Option<String>,
+    focus: Option<usize>,
+    selected: Option<usize>,
+    camera: Camera,
+    transition: Option<(Camera, Camera, f64)>,
+    query: String,
+    start: Option<usize>,
+    finish: Option<usize>,
+    pins: BTreeSet<usize>,
+    labels: bool,
+    markers: bool,
+    stations: bool,
+    outposts: bool,
+    route: bool,
+    player: bool,
+}
+
+impl Atlas {
+    fn new(objects: Vec<Object>) -> Self {
+        let systems = objects.iter().map(|o| o.system.clone()).collect();
+        Self {
+            objects,
+            systems,
+            system: None,
+            focus: None,
+            selected: None,
+            camera: Camera::default(),
+            transition: None,
+            query: String::new(),
+            start: None,
+            finish: None,
+            pins: BTreeSet::new(),
+            labels: true,
+            markers: true,
+            stations: true,
+            outposts: true,
+            route: true,
+            player: true,
+        }
+    }
+
+    fn navigate(&mut self, system: Option<String>, focus: Option<usize>, now: f64) {
+        let same = system == self.system;
+        self.system = system;
+        self.focus = focus;
+        self.selected = focus;
+        self.query.clear();
+        let origin = focus.map_or([0.; 3], |i| self.objects[i].pos);
+        let radius = if let Some(i) = focus {
+            self.objects[i].children.iter().map(|&j| distance(origin, self.objects[j].pos)).fold(2500., f64::max)
+        } else {
+            self.objects
+                .iter()
+                .filter(|o| Some(&o.system) == self.system.as_ref())
+                .map(|o| distance(origin, o.pos))
+                .fold(1e6, f64::max)
+        };
+        let target = Camera { origin, extent: radius * 2.35, ..Default::default() };
+        self.transition = None;
+        if same && self.system.is_some() {
+            self.transition = Some((self.camera.clone(), target, now));
+        } else {
+            self.camera = target
+        }
+    }
+
+    fn choose(&mut self, i: usize, focus: bool, now: f64) {
+        let o = &self.objects[i];
+        if focus || self.system.as_ref() != Some(&o.system) || self.focus != o.parent {
+            self.navigate(Some(o.system.clone()), if focus { Some(i) } else { o.parent }, now);
+        }
+        self.selected = Some(i);
+    }
+
+    /// Shortest chain of reciprocal gates. Distances are only defined within one system.
+    fn itinerary(&self) -> Vec<usize> {
+        let (Some(a), Some(b)) = (self.start, self.finish) else { return vec![] };
+        let destination = &self.objects[b].system;
+        let mut pending = std::collections::VecDeque::from([(&self.objects[a].system, vec![a])]);
+        let mut seen = BTreeSet::new();
+        while let Some((from, mut path)) = pending.pop_front() {
+            if from == destination {
+                path.push(b);
+                return path;
+            }
+            if !seen.insert(from) {
+                continue;
+            }
+            for to in &self.systems {
+                if seen.contains(to) {
+                    continue;
+                }
+                let gate = |x: &str, y: &str| {
+                    let key = format!("JumpPoint_{x}_{y}");
+                    self.objects
+                        .iter()
+                        .position(|o| o.system == x && o.kind == "JumpPoint" && o.key.eq_ignore_ascii_case(&key))
+                };
+                if let (Some(exit), Some(entry)) = (gate(from, to), gate(to, from)) {
+                    let mut next = path.clone();
+                    next.extend([exit, entry]);
+                    pending.push_back((to, next));
+                }
+            }
+        }
+        vec![]
+    }
+
+    fn logged(&self, key: &str) -> Option<usize> {
+        if key.is_empty() {
+            return None;
+        }
+        let mut exact = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.key.eq_ignore_ascii_case(key) || o.entity.eq_ignore_ascii_case(key));
+        if let Some((i, _)) = exact.next() {
+            return exact.next().is_none().then_some(i);
+        }
+        let name = versekit_core::location::in_game_name(key).unwrap_or(key);
+        let mut names = self.objects.iter().enumerate().filter(|(_, o)| o.name.eq_ignore_ascii_case(name));
+        let (i, _) = names.next()?;
+        names.next().is_none().then_some(i)
+    }
+
+    fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
+        let now = ui.input(|i| i.time);
+        let logged = key.and_then(|k| self.logged(k));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("s_atlas_overview")).clicked() {
+                self.navigate(None, None, now)
+            }
+            if let Some(system) = self.system.clone() {
+                if ui.button(t("s_atlas_back")).clicked() {
+                    if let Some(i) = self.focus {
+                        self.navigate(Some(system.clone()), self.objects[i].parent, now)
+                    } else {
+                        self.navigate(None, None, now)
+                    }
+                }
+                ui.strong(&system);
+                if let Some(i) = self.focus {
+                    ui.label(format!("› {}", self.objects[i].name));
+                }
+                if ui.button(t("s_atlas_reset")).clicked() {
+                    let selected = self.selected;
+                    self.navigate(self.system.clone(), self.focus, now);
+                    self.selected = selected;
+                }
+            }
+            ui.checkbox(&mut self.labels, t("s_atlas_labels"));
+            ui.checkbox(&mut self.markers, t("s_atlas_marker"));
+            ui.checkbox(&mut self.stations, t("s_atlas_stations"));
+            ui.checkbox(&mut self.outposts, t("s_atlas_outposts"));
+            ui.checkbox(&mut self.route, t("s_atlas_route"));
+        });
+        if let Some(k) = key {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.player, t("s_atlas_last"));
+                if let Some(i) = logged {
+                    if ui.button(&self.objects[i].name).clicked() {
+                        self.choose(i, true, now)
+                    }
+                } else {
+                    ui.label(k);
+                }
+            });
+        }
+        let height = (ui.ctx().content_rect().height() * 0.55).clamp(320., 740.);
+        let width = ui.available_width();
+        let sidebar = (width * 0.32).clamp(190., 340.);
+        let player = logged.filter(|_| self.player);
+        ui.horizontal_top(|ui| {
+            let size = vec2((width - sidebar - ui.spacing().item_spacing.x).max(80.), height);
+            if self.system.is_none() {
+                ui.allocate_ui(size, |ui| {
+                    ui.set_min_size(size);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(20.);
+                        ui.heading(t("s_atlas_title"));
+                        ui.add_space(20.);
+                        for system in self.systems.clone() {
+                            let count = self.objects.iter().filter(|o| o.system == system).count();
+                            if ui
+                                .add_sized(
+                                    [size.x * 0.8, 56.],
+                                    egui::Button::new(format!("{}    ·    {count}", system.to_uppercase())),
+                                )
+                                .clicked()
+                            {
+                                self.navigate(Some(system), None, now)
+                            }
+                        }
+                    });
+                });
+            } else {
+                self.scene(ui, size, now, player);
+            }
+            ui.allocate_ui_with_layout(vec2(sidebar, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(sidebar);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query).hint_text(t("s_atlas_search")).desired_width(sidebar),
+                );
+                egui::ScrollArea::vertical().id_salt("atlas-card").max_height(height - 36.).show(ui, |ui| {
+                    self.card(ui, now);
+                    ui.separator();
+                    ui.strong(t("s_atlas_objects"));
+                    let q = self.query.trim().to_lowercase();
+                    let mut matches: Vec<_> = self
+                        .objects
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, o)| {
+                            if !q.is_empty() {
+                                o.search.contains(&q)
+                            } else {
+                                self.system.as_ref().is_some_and(|s| s == &o.system) && o.parent == self.focus
+                            }
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    matches.sort_by_key(|&i| &self.objects[i].name);
+                    if matches.is_empty() && !q.is_empty() {
+                        ui.label(t("s_atlas_empty"));
+                    }
+                    for i in matches {
+                        let o = &self.objects[i];
+                        let title = if q.is_empty() { o.name.clone() } else { format!("{} · {}", o.name, o.system) };
+                        let click = ui.push_id(i, |ui| ui.selectable_label(Some(i) == self.selected, title)).inner;
+                        if click.clicked() {
+                            self.choose(i, !q.is_empty() || click.double_clicked(), now);
+                            break;
+                        }
+                    }
+                });
+            });
+        });
+        ui.small(t("s_atlas_help"));
+        ui.small(t("s_atlas_static"));
+    }
+
+    fn card(&mut self, ui: &mut Ui, now: f64) {
+        if let Some(i) = self.selected {
+            let o = &self.objects[i];
+            ui.heading(&o.name);
+            ui.label(format!("{} · {}", o.system, o.kind));
+            if o.children.is_empty() && matches!(o.kind.as_str(), "Planet" | "Moon") {
+                ui.small(t("s_atlas_no_sites"));
+            }
+            if let Some(j) = o.parent
+                && ui.link(&self.objects[j].name).clicked()
+            {
+                self.choose(j, true, now)
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t("s_atlas_focus")).clicked() {
+                    self.choose(i, true, now)
+                }
+                let pinned = self.pins.contains(&i);
+                if ui.button(t(if pinned { "s_atlas_unpin" } else { "s_atlas_pin" })).clicked() && !self.pins.remove(&i)
+                {
+                    self.pins.insert(i);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t("s_atlas_start")).clicked() {
+                    self.start = Some(i)
+                }
+                if ui.button(t("s_atlas_finish")).clicked() {
+                    self.finish = Some(i)
+                }
+            });
+        }
+        if self.route && (self.start.is_some() || self.finish.is_some()) {
+            ui.separator();
+            let path = self.itinerary();
+            ui.small(t("s_atlas_direct"));
+            if let Some(i) = self.start
+                && ui.link(format!("{} · {}", t("s_atlas_start"), self.objects[i].name)).clicked()
+            {
+                self.choose(i, true, now)
+            }
+            for pair in path.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if self.objects[a].system == self.objects[b].system {
+                    ui.monospace(format!("{:.2} km", distance(self.objects[a].pos, self.objects[b].pos) / 1000.));
+                }
+                if Some(b) != self.finish && ui.link(&self.objects[b].name).clicked() {
+                    self.choose(b, true, now)
+                }
+            }
+            if self.start.is_some() && self.finish.is_some() && path.is_empty() {
+                ui.label(t("s_atlas_no_route"));
+            }
+            if let Some(i) = self.finish
+                && ui.link(format!("{} · {}", t("s_atlas_finish"), self.objects[i].name)).clicked()
+            {
+                self.choose(i, true, now)
+            }
+            if ui.button(t("s_atlas_clear")).clicked() {
+                self.start = None;
+                self.finish = None
+            }
+        }
+        if self.markers && !self.pins.is_empty() {
+            ui.separator();
+            ui.strong(t("s_atlas_marker"));
+            for i in self.pins.clone() {
+                if ui.link(&self.objects[i].name).clicked() {
+                    self.choose(i, true, now)
+                }
+            }
+        }
+    }
+
+    fn scene(&mut self, ui: &mut Ui, size: Vec2, now: f64, player: Option<usize>) {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        let center = rect.center();
+        let pointer = response.hover_pos();
+        let side = size.min_elem();
+        let delta = response.drag_delta();
+        let scroll =
+            if pointer.is_some() { ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y)) } else { 0. };
+        if scroll != 0. || delta != Vec2::ZERO {
+            self.transition = None
+        }
+        if let Some((from, to, start)) = &self.transition {
+            let u = ((now - start) / 0.42).clamp(0., 1.);
+            let k = u * u * (3. - 2. * u);
+            let cam = &mut self.camera;
+            cam.extent = from.extent * (to.extent / from.extent).powf(k);
+            // Move towards the new centre faster when zooming in across many orders of magnitude.
+            let weight = if (from.extent - to.extent).abs() < 1e-6 {
+                1. - k
+            } else {
+                (cam.extent - to.extent) / (from.extent - to.extent)
+            };
+            cam.origin = std::array::from_fn(|i| to.origin[i] + (from.origin[i] - to.origin[i]) * weight);
+            cam.pan = from.pan * (1. - k) as f32;
+            cam.yaw = from.yaw * (1. - k);
+            cam.pitch = from.pitch * (1. - k);
+            if u >= 1. { self.transition = None } else { ui.ctx().request_repaint() }
+        }
+        let path = if self.route { self.itinerary() } else { vec![] };
+        let cam = &mut self.camera;
+        if let Some(p) = pointer
+            && scroll != 0.
+        {
+            cam.zoom(p - center, scroll)
+        }
+        if response.dragged_by(PointerButton::Secondary) {
+            cam.yaw += f64::from(delta.x) * 0.008;
+            cam.pitch = (cam.pitch + f64::from(delta.y) * 0.008).clamp(-1.57, 1.57);
+        } else {
+            cam.pan += delta
+        }
+        let cyan = Color32::from_rgb(99, 216, 248);
+        let amber = Color32::from_rgb(255, 195, 94);
+        let grid = Color32::from_rgb(27, 50, 68);
+        painter.rect_filled(rect, 6., Color32::from_rgb(8, 18, 30));
+        for n in 1..8 {
+            painter.circle_stroke(center, side * n as f32 / 16., (1., grid));
+        }
+        for axis in [Vec2::X, Vec2::Y] {
+            painter.line_segment([center - axis * size, center + axis * size], (1., grid));
+        }
+        let scale = 10f64.powf((cam.extent * 0.25).log10().floor());
+        let left = rect.left_bottom() + vec2(14., -16.);
+        painter.line_segment([left, left + vec2((scale / cam.extent) as f32 * side, 0.)], (2., cyan));
+        painter.text(
+            left - vec2(0., 5.),
+            Align2::LEFT_BOTTOM,
+            format!("{} km", scale / 1000.),
+            FontId::monospace(11.),
+            cyan,
+        );
+        let project = |i: usize| center + cam.project(self.objects[i].pos, side);
+        let here = |i: usize| Some(&self.objects[i].system) == self.system.as_ref();
+        for leg in path.windows(2) {
+            if here(leg[0]) && here(leg[1]) {
+                painter.line_segment([project(leg[0]), project(leg[1])], (1.5, amber));
+            }
+        }
+        let mut points = vec![];
+        for (i, o) in self.objects.iter().enumerate() {
+            if !here(i) {
+                continue;
+            }
+            let point = project(i);
+            if !rect.contains(point) {
+                continue;
+            }
+            let priority = if self.selected == Some(i) {
+                6
+            } else if player == Some(i) {
+                5
+            } else if self.route && (path.contains(&i) || [self.start, self.finish].contains(&Some(i))) {
+                4
+            } else if self.markers && self.pins.contains(&i) {
+                3
+            } else if self.focus == Some(i) || o.parent == self.focus {
+                2
+            } else if !o.children.is_empty() {
+                1
+            } else {
+                0
+            };
+            if priority < 3
+                && ((!self.stations && o.kind.starts_with("Manmade"))
+                    || (!self.outposts && o.kind.starts_with("Outpost")))
+            {
+                continue;
+            }
+            points.push((priority, i, point));
+        }
+        points.sort_by_key(|&(priority, _, _)| std::cmp::Reverse(priority));
+        let mut occupied: Vec<egui::Rect> = vec![];
+        let mut dots = vec![];
+        let mut hit = None;
+        let mut nearest = 12.;
+        for (priority, i, p) in points {
+            let d = pointer.map_or(f32::MAX, |m| m.distance(p));
+            if d < nearest {
+                nearest = d;
+                hit = Some(i)
+            }
+            let tint = match priority {
+                6 => Color32::WHITE,
+                5 => Color32::LIGHT_GREEN,
+                4 | 3 => amber,
+                2 => cyan,
+                _ => Color32::from_rgb(112, 151, 179),
+            };
+            let radius = if priority >= 3 {
+                5.
+            } else if priority >= 1 {
+                3.5
+            } else {
+                1.7
+            };
+            if priority >= 3 {
+                painter.circle_stroke(p, 9., (1.5, tint));
+            }
+            dots.push((p, radius, tint));
+            if priority >= 3 || (self.labels && (priority >= 1 || cam.extent < 1e8)) {
+                let label = &self.objects[i].name;
+                let anchor = p + vec2(11., -7.);
+                let area = egui::Rect::from_min_size(anchor, vec2(label.chars().count() as f32 * 7. + 8., 16.));
+                if !occupied.iter().any(|r| r.intersects(area)) {
+                    let actual = painter.text(anchor, Align2::LEFT_TOP, label, FontId::proportional(13.), tint);
+                    occupied.push(actual.expand(2.));
+                }
+            }
+        }
+        // The selected point stays on top even when a whole planet projects to a pixel.
+        for (p, radius, tint) in dots.into_iter().rev() {
+            painter.circle_filled(p, radius, tint);
+        }
+        if let Some(i) = hit {
+            let double = response.double_clicked();
+            let clicked = response.clicked();
+            response.on_hover_text(&self.objects[i].name);
+            if double {
+                self.choose(i, true, now)
+            } else if clicked {
+                self.selected = Some(i)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atlas() -> Atlas {
+        Atlas::new(parse(br#"{"starmapObjects":[
+        {"guid":"a","className":"Nyx1","name":{"en":"Nyx I"},"position":[10000000000,0,0],"system":"nyx"},
+        {"guid":"b","className":"hidden","hideInStarmap":true,"parentGuid":"a","system":"nyx","position":[0,0,0]},
+        {"guid":"c","className":"Nyx1_site","name":{"en":"Landing"},"placedUnderGuid":"b","system":"nyx","position":[10000000003,4,0]},
+        {"guid":"d","className":"Port","name":{"en":"Landing"},"system":"pyro","position":[0,0,0]},
+        {"guid":"e","className":"unplaced","system":"nyx","position":null}
+        ]}"#).unwrap())
+    }
+
+    #[test]
+    fn star_chart_preserves_frames_and_rejects_ambiguous_log_names() {
+        let mut a = atlas();
+        assert_eq!(a.objects.len(), 3);
+        assert_eq!(a.logged("Landing"), None);
+        assert_eq!(a.logged(""), None);
+        let site = a.logged("nyx1_site").unwrap();
+        let body = a.logged("Nyx1").unwrap();
+        assert_eq!(a.objects[site].parent, Some(body));
+        assert_eq!(distance(a.objects[site].pos, a.objects[body].pos), 5.);
+        a.choose(site, false, 0.);
+        assert_eq!(a.system.as_deref(), Some("nyx"));
+        assert_eq!(a.focus, Some(body));
+        assert_eq!(a.selected, Some(site));
+        assert_eq!(a.finish, None);
+        a.choose(site, true, 1.);
+        assert_eq!(a.focus, Some(site));
+        a.navigate(None, None, 2.);
+        assert!(a.system.is_none() && a.transition.is_none());
+    }
+
+    #[test]
+    fn star_chart_uses_reciprocal_gates_and_never_joins_unrelated_frames() {
+        let mut a = atlas();
+        a.start = a.logged("Nyx1");
+        a.finish = a.logged("Port");
+        assert!(a.itinerary().is_empty());
+        for (i, (from, to)) in
+            [("nyx", "pyro"), ("pyro", "nyx"), ("pyro", "stanton"), ("stanton", "pyro")].iter().enumerate()
+        {
+            let row = serde_json::json!({"starmapObjects":[{"guid":i.to_string(),"className":format!("JumpPoint_{from}_{to}"),"type":"JumpPoint","system":from,"position":[1,2,3]}]});
+            a.objects.extend(parse(row.to_string().as_bytes()).unwrap());
+        }
+        a.systems.insert("stanton".into());
+        a.objects[a.finish.unwrap()].system = "stanton".into();
+        assert_eq!(a.itinerary(), vec![a.start.unwrap(), 3, 4, 5, 6, a.finish.unwrap()]);
+        a.objects[6].key = "JumpPoint_Stanton_Pyro_Wrecksite".into();
+        assert!(a.itinerary().is_empty());
+    }
+
+    #[test]
+    fn star_chart_zoom_keeps_a_submetre_target_under_cursor() {
+        let mut c = Camera { origin: [1e11, 0., 0.], extent: 200., pan: vec2(40., -17.), ..Default::default() };
+        let target = [1e11 + 0.25, 1., 2.];
+        let anchor = c.project(target, 800.);
+        assert_eq!(anchor, vec2(41., -21.));
+        c.zoom(anchor, 90.);
+        assert!((c.project(target, 800.) - anchor).length() < 0.001);
+        c.pitch = std::f64::consts::FRAC_PI_2;
+        assert!(c.project(target, 800.).y < anchor.y);
+    }
+
+    #[test]
+    #[ignore = "requires a local LIVE archive via HOBOKIT_ATLAS_P4K"]
+    fn star_chart_live_archive() {
+        let game = versekit_gamedata::GameData::open_file(std::env::var("HOBOKIT_ATLAS_P4K").unwrap()).unwrap();
+        let data = game.catalog_of("records/starmap/pu/").unwrap();
+        let mut a = Atlas::new(parse(&data).unwrap());
+        for s in &a.systems {
+            println!("{s}: {}", a.objects.iter().filter(|o| &o.system == s).count());
+        }
+        let nyx = a.logged("Nyx1").unwrap();
+        a.choose(nyx, true, 0.);
+        println!("Nyx I children: {}", a.objects[nyx].children.len());
+        assert_eq!(a.system.as_deref(), Some("nyx"));
+        assert!(a.objects.iter().any(|o| o.system == "nyx" && o.kind == "Manmade"));
+        let site = a
+            .objects
+            .iter()
+            .position(|o| {
+                o.kind.starts_with("Outpost")
+                    && o.parent.is_some_and(|j| matches!(a.objects[j].kind.as_str(), "Planet" | "Moon"))
+            })
+            .unwrap();
+        let body = a.objects[site].parent.unwrap();
+        a.choose(body, true, 1.);
+        assert!(a.objects[body].children.contains(&site));
+        a.choose(site, true, 2.);
+        assert_eq!(a.focus, Some(site));
+        println!("Surface: {} -> {}", a.objects[body].name, a.objects[site].name);
+        a.start = Some(nyx);
+        a.finish = a.objects.iter().position(|o| o.system == "stanton" && o.kind == "Planet");
+        let path = a.itinerary();
+        println!("Path: {:?}", path.iter().map(|&i| &a.objects[i].name).collect::<Vec<_>>());
+        assert!(path.len() >= 4);
+    }
+
+    #[test]
+    fn star_chart_renders_overview_and_selected_site() {
+        let mut a = atlas();
+        let ctx = egui::Context::default();
+        for selected in [None, a.logged("Nyx1_site")] {
+            if let Some(i) = selected {
+                a.choose(i, false, 0.)
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(920., 720.))),
+                ..Default::default()
+            };
+            let mut max_x = 0.;
+            let mut output = ctx.run_ui(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    a.show(ui, Some("Nyx1_site"));
+                    max_x = ui.min_rect().right();
+                });
+            });
+            output.textures_delta.clear();
+            assert!(!output.shapes.is_empty());
+            assert!(max_x <= 920., "sidebar overflow: {max_x}");
+        }
+    }
+}

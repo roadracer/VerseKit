@@ -20,6 +20,8 @@
 //! comes from the page contestedzonetimers.com (fetched in the background, at most every six hours) or
 //! from a value typed by hand. The self timers run on the clock, so they go on while another page is open.
 
+mod star_chart;
+
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use versekit_core::language::SpawnWithLanguage as _;
@@ -64,20 +66,24 @@ pub enum Tab {
     Hangar,
     Timers,
     Maps,
+    Chart,
 }
 
 impl Tab {
     /// Every tab in its order: the word the setting keeps and the name of the tab.
-    pub const ALL: [(Tab, &'static str, &'static str); 3] = [
+    pub const ALL: [(Tab, &'static str, &'static str); 4] = [
         (Tab::Hangar, "hangar", "s_cz_reiter_hangar"),
         (Tab::Timers, "timer", "s_cz_timer"),
         (Tab::Maps, "karten", "s_cz_karten"),
+        (Tab::Chart, "atlas", "s_atlas_title"),
     ];
 
     /// The tab that shows the text `found` of the menu filter, when one of the timers or the maps does.
     pub fn showing(found: &str) -> Option<Tab> {
         let names = |keys: &[&str]| keys.iter().any(|key| t(key) == found);
-        if names(&["s_cz_timer", "s_cz_timer_lead", "s_cz_start", "s_cz_stopp", "s_cz_zurueck", "s_cz_fertig"]) {
+        if names(&["s_atlas_title"]) {
+            Some(Tab::Chart)
+        } else if names(&["s_cz_timer", "s_cz_timer_lead", "s_cz_start", "s_cz_stopp", "s_cz_zurueck", "s_cz_fertig"]) {
             Some(Tab::Timers)
         } else if names(&["s_cz_karten", "s_cz_karten_lead", "s_cz_karte_von"]) {
             Some(Tab::Maps)
@@ -103,6 +109,8 @@ impl Tab {
 
 /// What the page keeps: the start of the cycle, the fetch of it, the typed start and the self timers.
 pub struct ContestedState {
+    chart: star_chart::Chart,
+    pub(crate) chart_place: Option<String>,
     local_only: bool,
     /// The tab that stands open (the window keeps it in a setting).
     pub tab: Tab,
@@ -175,7 +183,7 @@ impl ContestedState {
 
     /// Like [`ContestedState::with_files`], fetching over `net`.
     pub fn with_net(paths: &Paths, net: Option<Arc<dyn Net>>) -> ContestedState {
-        let own = Paths::new(paths.host.clone());
+        let own = paths.working_copy();
         let kept = contested::load(&own);
         let overlay = own.setting_bool(versekit_core::overlay::keys::HANGAR_TIMER, false);
         let map = own.setting(SETTING_MAP).and_then(|id| MAPS.iter().position(|map| map.id == id)).unwrap_or(0);
@@ -257,6 +265,8 @@ impl ContestedState {
         }
         ContestedState {
             tab: Tab::Hangar,
+            chart: Default::default(),
+            chart_place: None,
             local_only: false,
             paths,
             net,
@@ -444,6 +454,7 @@ pub fn show_page(ui: &mut Ui, scheme: &Scheme, state: &mut ContestedState) {
         }
         Tab::Timers => timers_card(ui, scheme, state, now),
         Tab::Maps => maps_section(ui, scheme, state),
+        Tab::Chart => state.chart.show(ui, state.paths.as_ref(), state.chart_place.as_deref()),
     }
 }
 

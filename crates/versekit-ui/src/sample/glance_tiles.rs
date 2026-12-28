@@ -143,7 +143,7 @@ impl<T: Clone + Send + 'static> LogLook<T> {
     /// The last answer, and a new reading by `read` started when the log changed since and the pause is over.
     /// The reading works on a copy of `paths` with the folders given from outside (a game folder of the
     /// command line).
-    fn poll(&self, paths: &Paths, read: fn(&Paths) -> T) -> Option<T> {
+    pub(super) fn poll(&self, paths: &Paths, read: fn(&Paths) -> T) -> Option<T> {
         self.poll_every(paths, read, LOOK_EVERY)
     }
 
