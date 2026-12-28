@@ -731,7 +731,8 @@ fn gear_reading_survives_dispatch_and_reply() {
     let gear = middle(&drill, "gear");
     click(&mut drill, gear);
     let reading = |drill: &Drill, state: &str, reply: &str| {
-        drill.query_all_by(|n| n.label().is_some_and(|s| s.contains(state) && s.contains(reply)))
+        drill
+            .query_all_by(|n| n.label().is_some_and(|s| s.contains(state) && s.contains(reply)))
             .any(|n| n.rect().contains(gear))
     };
     assert!(reading(&drill, "Выпущено", "Отправлено"));
@@ -794,13 +795,8 @@ fn foot_keeps_the_watch_during_focus_resize_and_signal_loss() {
     drill.state_mut().live = true;
     pass(&mut drill, 0.3);
     let edge = drill.get_by_label(&zoom).rect().min + vec2(3.0, 3.0);
-    let touch = |phase| Event::Touch {
-        device_id: egui::TouchDeviceId(4),
-        id: egui::TouchId(1),
-        phase,
-        pos: edge,
-        force: None,
-    };
+    let touch =
+        |phase| Event::Touch { device_id: egui::TouchDeviceId(4), id: egui::TouchId(1), phase, pos: edge, force: None };
     drill.event(touch(egui::TouchPhase::Start));
     down(&mut drill, edge);
     drill.event(touch(egui::TouchPhase::Cancel));
