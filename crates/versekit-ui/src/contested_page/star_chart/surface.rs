@@ -34,9 +34,10 @@ fn read(name: &str) -> Option<Surface> {
         let beside = std::env::current_exe().ok()?.parent()?.join("surfaces");
         Some(if beside.is_dir() { beside } else { std::env::current_dir().ok()?.join("surfaces") })
     })?;
-    let mut file = std::fs::File::open(dir.join(format!("{}.surface", name.to_ascii_lowercase())))
+    let resource = name.to_ascii_lowercase();
+    let mut file = std::fs::File::open(dir.join(format!("{resource}.surface")))
         .ok()
-        .or_else(|| if name == "Nyx I" { std::fs::File::open(dir.join("nyx1.surface")).ok() } else { None })?;
+        .or_else(|| if resource == "nyx i" { std::fs::File::open(dir.join("nyx1.surface")).ok() } else { None })?;
     if file.metadata().ok()?.len() != (RGB + HEIGHT) as u64 {
         return None;
     }

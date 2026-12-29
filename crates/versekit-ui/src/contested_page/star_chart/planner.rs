@@ -79,11 +79,17 @@ impl Atlas {
         (percent.is_finite() && percent > 0.).then_some(percent)
     }
 
-    pub(super) fn summary(&mut self, ui: &mut Ui) {
+    pub(super) fn summary(&mut self, ui: &mut Ui, now: f64) {
         ui.horizontal_wrapped(|ui| {
             ui.strong(&self.plan.chain);
             if let (Some(a), Some(b)) = (self.start, self.finish) {
-                ui.label(format!("{}  →  {}", self.objects[a].name, self.objects[b].name));
+                if ui.link(&self.objects[a].name).clicked() {
+                    self.choose(a, true, now);
+                }
+                ui.label("→");
+                if ui.link(&self.objects[b].name).clicked() {
+                    self.choose(b, true, now);
+                }
             }
             if !self.plan.excluded.is_empty() {
                 ui.colored_label(
@@ -92,7 +98,7 @@ impl Atlas {
                 );
             }
             if let Some(gm) = self.plan.qt_gm {
-                ui.strong(format!("QT ≈ {gm:.4} Gm"));
+                ui.strong(tf("s_atlas_qt_distance", &[("0", gm.into())]));
                 ui.label(t("s_atlas_range"));
                 ui.add(egui::TextEdit::singleline(&mut self.range_gm).desired_width(80.).char_limit(12));
                 if !self.range_gm.trim().is_empty() {
@@ -110,7 +116,14 @@ impl Atlas {
             if let Some((amount, percent)) = self.fuel() {
                 ui.colored_label(
                     if percent > 100. { Color32::LIGHT_RED } else { crate::color(current().accent) },
-                    format!("QT ≈ {amount:.4} SCU  ·  {percent:.1}%  ·  {}", self.ship.as_deref().unwrap_or_default()),
+                    tf(
+                        "s_atlas_qt_fuel",
+                        &[
+                            ("0", amount.into()),
+                            ("1", percent.into()),
+                            ("2", self.ship.as_deref().unwrap_or_default().into()),
+                        ],
+                    ),
                 );
                 ui.small(t("s_atlas_stock"));
             } else {

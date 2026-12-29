@@ -8321,6 +8321,8 @@
   "s_atlas_qt_loading": "QT · Ausrüstung wird gelesen…",
   "s_atlas_no_drive": "QT · Serienantrieb oder Tank unbekannt",
   "s_atlas_excluded": "Teilschätzung · ausgelassene Abschnitte",
+  "s_atlas_qt_distance": "QT-Strecke ≈ {0:.4f} Gm",
+  "s_atlas_qt_fuel": "QT-Verbrauch ≈ {0:.4f} SCU  ·  {1:.1f}%  ·  {2}",
   "s_atlas_range": "Reichweite pro Tank, Gm",
   "s_atlas_manual": "Eingegebene Reichweite · ohne Tore und Nahflug",
   "s_atlas_bad_range": "Reichweite über null eingeben",

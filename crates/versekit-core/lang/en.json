@@ -8321,6 +8321,8 @@
   "s_atlas_qt_loading": "QT · Reading loadouts…",
   "s_atlas_no_drive": "QT · Unknown stock drive or tank",
   "s_atlas_excluded": "Partial estimate · omitted legs",
+  "s_atlas_qt_distance": "QT distance ≈ {0:.4f} Gm",
+  "s_atlas_qt_fuel": "QT fuel ≈ {0:.4f} SCU  ·  {1:.1f}%  ·  {2}",
   "s_atlas_range": "Full tank range, Gm",
   "s_atlas_manual": "Entered range · excludes gates and local flight",
   "s_atlas_bad_range": "Enter a range above zero",

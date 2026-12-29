@@ -877,7 +877,9 @@ impl Atlas {
             if let [marker] = path
                 && self.uses_auto_om(path)
             {
-                ui.label(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name));
+                if ui.link(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name)).clicked() {
+                    self.choose(*marker, true, now);
+                }
                 return;
             }
             if let Some((from, dest)) = self.plan.missing {
@@ -937,7 +939,7 @@ impl Atlas {
                 self.choose(path[self.leg + 1], true, now);
             }
         });
-        self.summary(ui);
+        self.summary(ui, now);
         if let Some((n, k)) = (self.leg..path.len() - 1)
             .chain(0..self.leg)
             .find_map(|n| self.plan.blocks.get(n).copied().flatten().map(|k| (n, k)))
