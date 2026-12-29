@@ -129,7 +129,7 @@
   "hk_party_clear": "Entfernen",
   "hk_party_manage": "Gruppe verwalten",
   "hk_party_group_membership": "Gruppenmitgliedschaft",
-  "hk_party_privacy": "Mitglieder sehen dein Rufzeichen, deine Rolle und deinen Verbindungsstatus. „Telemetrie teilen“ zeigt Gruppenmitgliedern deinen Spielnamen, deine Gesundheit und deine Schiffsdaten. Standardmäßig wird auch der Ortsname geteilt. Zu Fuß werden die Klassen getragener Gegenstände aus Game.log nur mit deiner gesonderten Zustimmung geteilt. Diese Option ist standardmäßig aus. Ohne Telemetrie werden weder Standort noch Ausrüstung geteilt.",
+  "hk_party_privacy": "Mitglieder sehen dein Rufzeichen, deine Rolle und deinen Verbindungsstatus. „Telemetrie teilen“ zeigt Gruppenmitgliedern deinen Spielnamen, deine Gesundheit und deine Schiffsdaten. Standardmäßig wird auch der Ortsname geteilt. Zu Fuß werden die Klassen getragener Gegenstände aus Game.log nur mit deiner gesonderten Zustimmung geteilt. Die Zustimmung gilt nur für diese Sitzung. Ohne Telemetrie werden weder Standort noch Ausrüstung geteilt.",
   "hk_party_members": "HoboSec-Mitglieder · {0}",
   "hk_party_demo_notice": "Beispielgruppe · für Änderungen im Hauptfenster anmelden.",
   "hk_party_in_twenty": "In 20 Minuten",

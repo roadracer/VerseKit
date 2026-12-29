@@ -134,9 +134,7 @@ impl Operations {
             let opted_out = preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(key, true));
             let location_opted_out =
                 preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(&format!("{key}_place"), true));
-            let share_armor =
-                preference.as_ref().is_some_and(|(paths, key)| paths.setting_bool(&format!("{key}_armor"), false));
-            *self = Self { account, preference, opted_out, location_opted_out, share_armor, ..Self::default() };
+            *self = Self { account, preference, opted_out, location_opted_out, ..Self::default() };
         }
     }
 
@@ -145,11 +143,8 @@ impl Operations {
     }
 
     fn set_preferences(&mut self, sharing: bool, location: bool, armor: bool) {
-        let changes = [
-            ("", sharing, self.opted_out == sharing),
-            ("_place", location, self.location_opted_out == location),
-            ("_armor", armor, self.share_armor != armor),
-        ];
+        let changes =
+            [("", sharing, self.opted_out == sharing), ("_place", location, self.location_opted_out == location)];
         self.share_armor = armor;
         self.opted_out = !sharing;
         self.location_opted_out = !location;
@@ -548,17 +543,19 @@ mod tests {
         assert_eq!(first.permission(true), Some((false, false)));
         first.set_preferences(true, false, true);
         assert_eq!(first.permission(true), Some((false, true)));
+        first.bind_account(Some(("first-member".into(), 3)), &paths);
+        assert_eq!(first.permission(true), Some((false, false)));
         first.set_preferences(false, false, true);
         assert_eq!(first.permission(true), None);
         assert!(first.notice.is_empty());
         drop(first);
         let mut restarted = Operations::default();
         restarted.bind_account(Some(("first-member".into(), 2)), &paths);
-        assert!(restarted.opted_out && restarted.location_opted_out && restarted.share_armor);
+        assert!(restarted.opted_out && restarted.location_opted_out && !restarted.share_armor);
         restarted.bind_account(Some(("second-member".into(), 3)), &paths);
         assert_eq!(restarted.permission(true), Some((true, false)));
         restarted.bind_account(Some(("first-member".into(), 4)), &paths);
-        assert!(restarted.opted_out && restarted.location_opted_out && restarted.share_armor);
+        assert!(restarted.opted_out && restarted.location_opted_out && !restarted.share_armor);
         restarted.set_preferences(true, false, false);
         restarted.bind_account(Some(("first-member".into(), 5)), &paths);
         assert_eq!(restarted.permission(true), Some((false, false)));

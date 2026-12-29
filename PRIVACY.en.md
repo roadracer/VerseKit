@@ -20,7 +20,7 @@ HoboKit checks for updates from the fork's GitHub Releases. After you confirm an
 
 The optional Hobo Security connection uses the organization's HTTPS server. The server issues access after you approve the connection. When you use an organization feature, HoboKit can fetch shared inventory, blueprints and orders. Sharing your inventory or blueprints sends the data shown for that action to the organization. The connection credentials stay in your user profile and are excluded from backups and bug reports.
 
-In a party, HoboKit sends worn equipment classes from Game.log to the party server only while on foot, with telemetry sharing enabled and separate consent. This setting is off by default for each account. Log lines and item IDs are excluded.
+In a party, HoboKit sends worn equipment classes from Game.log to the party server only while on foot, with telemetry sharing enabled and separate consent. Consent applies only to the current session. Log lines and item IDs are excluded.
 
 ## Public bug reports
 

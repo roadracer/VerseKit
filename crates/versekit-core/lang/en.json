@@ -129,7 +129,7 @@
   "hk_party_clear": "Clear",
   "hk_party_manage": "Manage party",
   "hk_party_group_membership": "Group membership",
-  "hk_party_privacy": "Members see your callsign, role and connection status. In a group, “Share telemetry” shows members your in-game name, health and ship readings. Your location name is also shared by default. While on foot, you can separately opt in to sharing worn item classes from Game.log. This is off by default. Turning off telemetry stops both location and equipment sharing.",
+  "hk_party_privacy": "Members see your callsign, role and connection status. In a group, “Share telemetry” shows members your in-game name, health and ship readings. Your location name is also shared by default. While on foot, you can separately opt in to sharing worn item classes from Game.log. Consent applies only to this session. Turning off telemetry stops both location and equipment sharing.",
   "hk_party_members": "HoboSec members · {0}",
   "hk_party_demo_notice": "Practice group · sign in in the main window to make changes.",
   "hk_party_in_twenty": "In 20 minutes",
