@@ -1871,6 +1871,7 @@ impl Action {
 /// The pages a key may open: the pages above the menu and those of the menu, in the order of the menu.
 /// A test of the user interface keeps this list equal to its menu.
 pub const PAGES: &[&str] = &[
+    "s_atlas_title",
     "hf_notizen",
     "hf_liste",
     "hf_auftragslog",
@@ -2817,7 +2818,7 @@ mod tests {
 
     #[test]
     fn every_page_has_a_name_in_both_languages_and_stands_once() {
-        assert!(!page_allowed("s_atlas_title"));
+        assert!(page_allowed("s_atlas_title"));
         let mut seen = PAGES.to_vec();
         seen.sort_unstable();
         seen.dedup();

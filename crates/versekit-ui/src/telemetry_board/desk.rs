@@ -20,12 +20,31 @@
 use super::*;
 use crate::desk::{Asked, Feed};
 
-fn live_rates(state: &State, link: Link, now: Instant) -> (Option<f64>, Option<f64>) {
+#[derive(Default, Debug, PartialEq)]
+pub(crate) struct FooterRates {
+    pub client: Option<f64>,
+    pub server: Option<f64>,
+    pub ping: Option<f64>,
+    pub shard: Option<String>,
+    pub debug_missing: bool,
+}
+
+fn live_rates(state: &State, link: Link, now: Instant) -> FooterRates {
     if link != Link::Reading {
-        return (None, None);
+        return FooterRates::default();
     }
-    let metric = |key| state.received_number(key, now).filter(|n| n.is_finite());
-    (metric("server_fps"), metric("ping"))
+    let metric = |key| state.received_number(key, now).filter(|n| n.is_finite() && *n >= 0.0);
+    let shard = match state.read_key("shard", now) {
+        Some(Reading::Text(id)) if !id.trim().is_empty() => Some(versekit_core::shard::Shard { id }.short()),
+        _ => None,
+    };
+    FooterRates {
+        client: metric("fps"),
+        server: metric("server_fps"),
+        ping: metric("ping"),
+        shard,
+        debug_missing: state.has_group(9, now) && !state.has_debug(now),
+    }
 }
 
 #[test]
@@ -34,23 +53,47 @@ fn footer_rates_require_explicit_fresh_values_and_a_live_link() {
     let mut state = State::default();
     // Game → debug → ping contains a real 0, server FPS wrapper lacks its float.
     assert!(state.take(&[74, 11, 42, 9, 58, 5, 13, 0, 0, 0, 0, 66, 0], now));
-    assert_eq!(live_rates(&state, Link::Reading, now), (None, Some(0.0)));
+    assert_eq!(live_rates(&state, Link::Reading, now), FooterRates { ping: Some(0.0), ..Default::default() });
     // A replacement packet reports only server FPS (30.0).
     assert!(state.take(&[74, 9, 42, 7, 66, 5, 13, 0, 0, 240, 65], now));
-    assert_eq!(live_rates(&state, Link::Reading, now), (Some(30.0), None));
-    assert_eq!(live_rates(&state, Link::Waiting, now), (None, None));
-    assert_eq!(live_rates(&state, Link::Reading, now + std::time::Duration::from_secs(60)), (None, None));
+    assert_eq!(live_rates(&state, Link::Reading, now), FooterRates { server: Some(30.0), ..Default::default() });
+    assert!(state.take(&[74, 7, 42, 5, 13, 0, 0, 112, 66], now));
+    assert_eq!(live_rates(&state, Link::Reading, now), FooterRates { client: Some(60.0), ..Default::default() });
+    assert_eq!(live_rates(&state, Link::Waiting, now), FooterRates::default());
+    assert_eq!(live_rates(&state, Link::Reading, now + std::time::Duration::from_secs(60)), FooterRates::default());
+    assert!(state.take(&[74, 2, 8, 1], now));
+    assert!(live_rates(&state, Link::Reading, now).debug_missing);
+}
+
+#[test]
+fn footer_keeps_the_region_and_leading_zeroes_until_disconnect() {
+    let mut shard = None;
+    follow_shard(&mut shard, "<Join PU> shard[pub_euw1b_12345678_030]");
+    assert_eq!(shard.as_ref().unwrap().short(), "euw1b · 030");
+    follow_shard(&mut shard, "<Join PU> shard[pub_use1a_12345678_004]");
+    assert_eq!(shard.as_ref().unwrap().short(), "use1a · 004");
+    follow_shard(&mut shard, "<Channel Disconnection>");
+    assert!(shard.is_none());
 }
 
 impl TelemetryBoard {
     /// Share the desk reader. An absent stream must never display preview data.
-    pub(crate) fn footer_rates(&mut self, ctx: &egui::Context) -> (Option<f64>, Option<f64>) {
+    pub(crate) fn footer_rates(&mut self, ctx: &egui::Context, running: bool) -> FooterRates {
         if !self.saves {
             return Default::default();
         }
         self.start_reader(ctx);
         let (state, link) = self.snapshot();
-        live_rates(&state, link, Instant::now())
+        let mut rates = live_rates(&state, link, Instant::now());
+        rates.debug_missing = rates.debug_missing && self.debug_switch_missing();
+        if versekit_core::streamer::active()
+            || matches!(state.read_key("spielzustand", Instant::now()), Some(Reading::Choice("tm_c_spiel_menue")))
+        {
+            rates.shard = None;
+        } else if running && rates.shard.is_none() {
+            rates.shard = self.log_shard.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|s| s.short());
+        }
+        rates
     }
 
     /// Draws the desk over the whole room of `ui`; tells which page a button of it opens.

@@ -91,6 +91,7 @@ pub struct TelemetryBoard {
     body: Arc<Mutex<Body>>,
     /// What the pilot wears, by the Game.log.
     outfit: Arc<Mutex<Outfit>>,
+    log_shard: Arc<Mutex<Option<versekit_core::shard::Shard>>>,
     outfit_requested: Arc<std::sync::atomic::AtomicBool>,
     /// The thread reading the Game.log is started.
     #[cfg_attr(test, allow(dead_code))]
@@ -167,6 +168,7 @@ impl TelemetryBoard {
             card: Card::default(),
             body: Arc::new(Mutex::new(crate::biometrics_card::sample_body())),
             outfit: Arc::new(Mutex::new(sample_outfit())),
+            log_shard: Arc::default(),
             outfit_requested: Arc::default(),
             body_read: true,
             seat: SeatWatch::default(),
@@ -220,6 +222,7 @@ impl TelemetryBoard {
             card: Card::read(paths),
             body: Arc::default(),
             outfit: Arc::default(),
+            log_shard: Arc::default(),
             outfit_requested: Arc::default(),
             body_read: false,
             seat: SeatWatch::default(),
@@ -286,6 +289,7 @@ impl TelemetryBoard {
                 Paths::new(paths.host.clone()),
                 Arc::downgrade(&self.body),
                 Arc::downgrade(&self.outfit),
+                Arc::clone(&self.log_shard),
                 Arc::clone(&self.outfit_requested),
             );
         }
@@ -368,6 +372,10 @@ impl TelemetryBoard {
         if !wants_debug || state.has_debug(now) {
             return false;
         }
+        self.debug_switch_missing()
+    }
+
+    fn debug_switch_missing(&mut self) -> bool {
         let Some(paths) = self.paths.as_ref() else { return false };
         let switch = match self.debug_switch {
             Some((at, switch)) if at.elapsed() < DEBUG_SWITCH_EVERY => switch,
@@ -882,6 +890,16 @@ fn sample_outfit() -> Outfit {
     ])
 }
 
+// Only keep the current shard. A new log or a disconnect invalidates the last join.
+fn follow_shard(current: &mut Option<versekit_core::shard::Shard>, line: &str) {
+    if let Some(join) = versekit_core::shard::join_in(line) {
+        versekit_core::shard::keep_private(&join.shard);
+        *current = Some(join.shard);
+    } else if line.contains("<Channel Disconnection>") || line.contains("<Leave PU>") {
+        *current = None;
+    }
+}
+
 /// Reads the injuries the Game.log tells of into `body`, once a second in a thread of its own, from now on; a new
 /// Game.log (the game started again) clears them. What the pilot wears is read from the whole Game.log. The thread ends with the board.
 #[cfg(not(test))]
@@ -889,6 +907,7 @@ fn read_injuries(
     paths: Paths,
     body: std::sync::Weak<Mutex<Body>>,
     outfit: std::sync::Weak<Mutex<Outfit>>,
+    log_shard: Arc<Mutex<Option<versekit_core::shard::Shard>>>,
     outfit_requested: Arc<std::sync::atomic::AtomicBool>,
 ) {
     // Without the thread the figure stays unhurt; nothing else depends on it.
@@ -899,11 +918,24 @@ fn read_injuries(
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let (Some(body), Some(outfit)) = (body.upgrade(), outfit.upgrade()) else { return };
-            let Some(log) = paths.game_log(None) else { continue };
+            let Some(log) = paths.game_log(None) else {
+                tail = None;
+                *log_shard.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                continue;
+            };
             // Another game folder chosen: its log is followed from its end.
             if tail.as_ref().is_none_or(|(path, _)| *path != log) {
                 let mut from_now = Tail::new(&log);
                 from_now.lines();
+                // Joining may predate opening HoboKit. Scan once off the UI thread, then reuse the existing tail.
+                let mut current = None;
+                if let Ok(file) = std::fs::File::open(&log) {
+                    use std::io::{BufRead, BufReader};
+                    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+                        follow_shard(&mut current, &String::from_utf8_lossy(&line));
+                    }
+                }
+                *log_shard.lock().unwrap_or_else(PoisonError::into_inner) = current;
                 outfit_loaded = false;
                 body.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 tail = Some((log.clone(), from_now));
@@ -918,6 +950,15 @@ fn read_injuries(
             }
             let Some((_, tail)) = tail.as_mut() else { continue };
             let (lines, restarted) = tail.lines();
+            if restarted || !lines.is_empty() {
+                let mut current = log_shard.lock().unwrap_or_else(PoisonError::into_inner);
+                if restarted {
+                    *current = None;
+                }
+                for line in &lines {
+                    follow_shard(&mut current, line);
+                }
+            }
             let mut body = body.lock().unwrap_or_else(PoisonError::into_inner);
             let mut outfit = outfit.lock().unwrap_or_else(PoisonError::into_inner);
             if restarted {

@@ -85,6 +85,13 @@ pub(super) fn dimensions(o: &Object) -> (f64, f64) {
     (radius * 1000., om * 1000.)
 }
 
+// The local catalogue gives Nyx planet centres but no measured radii.
+// Use a schematic globe only for framing and painting, never for navigation.
+pub(super) fn display_radius(o: &Object) -> f64 {
+    let radius = dimensions(o).0;
+    if o.system == "nyx" && o.kind == "Planet" && radius == 0. { 1_000_000. } else { radius }
+}
+
 pub(super) fn add_orbits(objects: &mut Vec<Object>) {
     for i in 0..objects.len() {
         let (_, r) = dimensions(&objects[i]);
@@ -206,21 +213,50 @@ impl Atlas {
             nodes.extend(extra)
         }
     }
+    // Keep the requested bodies in the controls. Fly via a known orbital marker
+    // near the adjacent legs, never through the centre of a planet.
     pub(super) fn itinerary(&self) -> Vec<usize> {
         let (Some(mut a), Some(b)) = (self.start, self.finish) else { return vec![] };
-        let mut path = vec![a];
+        let mut waypoints = vec![a];
         for dest in self.stops.iter().copied().chain([b]) {
             let chain = self.gates(a, dest);
             if chain.is_empty() {
                 return vec![];
             }
-            for pair in chain.windows(2) {
-                // A stop can itself be the arrival or departure gate.
-                if pair[0] != pair[1] {
-                    path.extend(self.detour(pair[0], pair[1]));
-                }
-            }
+            waypoints.extend(chain.into_iter().skip(1));
             a = dest;
+        }
+        waypoints.dedup();
+        if waypoints.len() < 2 {
+            return waypoints;
+        }
+        for n in 0..waypoints.len() {
+            let i = waypoints[n];
+            if !self.is_centre(i) {
+                continue;
+            }
+            let neighbours = &waypoints[n.saturating_sub(1)..(n + 2).min(waypoints.len())];
+            let cost = |om: usize| {
+                neighbours
+                    .iter()
+                    .filter(|&&j| j != i)
+                    .map(|&j| distance(self.objects[om].pos, self.objects[j].pos))
+                    .sum::<f64>()
+            };
+            if let Some(om) = self.objects[i]
+                .children
+                .iter()
+                .copied()
+                .filter(|&j| self.objects[j].kind == "OM" && !self.avoid.contains(&j))
+                .min_by(|&x, &y| cost(x).total_cmp(&cost(y)))
+            {
+                waypoints[n] = om;
+            }
+        }
+        waypoints.dedup();
+        let mut path = vec![waypoints[0]];
+        for pair in waypoints.windows(2) {
+            path.extend(self.detour(pair[0], pair[1]));
         }
         path
     }
@@ -234,17 +270,18 @@ impl Camera {
         side: f32,
         o: &Object,
         surfaces: Option<&mut surface::Cache>,
-    ) {
-        let r = dimensions(o).0;
+    ) -> bool {
+        let r = display_radius(o);
         let px = (r / self.extent) as f32 * side;
         let c = center + self.project(o.pos, side);
         if px < 5. || (o.kind == "Star" && px > side * 4.) || p.clip_rect().distance_to_pos(c) > px {
-            return;
+            return false;
         }
         let tint = match o.name.as_str() {
             name if matches!(name, "Hurston" | "Daymar") || pyro_designation(o) == Some("I") => {
                 Color32::from_rgb(227, 152, 90)
             }
+            _ if o.system == "nyx" && o.key.eq_ignore_ascii_case("Nyx1") => Color32::from_rgb(183, 166, 218),
             "Bloom" | "microTech" => Color32::from_rgb(104, 207, 189),
             _ if o.kind == "Star" => Color32::from_rgb(255, 200, 100),
             _ => Color32::from_rgb(85, 171, 221),
@@ -256,7 +293,7 @@ impl Camera {
         let tint = Color32::from_rgb(148, 216, 239);
         p.circle_stroke(c, px, (1.5, tint.gamma_multiply(0.7)));
         if px < 28. || textured {
-            return;
+            return true;
         }
         // Project meridians and parallels in the body's frame, dim the rear hemisphere.
         let (sy, cy) = self.yaw.sin_cos();
@@ -278,6 +315,7 @@ impl Camera {
                 last = Some(pos);
             }
         }
+        true
     }
 }
 
@@ -434,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn star_chart_centres_block_both_legs_and_surface_departures_are_directional() {
+    fn star_chart_routes_via_known_oms_and_surface_departures_are_directional() {
         let mut a = system();
         let h = a.logged("Stanton1").unwrap();
         let star = a.logged("StantonStar").unwrap();
@@ -442,12 +480,20 @@ mod tests {
         let om6 = a.objects[h].children[5];
         a.start = Some(om5);
         a.finish = Some(om6);
-        for centre in [h, star] {
-            a.stops = vec![centre];
-            let path = a.itinerary();
-            assert_eq!(path, vec![om5, centre, om6]);
-            assert!(path.windows(2).all(|p| a.obstruction(p[0], p[1]) == Some(centre)));
-        }
+        a.stops = vec![h];
+        let path = a.itinerary();
+        assert_eq!(a.stops, vec![h]);
+        assert!(!path.contains(&h));
+        assert!(path.windows(2).all(|p| a.obstruction(p[0], p[1]).is_none()));
+        a.stops = vec![star];
+        let path = a.itinerary();
+        assert_eq!(path, vec![om5, star, om6]);
+        assert!(path.windows(2).all(|p| a.obstruction(p[0], p[1]) == Some(star)));
+        a.stops.clear();
+        a.start = Some(h);
+        a.finish = a.logged("C");
+        assert_eq!(a.itinerary(), vec![om5, a.finish.unwrap()]);
+        assert_eq!(a.start, Some(h));
         let site = a.logged("C").unwrap();
         a.objects[site].pos = [10001000000., 0., 0.];
         assert_eq!(a.obstruction(site, om5), None);

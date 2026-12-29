@@ -5935,38 +5935,58 @@ impl SamplePage {
                 };
                 let room = bar.available_width() - reserve - 24.0;
                 if room > 75.0 {
-                    let (server, ping) = self.telemetry.footer_rates(bar.ctx());
+                    let running = self.game_seen.is_some_and(|(_, running)| running);
+                    let rates = self.telemetry.footer_rates(bar.ctx(), running);
                     let number = |value: Option<f64>| value.map_or_else(|| "—".to_string(), |v| format!("{v:.0}"));
-                    let fps = number(server);
-                    let ping = t("ov_ping").replace("{0}", &number(ping));
-                    let mut full = format!("{} {fps}   ·   {ping}", t("tm_w_server_fps"));
-                    let mut compact = format!("{} {fps} · {ping}", t("tm_short_server_fps"));
-                    let mut minimal = ping.clone();
+                    let fps = number(rates.server);
+                    let ping = t("ov_ping").replace("{0}", &number(rates.ping));
+                    let client = number(rates.client);
+                    let short_client = t("ov_fps_allein").replace("{0}", &client);
+                    let mut full = format!("{} {client} · {} {fps} · {ping}", t("hk_client_fps"), t("tm_w_server_fps"));
+                    let mut compact = format!("{short_client} · {} {fps} · {ping}", t("tm_short_server_fps"));
+                    let mut minimal = format!("{short_client} · {ping}");
+                    let mut tiny = short_client;
+                    let mut hint = String::new();
+                    if let Some(shard) = &rates.shard {
+                        let shard = shard.to_ascii_uppercase();
+                        full = format!("{} {shard}   ·   {full}", t("tm_w_shard"));
+                        compact = format!("{shard} · {compact}");
+                    }
+                    if rates.debug_missing {
+                        hint = t("tm_hinweis_debug_aus");
+                        minimal = t("hk_debug_hint");
+                        full = format!("{full}   ·   {minimal}");
+                        compact = rates.shard.as_ref().map_or_else(
+                            || minimal.clone(),
+                            |shard| format!("{} · {minimal}", shard.to_ascii_uppercase()),
+                        );
+                        tiny = format!("{} ?", t("tm_w_fps"));
+                    }
                     if self.telemetry_only()
-                        && let Some((sim, client, latency)) = self.telemetry.desk.panel_rates()
+                        && let Some((true, client, latency)) = self.telemetry.desk.panel_rates()
                     {
                         let client = t("ov_fps_allein").replace("{0}", &number(client));
-                        if sim {
-                            let latency = number(latency);
-                            let sim_ping = t("ov_ping").replace("{0}", &latency);
-                            full = format!("{} · {client} · {sim_ping}     {full}", t("hk_patrol_simulator"));
-                            compact = tf(
-                                "hk_patrol_rates_compact",
-                                &[("0", Arg::from(client.as_str())), ("1", Arg::from(sim_ping))],
-                            );
-                            minimal =
-                                tf("hk_patrol_rates_minimal", &[("0", Arg::from(client)), ("1", Arg::from(latency))]);
-                        } else {
-                            full = format!("{client} · {full}");
-                            compact = format!("{client} · {compact}");
-                            minimal = format!("{client} · {ping}");
-                        }
+                        let latency = number(latency);
+                        let sim_ping = t("ov_ping").replace("{0}", &latency);
+                        full = format!("{} · {client} · {sim_ping}", t("hk_patrol_simulator"));
+                        compact = tf(
+                            "hk_patrol_rates_compact",
+                            &[("0", Arg::from(client.as_str())), ("1", Arg::from(sim_ping))],
+                        );
+                        minimal = tf("hk_patrol_rates_minimal", &[("0", Arg::from(client)), ("1", Arg::from(latency))]);
+                        hint.clear();
+                        tiny = t("hk_patrol_simulator");
                     }
-                    if let Some(label) = [&full, &compact, &minimal].into_iter().find(|text| width(text) <= room) {
+                    if let Some(label) = [&full, &compact, &minimal, &tiny].into_iter().find(|text| width(text) <= room)
+                    {
                         bar.add(
                             egui::Label::new(RichText::new(label).small().color(color(scheme.fg))).selectable(false),
                         )
-                        .on_hover_text(&full);
+                        .on_hover_text(if hint.is_empty() {
+                            full.clone()
+                        } else {
+                            format!("{full}\n{hint}")
+                        });
                     }
                 }
             }
@@ -7599,6 +7619,26 @@ impl SamplePage {
                             shopping_page::show_page(page, scheme, &mut self.shopping, &mut self.crafting)
                         }
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
+                        "s_atlas_title" => {
+                            {
+                                self.contested.prepare_chart(
+                                    self.store.as_ref().and_then(|s| s.paths.archive_file()),
+                                    self.streamer,
+                                );
+                            }
+                            self.contested.chart_place = if !self.streamer {
+                                self.store.as_ref().and_then(|store| {
+                                    self.place_look
+                                        .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
+                                        .flatten()
+                                        .filter(|place| !place.travelling)
+                                        .and_then(|place| place.key)
+                                })
+                            } else {
+                                None
+                            };
+                            self.contested.show_chart(page);
+                        }
                         "hf_contested" => contested_page::show_page(page, scheme, &mut self.contested),
                         "hf_serverstatus" => {
                             crate::serverstatus_page::show_page(page, scheme, &mut self.server_status);
@@ -8245,7 +8285,7 @@ impl SamplePage {
 }
 
 /// Ungrouped links immediately below telemetry, in display order.
-const TOP_PAGES: [(&str, &str); 1] = [("hf_notizen", "sticky-note")];
+const TOP_PAGES: [(&str, &str); 2] = [("s_atlas_title", "map"), ("hf_notizen", "sticky-note")];
 
 /// (group, [(page, Lucide icon)]), order and icons of 4.12.
 /// The setting that keeps each group of the menu folded, with the names of 4.12 (`gruppe_zu_<id>`).
@@ -10253,6 +10293,7 @@ fn usage_page_id(key: &str) -> Option<&'static str> {
         "hf_tastaturkarte" | "hf_joystickkarte" => usage_page_id("hf_joysticks"),
         "hf_spieldaten" => Some("ordner"),
         "hf_verbindungen" | "hf_auftraege_bt" => Some("basetool"),
+        "s_atlas_title" => usage_page_id("hf_contested"),
         // Any other page by its name in the overview, where the receiver knows that name; otherwise none.
         _ => versekit_core::overview::page_name(key).filter(|id| versekit_core::usage::PAGES.contains(id)),
     }
@@ -11680,7 +11721,7 @@ mod tests {
         let paths = Paths::new(super::real_data::host_apart(data.path()));
         let mut page = SamplePage::hobosec_window(Some(paths.working_copy()));
         assert!(page.link_hidden("hf_notizen"));
-        // A hidden link from an earlier preview must not make the chart available.
+        assert!(!page.link_hidden("s_atlas_title"));
         page.hidden_links.insert("s_atlas_title".into());
         assert!(!page.link_hidden("hf_telemetrie"));
         page.save_changes();
@@ -11708,7 +11749,7 @@ mod tests {
         assert_eq!(drill.state().page, "hf_allgemein");
         drill.get_by_label(&t("s_ei_seitenleiste")).click();
         drill.run_steps(3);
-        assert!(drill.query_all_by_label(&t("s_atlas_title")).next().is_none());
+        drill.get_by_label(&t("s_atlas_title"));
         drill.get_by_label(&t("hf_notizen"));
         drill.get_by_label(&t("s_ml_luecke_alle")).click();
         drill.run_steps(3);
@@ -11721,8 +11762,8 @@ mod tests {
                 .unwrap()
                 .top()
         };
-        assert!(drill.query_all_by_label(&t("s_atlas_title")).next().is_none());
-        assert!(sidebar_y("hf_telemetrie") < sidebar_y("hf_notizen"));
+        assert!(sidebar_y("hf_telemetrie") < sidebar_y("s_atlas_title"));
+        assert!(sidebar_y("s_atlas_title") < sidebar_y("hf_notizen"));
         drill
             .query_all_by_label(&t("hf_notizen"))
             .find(|node| node.rect().left() < 220. && node.rect().top() > 40.)
@@ -11787,7 +11828,7 @@ mod tests {
     }
 
     #[test]
-    fn hobokit_chart_is_unavailable_in_navigation_and_cz_header() {
+    fn hobokit_chart_is_a_top_page_outside_the_cz_header() {
         let _language = crate::language_lock();
         let (ctx, mut page, _) = framed_page();
         page.hobosec = true;
@@ -11812,7 +11853,7 @@ mod tests {
             }
         }
         assert!(at.is_none());
-        assert_eq!(group_of("s_atlas_title"), None);
+        assert_eq!(group_of("s_atlas_title"), Some(""));
         assert_eq!(contested_page::Tab::showing(&t("s_cz_karten")), Some(contested_page::Tab::Maps));
         assert_eq!(contested_page::Tab::showing(&t("s_atlas_title")), None);
     }

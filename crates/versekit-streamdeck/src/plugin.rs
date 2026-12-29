@@ -84,6 +84,7 @@ pub const VIRTUAL_KINDS: [u64; 2] = [14, 11];
 pub fn page_icon(page: &str) -> &'static str {
     match page {
         "hf_hangar" => "plane",
+        "s_atlas_title" => "map",
         "hf_meinlager" => "package",
         "hf_staffellager" => "boxes",
         "hf_bergbau" => "compass",

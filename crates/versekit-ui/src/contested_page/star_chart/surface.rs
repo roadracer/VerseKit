@@ -27,11 +27,16 @@ struct Surface {
 }
 
 fn read(name: &str) -> Option<Surface> {
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-')) {
+        return None;
+    }
     let dir = std::env::var_os("HOBOKIT_SURFACES").map(std::path::PathBuf::from).or_else(|| {
         let beside = std::env::current_exe().ok()?.parent()?.join("surfaces");
         Some(if beside.is_dir() { beside } else { std::env::current_dir().ok()?.join("surfaces") })
     })?;
-    let mut file = std::fs::File::open(dir.join(format!("{}.surface", name.to_ascii_lowercase()))).ok()?;
+    let mut file = std::fs::File::open(dir.join(format!("{}.surface", name.to_ascii_lowercase())))
+        .ok()
+        .or_else(|| if name == "Nyx I" { std::fs::File::open(dir.join("nyx1.surface")).ok() } else { None })?;
     if file.metadata().ok()?.len() != (RGB + HEIGHT) as u64 {
         return None;
     }
@@ -97,7 +102,7 @@ impl Cache {
             return true;
         }
         if self.pending.is_none() && !self.absent.contains(name) {
-            // Only names accepted by dimensions() enter this cache. One reader at a time.
+            // One reader at a time, with an optional local surface for schematic bodies.
             let (tx, rx) = mpsc::channel();
             let ctx = p.ctx().clone();
             let key = name.to_owned();

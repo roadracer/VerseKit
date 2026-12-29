@@ -314,7 +314,7 @@ fn the_menu_is_sorted_by_activity_and_every_page_stands_once() {
         super::NAV.iter().map(|(group, pages)| (*group, pages.iter().map(|(page, _)| *page).collect())).collect();
     assert_eq!(actual, expected);
     let mut all: Vec<&str> = actual.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
-    assert_eq!(super::TOP_PAGES.map(|(key, _)| key), ["hf_notizen"]);
+    assert_eq!(super::TOP_PAGES.map(|(key, _)| key), ["s_atlas_title", "hf_notizen"]);
     all.extend(super::TOP_PAGES.map(|(key, _)| key));
     let count = all.len();
     all.sort_unstable();
