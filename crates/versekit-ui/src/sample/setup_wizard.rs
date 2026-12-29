@@ -681,8 +681,8 @@ impl SamplePage {
                 ui.add_space(8.0);
                 if !self.hobosec {
                     Self::paragraph(ui, scheme, &t("as_datenschutz"), true);
+                    self.done_modules(ui, scheme);
                 }
-                self.done_modules(ui, scheme);
                 ui.add_space(8.0);
                 // The gear of the overlay opens the window with the list.
                 Self::paragraph(ui, scheme, &t("tipp_liste"), true);
@@ -1001,9 +1001,6 @@ impl SamplePage {
         Self::paragraph(ui, scheme, &t("s_mo_lead"), true);
         let mut flipped = false;
         for (group, _) in versekit_core::modules::SWITCHABLE {
-            if self.hobosec && group == "basetool" {
-                continue;
-            }
             let Some(store) = &self.store else { return };
             let title = t(versekit_core::modules::label(group));
             let hint = tf("s_mo_enthaelt", &[("0", Arg::from(crate::modules_page::pages_of(group).as_str()))]);

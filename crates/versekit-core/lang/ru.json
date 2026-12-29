@@ -5671,6 +5671,8 @@
   "hf_telemetrie": "Телеметрия",
   "h_absolute_altitude": "Абс. высота",
   "h_details": "Показать или скрыть боковые приборы",
+  "h_menu_items": "Пункты меню",
+  "h_menu_restore": "Показать всё",
   "h_menu_fold": "Свернуть меню",
   "h_report_short": "Сообщить",
   "h_backup_short": "Копия",

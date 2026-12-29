@@ -2203,7 +2203,7 @@ impl SamplePage {
         // A module that is switched off hides its pages (the page "Module" itself is never one of them), and the
         // views of them that were pages of their own (a pinned card of the trips).
         let shown_by = Self::successor_of(page).unwrap_or(page);
-        if self.hobosec && (retired_page(page) || retired_page(shown_by)) {
+        if self.hobosec && (page == "hf_module" || retired_page(page) || retired_page(shown_by)) {
             return true;
         }
         if self.module_hidden.contains(&page) || self.module_hidden.contains(&shown_by) {
@@ -4449,7 +4449,7 @@ impl SamplePage {
     fn load_settings(&mut self, paths: &Paths) {
         // Many questions in a row, maybe right after a write: one look at the file for all of them.
         let paths = &paths.snapshot();
-        self.module_hidden = versekit_core::modules::hidden_pages(paths);
+        self.module_hidden.clear();
         let data = paths.settings();
         if data.iter().any(|(key, _)| key == theme::SETTING) {
             theme::set_current(theme::choice_of(&data).id);
@@ -4468,7 +4468,17 @@ impl SamplePage {
         self.ui_language = language::choice_of(&data);
         self.play_head = paths.setting_bool(versekit_core::overview::PLAYTIME_HEAD_SETTING, false);
         self.check_interval = paths.setting_int(versekit_core::overlay::keys::INTERVAL, 3, Some(1), Some(60));
-        self.hidden_links = hidden_links_from(paths.settings().iter().find(|(k, _)| k == HIDDEN_LINKS).map(|(_, v)| v));
+        let stored = |key| data.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        if self.hobosec {
+            // Import the two old filters only once. An empty saved list means "show all".
+            let current = stored(HIDDEN_LINKS);
+            self.hidden_links = hidden_links_from(current.or_else(|| stored("hobokit_hidden_menu_links")));
+            if current.is_none() {
+                self.hidden_links.extend(versekit_core::modules::hidden_pages(paths).into_iter().map(str::to_owned));
+            }
+        } else {
+            self.module_hidden = versekit_core::modules::hidden_pages(paths);
+        }
         self.groups_closed = GROUP_SETTINGS.map(|(_, key)| paths.setting_bool(key, false));
         self.group_order =
             group_order_from(paths.settings().iter().find(|(k, _)| k == GROUP_ORDER_SETTING).map(|(_, v)| v));
@@ -5284,50 +5294,52 @@ impl SamplePage {
 
     /// Navigation visibility never removes a page, its data or its module.
     fn link_hidden(&self, id: &str) -> bool {
-        self.hobosec && self.hidden_links.contains(id)
+        self.hobosec
+            && (self.hidden_links.contains(id)
+                || (self.hidden_links.contains(SETTINGS_GROUP) && group_of(id) == Some(SETTINGS_GROUP)))
     }
 
     fn menu_preferences(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing(t("s_ei_seitenleiste"), |ui| {
-            if ui.button(t("s_ml_luecke_alle")).clicked() {
-                self.hidden_links.clear();
+        ui.collapsing(t("h_menu_items"), |ui| self.menu_choices(ui));
+    }
+
+    fn menu_choices(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().interact_size.y = 36.0;
+        if ui.button(t("h_menu_restore")).clicked() {
+            self.hidden_links.clear();
+        }
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal_wrapped(|ui| {
+            self.link_choice(ui, "hf_telemetrie");
+            for (id, _) in TOP_PAGES {
+                self.link_choice(ui, id);
             }
-            let mut entries: Vec<_> = TOP_PAGES.map(|(key, _)| (key, false)).into();
-            for &g in &self.group_order {
-                let (group, pages) = NAV[g];
-                if group == SETTINGS_GROUP {
-                    continue;
-                }
-                let visible: Vec<_> = pages.iter().filter(|(key, _)| !self.page_hidden(key)).collect();
-                if !visible.is_empty() {
-                    entries.push((group, true));
-                    entries.extend(visible.into_iter().map(|(key, _)| (*key, false)));
-                }
+            self.link_choice(ui, SETTINGS_GROUP);
+        });
+        for g in self.group_order.clone() {
+            let (group, pages) = NAV[g];
+            if group == SETTINGS_GROUP {
+                continue;
             }
-            let height = (ui.available_height() * 0.55).clamp(170.0, 300.0);
-            egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for group in entries.chunk_by(|_, next| !next.1) {
-                    if group[0].1 {
-                        ui.separator();
-                        ui.strong(t(group[0].0));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 16.0;
-                        for &(id, heading) in group {
-                            if !heading {
-                                self.link_choice(ui, id);
-                            }
-                        }
-                    });
+            let visible: Vec<_> = pages.iter().filter(|(key, _)| !self.page_hidden(key)).collect();
+            if visible.is_empty() {
+                continue;
+            }
+            ui.separator();
+            if visible.len() > 1 || t(group) != t(visible[0].0) {
+                ui.strong(t(group));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for &(id, _) in visible {
+                    self.link_choice(ui, id);
                 }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for id in ["s_sp_start_knopf", "hf_discord", "hf_github"] {
-                        self.link_choice(ui, id);
-                    }
-                });
             });
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for id in ["s_sp_start_knopf", "hf_discord", "hf_github"] {
+                self.link_choice(ui, id);
+            }
         });
     }
 
@@ -8294,14 +8306,14 @@ const TOP_PAGES: [(&str, &str); 2] = [("s_atlas_title", "map"), ("hf_notizen", "
 /// (group, [(page, Lucide icon)]), order and icons of 4.12.
 /// The setting that keeps each group of the menu folded, with the names of 4.12 (`gruppe_zu_<id>`).
 /// The order of the groups of the menu, as a list of the ids of [`GROUP_SETTINGS`] (`bauplaene`, `logistik`, …).
-const HIDDEN_LINKS: &str = "hobokit_hidden_menu_links";
+const HIDDEN_LINKS: &str = "hobokit_hidden_links_v2";
 
 fn hidden_links_from(stored: Option<&Value>) -> std::collections::BTreeSet<String> {
     match stored {
         Some(Value::Array(ids)) => ids
             .iter()
             .filter_map(Value::as_str)
-            .filter(|&key| key != "hf_telemetrie" && group_of(key) != Some(SETTINGS_GROUP))
+            .filter(|&key| group_of(key) != Some(SETTINGS_GROUP))
             .map(str::to_owned)
             .collect(),
         _ => ["hf_notizen".to_owned()].into_iter().collect(),
@@ -10193,6 +10205,7 @@ fn nav_hits_of_parts(
     let named = |part: &str| matches(&t(part)) || search_words(part).iter().any(|word| matches(word));
     if matches(&name)
         || matches(&t(group))
+        || (hobosec && page == "hf_allgemein" && matches(&t("h_menu_items")))
         || (!(hobosec && page == "hf_verbindungen") && search_words(page).iter().any(|word| matches(word)))
     {
         hits.push(name.clone());
@@ -11718,6 +11731,48 @@ mod tests {
     }
 
     #[test]
+    fn hidden_menu_links_picture() {
+        use crate::test_picture::{frame, keep};
+        let _language = crate::language_lock();
+        let mut page = SamplePage::hobosec_window(None);
+        language::set_thread_language(language::Choice::Ru);
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        for width in [500., 1024.] {
+            let image = frame(&ctx, theme::current(), egui::vec2(width, 1050.), 1., |ui| {
+                ui.heading(t("h_menu_items"));
+                page.menu_choices(ui);
+            });
+            keep(&image, &format!("menu-{width}.png"));
+        }
+        language::set_thread_language(language::Choice::De);
+    }
+
+    #[test]
+    fn hidden_menu_links_import_modules_once_per_profile() {
+        let _language = crate::language_lock();
+        let data = versekit_core::testdir::Dir::new("hidden-menu-import");
+        let other = versekit_core::testdir::Dir::new("hidden-menu-other");
+        let paths = Paths::new(super::real_data::host_apart(data.path()));
+        let other = Paths::new(super::real_data::host_apart(other.path()));
+        assert!(versekit_core::modules::set_enabled(&paths, "werkstatt", false));
+        assert!(paths.set_setting("hobokit_hidden_menu_links", Value::Array(vec![Value::str("hf_liste")])));
+        let mut page = SamplePage::hobosec_window(Some(paths.working_copy()));
+        assert!(page.link_hidden("hf_liste") && !page.link_hidden("hf_notizen"));
+        assert!(page.link_hidden("hf_herstellung") && page.link_hidden("hf_bergbau"));
+        assert!(!page.page_hidden("hf_herstellung"));
+        page.load_settings(&other);
+        assert!(!page.link_hidden("hf_liste") && !page.link_hidden("hf_herstellung"));
+        page.load_settings(&paths);
+        assert!(page.link_hidden("hf_herstellung"));
+        page.save_changes(); // First frame establishes the saved baseline.
+        page.hidden_links.clear();
+        page.save_settings_and_wait();
+        let restored = SamplePage::hobosec_window(Some(paths));
+        assert!(restored.hidden_links.is_empty());
+    }
+
+    #[test]
     fn hidden_menu_links_survive_restart_and_can_be_restored_from_general_settings() {
         use egui_kittest::{Harness, kittest::Queryable};
         let _language = crate::language_lock();
@@ -11731,11 +11786,13 @@ mod tests {
         page.save_changes();
         page.hidden_links.extend(NAV.iter().flat_map(|(_, pages)| pages.iter().map(|(key, _)| key.to_string())));
         page.hidden_links.insert("hf_telemetrie".into());
+        page.hidden_links.insert(SETTINGS_GROUP.into());
         page.save_changes();
         let page = SamplePage::hobosec_window(Some(paths.working_copy()));
         assert!(page.link_hidden("hf_liste"));
         assert!(page.link_hidden("s_atlas_title"));
-        assert!(!page.link_hidden("hf_telemetrie") && !page.link_hidden("hf_allgemein"));
+        assert!(page.link_hidden("hf_telemetrie") && page.link_hidden("hf_allgemein"));
+        assert!(page.page_hidden("hf_module"));
         let mut drill = Harness::builder()
             .with_size(egui::vec2(1280.0, 720.0))
             .with_context_setup(crate::install)
@@ -11748,14 +11805,29 @@ mod tests {
                 page,
             );
         drill.run_steps(3);
+        drill.state_mut().nav_filter = t("hf_liste");
+        for folded in [false, true] {
+            drill.state_mut().telemetry.desk.fold_menu(folded);
+            drill.run_steps(3);
+            for key in ["hf_telemetrie", "s_atlas_title", SETTINGS_GROUP, "hf_gruppe_industrie"] {
+                assert!(drill.query_all_by_label(&t(key)).all(|node| node.rect().left() >= 220.0), "{key}");
+            }
+        }
         drill.get_by_label(&format!("{} · {}", t("hf_gruppe_einst"), t("hf_allgemein"))).click();
         drill.run_steps(3);
         assert_eq!(drill.state().page, "hf_allgemein");
-        drill.get_by_label(&t("s_ei_seitenleiste")).click();
+        drill.state_mut().nav_filter.clear();
+        drill.state_mut().telemetry.desk.fold_menu(false);
+        drill.run_steps(3);
+        drill.get_by_label(&t("h_menu_items")).click();
         drill.run_steps(3);
         drill.get_by_label(&t("s_atlas_title"));
         drill.get_by_label(&t("hf_notizen"));
-        drill.get_by_label(&t("s_ml_luecke_alle")).click();
+        drill.get_by_label(&t("hf_telemetrie")).click();
+        drill.run_steps(3);
+        assert!(!drill.state().link_hidden("hf_telemetrie"));
+        assert!(drill.state().link_hidden("hf_allgemein"));
+        drill.get_by_label(&t("h_menu_restore")).click();
         drill.run_steps(3);
         assert!(drill.state().hidden_links.is_empty());
         let sidebar_y = |key| {
@@ -11777,6 +11849,7 @@ mod tests {
         assert_eq!(drill.state().page, "hf_notizen");
         drill.state_mut().save_changes();
         let restored = SamplePage::hobosec_window(Some(paths));
+        assert!(!restored.link_hidden("hf_telemetrie") && !restored.link_hidden("hf_allgemein"));
         assert!(!restored.link_hidden("s_atlas_title"));
         assert!(!restored.link_hidden("hf_notizen") && !restored.link_hidden("hf_liste"));
     }
