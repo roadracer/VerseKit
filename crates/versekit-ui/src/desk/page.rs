@@ -553,6 +553,16 @@ impl Desk {
     }
 
     pub fn show(&mut self, ui: &mut Ui, feed: &Feed, party: &mut crate::desk::PartyPanel<'_>) -> Option<Asked> {
+        self.show_at(ui, feed, party, self.begun.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    pub(super) fn show_at(
+        &mut self,
+        ui: &mut Ui,
+        feed: &Feed,
+        party: &mut crate::desk::PartyPanel<'_>,
+        now: f64,
+    ) -> Option<Asked> {
         let page = ui.available_rect_before_wrap();
         ui.advance_cursor_after_rect(page);
         let colors = Colors::of(feed.scheme);
@@ -566,7 +576,7 @@ impl Desk {
         let mut env = Env {
             tints: Tints::of(&colors),
             colors,
-            now: self.begun.elapsed().as_secs_f64() * 1000.0,
+            now,
             page,
             canvas,
             mfd: false,
@@ -725,14 +735,17 @@ impl Desk {
             () => TICK,
         };
         ctx.request_repaint_after(Duration::from_millis(if on { tick as u64 } else { 250 }));
+        // Input runs every frame. Never let a cached link authorize a command after disconnect.
+        let linked = feed.live.is_some();
+        let link_changed = linked != self.linked;
         // A frame a little early still counts: the wait may end a moment before the time.
-        if now - self.last < tick - 2.0 && self.last > 0.0 {
+        if !link_changed && now - self.last < tick - 2.0 && self.last > 0.0 {
             return None;
         }
         let dt = ((now - self.last) / 1000.0).min(0.3);
         self.last = now;
         self.slow += dt;
-        let all = self.slow >= 0.1;
+        let all = link_changed || self.slow >= 0.1;
         let slow = self.slow;
         if all {
             self.slow = 0.0;
@@ -745,8 +758,9 @@ impl Desk {
             }
         }
         if all || !self.linked {
-            let linked = feed.live.is_some();
-            if linked != self.linked && !self.sim.on {
+            if link_changed && !self.sim.on {
+                self.hold = None;
+                self.reactor = None;
                 self.watch = Watch::default();
                 self.trails.clear();
             }

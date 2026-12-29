@@ -37,6 +37,8 @@ struct Seen {
     desk: Desk,
     asked: Vec<Asked>,
     live: bool,
+    // Only explicit advances move desk deadlines, independent of rendering speed.
+    now_ms: f64,
     telemetry: Option<State>,
 }
 
@@ -68,15 +70,20 @@ fn of(desk: Desk) -> Drill {
                 let body = Body::default();
                 let live = seen.live.then_some((seen.telemetry.as_ref().unwrap_or(&state), &body));
                 let feed = Feed { live, off: false, outfit: &outfit, paths: None, scheme: "eis" };
-                seen.asked.extend(seen.desk.show(ui, &feed, &mut |ui, panel, _, frame| {
-                    if panel == "partyRoster" && frame.is_some() {
-                        super::preview_party(ui, panel, frame, "eis");
-                    } else {
-                        ui.label(format!("party-body-{panel}"));
-                    }
-                }));
+                seen.asked.extend(seen.desk.show_at(
+                    ui,
+                    &feed,
+                    &mut |ui, panel, _, frame| {
+                        if panel == "partyRoster" && frame.is_some() {
+                            super::preview_party(ui, panel, frame, "eis");
+                        } else {
+                            ui.label(format!("party-body-{panel}"));
+                        }
+                    },
+                    seen.now_ms,
+                ));
             },
-            Seen { desk, asked: Vec::new(), live: true, telemetry: None },
+            Seen { desk, now_ms: 0.0, asked: Vec::new(), live: true, telemetry: None },
         );
     drill.run_steps(3);
     // Until then the desk counts no press: its tab was only just chosen.
@@ -120,7 +127,7 @@ fn key(drill: &mut Drill, key: Key, pressed: bool, repeat: bool) {
 /// Lets `seconds` pass, drawing all the while.
 fn pass(drill: &mut Drill, seconds: f64) {
     for _ in 0..(seconds / 0.05).ceil() as usize {
-        std::thread::sleep(Duration::from_millis(50));
+        drill.state_mut().now_ms += 50.0;
         drill.run_steps(1);
     }
 }
@@ -257,7 +264,7 @@ fn a_key_that_repeats_itself_presses_once() {
     drill.run_steps(2);
     key(&mut drill, Key::Enter, true, false);
     for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(60));
+        drill.state_mut().now_ms += 60.0;
         key(&mut drill, Key::Enter, true, true);
     }
     key(&mut drill, Key::Enter, false, false);
@@ -538,6 +545,7 @@ fn every_shipped_tab_is_drawn_and_sends_nothing_by_itself() {
 
 #[test]
 fn a_model_turned_with_the_mouse_glides_back_when_it_is_let_go_of() {
+    versekit_core::motion::set_thread_reduced(false);
     let mut drill = of(Desk::new(None, false));
     let views = |drill: &Drill| drill.state().desk.tabs.tab().vw.clone();
     let model = drill
@@ -630,7 +638,7 @@ fn mfd_wheel_cancels_stationary_hold_even_on_the_trigger_frame() {
     for action in ["eReset", "eSX"] {
         let pos = middle(&drill, action);
         down(&mut drill, pos);
-        std::thread::sleep(Duration::from_millis(720));
+        drill.state_mut().now_ms += 720.0;
         drill.event(Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0., -1.),
@@ -674,10 +682,35 @@ fn mfd_energy_hold_and_keyboard_use_one_command_per_gesture() {
     key(&mut drill, Key::Space, false, false);
     assert_eq!(sent(&drill), ["eTX", "eWM"]);
     drill.state_mut().live = false;
-    drill.run_steps(3);
+    drill.run_steps(1);
+    assert!(!drill.state().desk.on());
+    drill.run_steps(2);
     let at = middle(&drill, "eSM");
     click(&mut drill, at);
     assert_eq!(sent(&drill), ["eTX", "eWM"]);
+}
+
+#[test]
+fn mfd_disconnect_between_ticks_cancels_a_hold_even_if_the_link_returns() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    let reset = middle(&drill, "eReset");
+    down(&mut drill, reset);
+    pass(&mut drill, 0.6);
+    drill.state_mut().live = false;
+    drill.run_steps(1);
+    drill.state_mut().live = true;
+    pass(&mut drill, 0.3);
+    drill.drop_at(reset);
+    drill.run_steps(2);
+    assert!(sent(&drill).is_empty());
+    down(&mut drill, reset);
+    pass(&mut drill, 0.9);
+    drill.drop_at(reset);
+    drill.run_steps(2);
+    assert_eq!(sent(&drill), ["eReset"]);
 }
 
 #[test]
