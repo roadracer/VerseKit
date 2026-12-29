@@ -597,6 +597,8 @@ impl Desk {
         if (popped || self.tabs.edit) && key(Modifiers::NONE, Key::Escape) {
             if popped {
                 self.pop = Pop::None;
+            } else if self.mfd_editor() && self.display_menu.take().is_some() {
+                return;
             } else if self.tabs.picked.is_empty() {
                 self.set_edit(false);
             } else {
@@ -614,6 +616,9 @@ impl Desk {
         } else if key(Modifiers::COMMAND, Key::Z) {
             self.pop = Pop::None;
             self.tabs.undo();
+        }
+        if self.mfd_editor() {
+            return;
         }
         let (copy, insert) = ctx.input(|i| {
             let paste = |event: &egui::Event| matches!(event, egui::Event::Paste(_));

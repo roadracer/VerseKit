@@ -392,7 +392,14 @@ impl Operations {
         });
         let mut priorities = Vec::new();
         let width = ui.available_width().max(200.0);
-        let columns = [0.0, 0.235, 0.535, 0.687, 0.827, 1.0];
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let percent_width = ui.painter().layout_no_wrap("100%".into(), font, ui.visuals().text_color()).size().x;
+        // Reserve both cell insets and a pixel of rounding for each percentage.
+        let numeric = ((percent_width.ceil() + 5.0) / width).min(0.21);
+        let health = 1.0 - numeric.max(0.173);
+        let shield = health - numeric.max(0.14);
+        let hull = shield - numeric.max(0.152);
+        let columns = [0.0, hull * (0.235 / 0.535), hull, shield, health, 1.0];
         let cell = |r: egui::Rect, i: usize| {
             egui::Rect::from_min_max(
                 egui::pos2(r.left() + columns[i] * width + 2.0, r.top()),

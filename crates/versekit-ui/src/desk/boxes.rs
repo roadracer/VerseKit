@@ -280,6 +280,7 @@ impl Desk {
     pub(super) fn boxes(&mut self, ctx: &Context, env: &Env) {
         self.answered(env);
         if self.panel.open
+            && !self.mfd_editor()
             && self.sim.on
             && !(self.sim.scene().id == "party" && self.tabs.list().iter().any(|i| i.t == "partyManage"))
         {
@@ -298,7 +299,7 @@ impl Desk {
         let t = &env.tints;
         let painter = ctx.debug_painter();
         let row_width = |row: &Row| {
-            let note = if row.note.is_empty() { 0.0 } else { wide(&painter, &row.note, medium(12.0)) + 10.0 };
+            let note = if row.note.is_empty() { 0.0 } else { wide(&painter, &row.note, medium(14.0)) + 10.0 };
             wide(&painter, &row.text, medium(14.0)) + note + 20.0 + 30.0 + 14.0
         };
         let width = menu.rows.iter().map(row_width).fold(210.0, f32::max).ceil();
@@ -328,7 +329,7 @@ impl Desk {
                 let words = pos2(place.left() + 40.0, middle - 1.0);
                 write(ui.painter(), words, Align2::LEFT_CENTER, &row.text, medium(14.0), t.text);
                 let note = pos2(place.right() - 10.0, middle - 1.0);
-                write(ui.painter(), note, Align2::RIGHT_CENTER, &row.note, medium(12.0), t.mute);
+                write(ui.painter(), note, Align2::RIGHT_CENTER, &row.note, medium(14.0), t.mute);
                 if response.clicked() {
                     chosen = Some(row.act.clone());
                 }
@@ -447,7 +448,7 @@ impl Desk {
                 write(ui.painter(), pos2(place.left() + 10.0, middle), Align2::LEFT_CENTER, name, medium(14.0), ink);
                 let count = in_cat(key).len().to_string();
                 let at = pos2(place.right() - 10.0, middle);
-                write(ui.painter(), at, Align2::RIGHT_CENTER, &count, medium(12.0), ink.gamma_multiply(0.8));
+                write(ui.painter(), at, Align2::RIGHT_CENTER, &count, medium(14.0), ink.gamma_multiply(0.8));
                 if response.clicked() {
                     picker.cat = key.clone();
                     picker.words.clear();
@@ -545,7 +546,7 @@ impl Desk {
                         Some(_) => millimetres(d.size),
                     };
                     for (text, font, ink, y) in
-                        [(d.name.as_str(), semi(14.0), t.text, 16.0), (note.as_str(), medium(12.0), t.mute, 33.5)]
+                        [(d.name.as_str(), semi(14.0), t.text, 16.0), (note.as_str(), medium(14.0), t.mute, 33.5)]
                     {
                         let ink = ink.gamma_multiply(dim);
                         let words = paint::line(ui.painter(), text, font, ink, width - 22.0);
@@ -743,17 +744,16 @@ impl Desk {
         } else {
             self.panel.height
         };
-        let most = env.page.height() - 24.0;
+        let top = if self.tabs.tab().kind == "panel" { env.canvas.top() } else { env.page.top() };
+        let most = (env.page.bottom() - top - 24.0).max(44.);
         let size = vec2(378.0, height.min(most));
         let first = self.panel.height == 0.0 && !self.panel.fold;
         let at = match self.panel.at {
             Some(at) => env.page.min + at,
             None => pos2(env.page.right() - 390.0, env.page.bottom() - size.y - 12.0),
         };
-        let at = pos2(
-            at.x.min(env.page.right() - 200.0).max(env.page.left()),
-            at.y.min(env.page.bottom() - 42.0).max(env.page.top()),
-        );
+        let at =
+            pos2(at.x.min(env.page.right() - 200.0).max(env.page.left()), at.y.min(env.page.bottom() - 42.0).max(top));
         let rect = Rect::from_min_size(at, size);
         let mut end = 0.0;
         over(ctx, "desk-sim", Order::Middle, rect, |ui| {

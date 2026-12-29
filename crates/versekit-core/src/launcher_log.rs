@@ -67,6 +67,7 @@ pub struct Update {
 pub enum Event {
     Started(Update),
     Completed(Update),
+    Aborted(Update),
     /// An error of the pipeline, or a delta update that failed: every update that ran has ended.
     Failed,
 }
@@ -86,12 +87,15 @@ fn update_after(line: &str, marker: &str) -> Option<Update> {
 pub fn events(text: &str) -> Vec<Event> {
     const START: &str = "[PatcherPhase] Starting delta update (SC ";
     const DONE: &str = "[PatcherPhase] Delta update completed (SC ";
+    const ABORT: &str = "[PatcherPhase] Delta update aborted (SC ";
     text.lines()
         .filter_map(|line| {
             if line.contains(START) {
                 update_after(line, START).map(Event::Started)
             } else if line.contains(DONE) {
                 update_after(line, DONE).map(Event::Completed)
+            } else if line.contains(ABORT) {
+                update_after(line, ABORT).map(Event::Aborted)
             } else if line.contains("[Pipeline] Error")
                 || (line.contains("[PatcherPhase]") && (line.contains("failed") || line.contains("cancel")))
             {
@@ -137,23 +141,31 @@ pub fn open_update(events: &[Event], archive: &Path) -> bool {
             || prefix.and_then(|prefix| wine_folder(prefix, folder)).is_some_and(|here| folder_key(&here) == target)
     };
     let channel_name = channel_folder.rsplit('\\').next().unwrap_or_default().to_string();
-    let mut open = false;
+    let mut open = None;
     for event in events {
         match event {
             Event::Started(update) => {
                 if is(&update.folder, &install) && update.channel.to_lowercase() == channel_name {
-                    open = true;
+                    open = Some(&update.build);
                 }
             }
             Event::Completed(update) => {
                 if is(&update.folder, &channel_folder) {
-                    open = false;
+                    open = None;
                 }
             }
-            Event::Failed => open = false,
+            Event::Aborted(update) => {
+                if open == Some(&update.build)
+                    && update.channel.eq_ignore_ascii_case(&channel_name)
+                    && is(&update.folder, &channel_folder)
+                {
+                    open = None;
+                }
+            }
+            Event::Failed => open = None,
         }
     }
-    open
+    open.is_some()
 }
 
 /// The name the launcher gives the build with the change number `change` in `channel` (as scmdb writes it: `live`,
@@ -168,7 +180,7 @@ pub fn build_name(events: &[Event], channel: &str, change: &str) -> Option<Strin
         .rev()
         .filter_map(|event| match event {
             Event::Started(update) | Event::Completed(update) => Some(&update.build),
-            Event::Failed => None,
+            Event::Failed | Event::Aborted(_) => None,
         })
         .find(|build| build.to_lowercase().ends_with(&end) && build.len() > end.len())
         .cloned()
@@ -586,6 +598,17 @@ mod tests {
         assert!(!open_update(&events(&failed), archive));
         // A new start after an end is open again.
         assert!(open_update(&events(&format!("{PATCH_START}\n{PATCH_END}\n{PATCH_START}")), archive));
+    }
+
+    #[test]
+    fn an_abort_ends_only_the_matching_patch_until_the_next_start() {
+        let abort = PATCH_END.replace("Delta update completed", "Delta update aborted");
+        let locked = |end: &str| open_update(&events(&format!("{PATCH_START}\n{end}")), Path::new(LIVE));
+        assert!(!locked(&abort));
+        assert!(locked(&abort.replace("LIVE", "PTU")));
+        assert!(locked(&abort.replace("C:", "D:")));
+        assert!(locked(&abort.replace("13165946", "13165947")));
+        assert!(locked(&format!("{abort}\n{PATCH_START}")));
     }
 
     #[test]

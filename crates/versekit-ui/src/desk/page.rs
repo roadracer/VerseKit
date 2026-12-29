@@ -178,7 +178,7 @@ pub struct Desk {
     pub(super) reach: Reach,
     pictures: Pictures,
     reactor: Option<(Id, f64)>,
-    display_menu: Option<usize>,
+    pub(super) display_menu: Option<usize>,
     pub(super) pending: BTreeMap<String, Pending>,
     later: Vec<Later>,
     begun: Instant,
@@ -488,6 +488,15 @@ impl Desk {
         if self.sim.on { &self.sim.s } else { &self.s }
     }
 
+    pub(crate) fn panel_rates(&self) -> Option<(bool, Option<f64>, Option<f64>)> {
+        if self.tabs.tab().kind != "panel" || self.tabs.edit {
+            return None;
+        }
+        let s = self.readings();
+        let value = |key| Some(s.n(key)).filter(|n| self.on() && s.link && n.is_finite());
+        Some((self.sim.on, value("fps"), value("ping")))
+    }
+
     pub(super) fn faces(&self) -> usize {
         if self.sim.on { self.sim.faces() } else { self.s.faces.max(1) }
     }
@@ -543,7 +552,7 @@ impl Desk {
                 _ => Alarms::Full,
             },
             cell: env.cell,
-            edit: self.tabs.edit && !mini,
+            edit: self.tabs.edit && !mini && !env.mfd,
             mini,
             views,
             model: &model,
@@ -597,7 +606,7 @@ impl Desk {
         ui.set_clip_rect(page.intersect(ui.clip_rect()));
         ui.painter().rect_filled(page, CornerRadius::ZERO, env.tints.bg);
         self.keys(&ctx, &env);
-        if !self.tabs.edit
+        if (!self.tabs.edit || self.mfd_editor())
             && matches!(self.tabs.tab().kind.as_str(), "flight" | "foot" | "panel" | "turret")
             && (env.canvas.height() > 260.0 || (self.tabs.tab().kind == "foot" && env.canvas.height() > 125.0))
         {
@@ -607,7 +616,7 @@ impl Desk {
                 self.summary(ui, &mut env);
             }
         }
-        if self.tabs.tab().kind == "panel" && !self.tabs.edit && env.canvas.height() > 150.0 {
+        if self.tabs.tab().kind == "panel" && (!self.full_panel || !self.tabs.edit) {
             self.displays(ui, &mut env, fast, party);
         } else {
             self.reactor = None;
@@ -805,6 +814,9 @@ impl Desk {
             () if s.in_ship() => "flight",
             () => "foot",
         };
+        if self.sim.on && self.tabs.tab().kind == "panel" {
+            self.seat = seat;
+        }
         if seat != self.seat && !self.tabs.edit && !held && !matches!(self.pop, Pop::Menu(_)) {
             self.seat = seat;
             let at = self.tabs.saved.tabs.iter().position(|tab| tab.kind == seat);
@@ -846,7 +858,8 @@ impl Desk {
     }
 
     pub(super) fn set_edit(&mut self, on: bool) {
-        self.full_panel = false;
+        self.display_menu = None;
+        self.reactor = None;
         self.tabs.set_edit(on);
         self.pop = Pop::None;
         self.drag = Drag::None;
@@ -1028,7 +1041,7 @@ impl Desk {
             env.colors.glow, env.colors.bg
         );
         wanted.push(Wanted { key: "desk".into(), svg: ground, size: [100.0, 100.0], pixels: [256, 256] });
-        let edit = self.tabs.edit;
+        let edit = self.tabs.edit && !env.mfd;
         self.drawn.retain(|id, _| items.iter().any(|it| it.id == *id));
         for it in &items {
             if env.mfd && displays::native(it) {
@@ -1087,7 +1100,16 @@ impl Desk {
                         let rect = rect.shrink(4.0);
                         if rect.is_positive() {
                             let mut panel = ui.new_child(UiBuilder::new().id_salt(&it.id).max_rect(rect));
+                            if self.mfd_editor() {
+                                panel.disable();
+                            }
                             panel.set_clip_rect(rect.intersect(ui.clip_rect()));
+                            let styles = &mut panel.style_mut().text_styles;
+                            for style in [egui::TextStyle::Small, egui::TextStyle::Body, egui::TextStyle::Button] {
+                                if let Some(font) = styles.get_mut(&style) {
+                                    font.size = font.size.max(14.);
+                                }
+                            }
                             egui::Frame::group(panel.style()).show(&mut panel, |ui| {
                                 ui.set_min_size(ui.available_size());
                                 if it.t == "partyManage" && self.sim.on && self.sim.scene().id == "party" {
@@ -1177,6 +1199,9 @@ impl Desk {
                 self.instrument(ui, env, it, &mut seen);
                 continue;
             }
+            if self.mfd_editor() {
+                continue;
+            }
             let flight = self.flight_button(env, it);
             let (w, h) = if flight {
                 if env.flight.is_some() {
@@ -1237,6 +1262,11 @@ impl Desk {
         let corners: Vec<Pos2> = spot.shape.iter().map(|p| spot.on_screen(*p)).collect();
         // A long press ends as a click, but not as a drag.
         let sense = if hold && !env.mfd { Sense::click_and_drag() } else { Sense::click() };
+        if self.mfd_editor() {
+            let response = ui.interact(Rect::from_points(&corners), spot.id, Sense::hover());
+            self.face(ui, env, &response, act, hold);
+            return;
+        }
         let response = ui.interact(Rect::from_points(&corners), spot.id, sense);
         let name = if label.is_empty() || d.say.is_some() { d.said() } else { label };
         let spoken = if hold { format!("{name}, удерживать") } else { name.to_string() };
@@ -1603,7 +1633,7 @@ impl Desk {
         env.canvas.min.y += 56.0;
         let mut bar = bar;
         if self.tabs.tab().kind == "panel" {
-            let ship = Rect::from_min_size(bar.min, vec2(bar.width() * 0.245, bar.height()));
+            let ship = Rect::from_min_size(bar.min, vec2((bar.width() * 0.245).min(240.), bar.height()));
             bar.min.x = ship.right() + 4.0;
             let extra =
                 [("vspeed", "", "m/s"), ("gear", "", ""), ("mode", "", ""), ("g", "", "g"), ("hydrogen", "", "%")];
@@ -1612,7 +1642,7 @@ impl Desk {
             painter.rect_filled(ship, 3.0, env.tints.hov);
             let name = &self.readings().ship_name;
             let text = if self.on() && self.readings().link && !name.is_empty() { name.as_str() } else { "—" };
-            painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(12.0), env.tints.acc);
+            painter.text(ship.min + vec2(10.0, 5.0), Align2::LEFT_TOP, t("tm_g_schiff"), medium(14.0), env.tints.acc);
             painter.text(ship.min + vec2(10.0, 21.0), Align2::LEFT_TOP, text, semi(18.0), env.tints.text);
         }
         if self.tabs.tab().kind == "flight" && (bar.width() >= 840. || self.focus_view) && !self.factory_grid("flight")
@@ -1651,7 +1681,7 @@ impl Desk {
             while size > 10. && wide(&painter, &value, semi(size)) > area.width() - 15. {
                 size -= 1.;
             }
-            painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, label, medium(12.0), env.tints.mute);
+            painter.text(pos + vec2(12.0, 5.0), Align2::LEFT_TOP, label, medium(14.0), env.tints.mute);
             painter.text(pos + vec2(12.0, 21.0), Align2::LEFT_TOP, value, semi(size), env.tints.text);
         }
         if self.tabs.tab().kind == "flight" {
@@ -1674,6 +1704,18 @@ impl Desk {
         let under = Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.max);
         painter.rect_filled(under, CornerRadius::ZERO, t.line);
         let left = self.tools(ui, env, bar);
+        if self.mfd_editor() {
+            let hint = if left - bar.left() < 770. {
+                tr("Страница • Обмен • Видимость")
+            } else {
+                tr("Заголовок — выбрать страницу   •   Стрелки — поменять местами   •   Прибор — скрыть или показать")
+            };
+            let hint =
+                if self.sim.on { format!("{}  ·  {hint}", tr("Симулятор")) } else { hint.into_owned() };
+            let line = paint::line(&painter, &hint, semi(15.), t.text, (left - bar.left() - 20.).max(1.));
+            painter.galley(bar.left_center() + vec2(10., -line.size().y / 2.), line, t.text);
+            return;
+        }
         let room = left - 10.0 - (bar.left() + 10.0);
         let edit = self.tabs.edit;
         let count = self.tabs.saved.tabs.len();
@@ -1689,7 +1731,7 @@ impl Desk {
             let rect = Rect::from_min_size(bar.min + vec2(4., 3.), vec2(w, bar.height() - 6.));
             let name = &self.tabs.tab().name;
             let response = paint::area(ui, ui.scope_id().with("more"), rect, name, &t);
-            let line = paint::line(&painter, name, semi(15.), t.text, (w - 32.).max(1.));
+            let line = paint::line(&painter, name, semi(16.), t.text, (w - 32.).max(1.));
             painter.galley(rect.left_center() + vec2(5., -line.size().y / 2.), line, t.text);
             symbol(&painter, rect.right_center() - vec2(13., 0.), paint::DOWN, 18., t.acc);
             if response.clicked() {
@@ -1730,11 +1772,11 @@ impl Desk {
         }
         self.drag_tab(ui, env, &places);
         if over {
-            let words = wide(ui.painter(), "Ещё", semi(15.0));
+            let words = wide(ui.painter(), "Ещё", semi(16.0));
             let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 24.0, bar.height() - 1.0));
             let response = paint::area(ui, ui.scope_id().with("more"), rect, "Ещё", &t);
             let ink = if response.hovered() { t.text } else { t.mute };
-            write(ui.painter(), pos2(x + 16.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Ещё", semi(15.0), ink);
+            write(ui.painter(), pos2(x + 16.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Ещё", semi(16.0), ink);
             symbol(ui.painter(), pos2(x + 16.0 + words + 14.0, rect.center().y - 1.5), paint::DOWN, 20.0, ink);
             if response.clicked() {
                 let rows =
@@ -1744,13 +1786,13 @@ impl Desk {
             x = rect.right() + 2.0;
         }
         if edit {
-            let words = wide(ui.painter(), "Вкладка", semi(15.0));
+            let words = wide(ui.painter(), "Вкладка", semi(16.0));
             let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0 + words + 28.0, bar.height() - 1.0));
             let response = paint::area(ui, ui.scope_id().with("newtab"), rect, "Новая вкладка", &t);
             let ink = if response.hovered() { t.text } else { t.mute };
             symbol(ui.painter(), pos2(x + 26.0, rect.center().y - 1.5), paint::PLUS, 20.0, ink);
             let words = pos2(x + 44.0, rect.center().y - 1.5);
-            write(ui.painter(), words, Align2::LEFT_CENTER, "Вкладка", semi(15.0), ink);
+            write(ui.painter(), words, Align2::LEFT_CENTER, "Вкладка", semi(16.0), ink);
             if response.clicked() {
                 self.pop = Pop::None;
                 self.tabs.add_tab();
@@ -1766,7 +1808,7 @@ impl Desk {
         let (open, edit) = (i == self.tabs.saved.at, self.tabs.edit);
         let name = self.tabs.saved.tabs[i].name.clone();
         let naming = self.naming.as_ref().is_some_and(|(at, ..)| *at == i);
-        let words = if naming { 130.0 } else { wide(ui.painter(), &name, semi(15.0)).min(180.0) };
+        let words = if naming { 130.0 } else { wide(ui.painter(), &name, semi(16.0)).min(180.0) };
         let sit = self.tabs.shown().to_string();
         let own = !self.tabs.tab().sit.is_empty();
         let chip = (open && !edit && own).then(|| {
@@ -1774,7 +1816,7 @@ impl Desk {
             format!("{fixed}{}", sit_name(&sit))
         });
         let more = match &chip {
-            Some(text) => 8.0 + wide(ui.painter(), text, medium(13.0)) + 20.0,
+            Some(text) => 8.0 + wide(ui.painter(), text, medium(14.0)) + 20.0,
             None if open && edit => 28.0,
             None => 0.0,
         };
@@ -1811,7 +1853,7 @@ impl Desk {
                 Rect::from_center_size(pos2(rect.left() + 16.0 + 65.0, middle), vec2(130.0, 30.0)),
             );
         } else {
-            let written = paint::line(&painter, &name, semi(15.0), ink, 180.0);
+            let written = paint::line(&painter, &name, semi(16.0), ink, 180.0);
             painter.galley(pos2(rect.left() + 16.0, middle - written.size().y / 2.0), written, ink);
         }
         let mut other = false;
@@ -1907,6 +1949,19 @@ impl Desk {
                 self.set_edit(false);
                 return right;
             }
+            if self.mfd_editor() {
+                let off = !self.tabs.can_redo();
+                if put(ui, Tool { off, ..Tool::icon(paint::REDO, "Повторить") }, "redo").clicked() {
+                    self.tabs.redo();
+                    self.display_menu = None;
+                }
+                let off = !self.tabs.can_undo();
+                if put(ui, Tool { off, ..Tool::icon(paint::UNDO, "Отменить") }, "undo").clicked() {
+                    self.tabs.undo();
+                    self.display_menu = None;
+                }
+                return right;
+            }
             let lit = self.sim.on;
             if put(ui, Tool { lit, ..Tool::icon(paint::FLASK, "Симулятор") }, "flask").clicked() {
                 if self.panel.open { self.panel.open = false } else { self.start_sim() }
@@ -1937,7 +1992,7 @@ impl Desk {
             let sit = self.tabs.sit.clone();
             let own = sit == BASE || self.tabs.tab().sit.contains_key(&sit);
             let text = format!("{}{}", sit_name(&sit), if own { "" } else { " (как обычно)" });
-            let width = wide(ui.painter(), &text, medium(13.0)) + 20.0 + 26.0;
+            let width = wide(ui.painter(), &text, medium(14.0)) + 20.0 + 26.0;
             let place = Rect::from_min_size(pos2(right - width, middle - 13.0), vec2(width, 26.0));
             let chip = chip_button(ui, id.with("sitedit"), place, &text, &sit, t, Some(paint::DOWN));
             if chip.on_hover_text(tr("Для какой ситуации раскладка")).clicked() {
@@ -1961,6 +2016,9 @@ impl Desk {
         if self.sim.on {
             right = self.sim_mark(ui, env, right, middle);
         }
+        if self.tabs.tab().kind == "panel" && !self.tabs.edit && (self.full_panel || self.custom_panel()) {
+            right = self.display_toggle(ui, env, right, middle);
+        }
         right
     }
 
@@ -1969,12 +2027,16 @@ impl Desk {
         let dark = Color32::from_rgb(0x2a, 0x1a, 0x00);
         let game = self.linked || self.game_shown;
         let mut parts: Vec<(&str, bool)> = Vec::new();
-        if game {
-            parts.extend([("Игра запущена", false), ("Перейти к игре", true)]);
+        if game && self.tabs.tab().kind == "panel" && !self.tabs.edit && right - ui.min_rect().left() < 500. {
+            parts.extend([("Симулятор", false), ("Перейти к игре", true)]);
         } else {
-            parts.push(("Симулятор", false));
+            if game {
+                parts.extend([("Игра запущена", false), ("Перейти к игре", true)]);
+            } else {
+                parts.push(("Симулятор", false));
+            }
+            parts.push(("Выключить", true));
         }
-        parts.push(("Выключить", true));
         let painter = ui.painter().clone();
         let widths: Vec<f32> = parts
             .iter()
@@ -2115,7 +2177,7 @@ fn fill(painter: &Painter, points: &[Pos2], color: Color32) {
 /// Scrolling may take several frames. Ignore keyboard activation until the control is visible.
 fn focus_visible(ui: &Ui, response: &Response) -> bool {
     if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
-        response.scroll_to_me(None);
+        response.scroll_to_me(Some(egui::Align::Center));
     }
     ui.clip_rect().contains(response.rect.center())
 }
@@ -2141,7 +2203,7 @@ fn chip_button(ui: &Ui, id: Id, rect: Rect, text: &str, sit: &str, t: &Tints, ic
     };
     let edge = if sit == BASE { t.line2 } else { ink };
     paint::frame(ui.painter(), rect, 13.0, Color32::TRANSPARENT, Stroke::new(1.0, edge));
-    write(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, medium(13.0), ink);
+    write(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, text, medium(14.0), ink);
     if let Some(icon) = icon {
         symbol(ui.painter(), pos2(rect.right() - 20.0, rect.center().y), icon, 20.0, ink);
     }

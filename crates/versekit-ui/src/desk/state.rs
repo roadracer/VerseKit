@@ -337,6 +337,11 @@ pub fn shields_up(s: &S) -> bool {
     s.on("pwS") && s.said("mode") != "NAV" && s.said("qt") != "в пути"
 }
 
+/// Caption when shield readings are unavailable. Missing power telemetry is not a shutdown.
+pub fn shield_status(s: &S) -> &'static str {
+    if s.b("pwS").is_none() { "—" } else { "Выкл." }
+}
+
 /// Follows the shield: which side was charged, which one was just hit and what it held before.
 #[derive(Clone, Debug, Default)]
 pub struct Watch {

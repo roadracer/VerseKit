@@ -101,12 +101,12 @@ impl Tile {
             (
                 label.as_str(),
                 13.0,
-                13.0,
+                14.0,
                 medium as fn(f32) -> egui::FontId,
                 if self.level.is_empty() { colors.mute } else { ink },
             ),
             (main, if more { 29.0 } else { 35.0 }, if more { 17.0 } else { 22.0 }, semi, ink),
-            (extra, 46.0, 12.0, medium, colors.text),
+            (extra, 46.0, 14.0, medium, colors.text),
         ] {
             if text.is_empty() {
                 continue;

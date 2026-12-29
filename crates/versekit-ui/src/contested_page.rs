@@ -20,6 +20,8 @@
 //! comes from the page contestedzonetimers.com (fetched in the background, at most every six hours) or
 //! from a value typed by hand. The self timers run on the clock, so they go on while another page is open.
 
+// Retain chart development tests while the page is unavailable in r14.
+#[cfg(test)]
 mod star_chart;
 
 use std::sync::Arc;
@@ -105,7 +107,9 @@ impl Tab {
 
 /// What the page keeps: the start of the cycle, the fetch of it, the typed start and the self timers.
 pub struct ContestedState {
+    #[cfg(test)]
     chart: star_chart::Chart,
+    #[cfg(test)]
     pub(crate) chart_place: Option<String>,
     local_only: bool,
     /// The tab that stands open (the window keeps it in a setting).
@@ -156,10 +160,12 @@ impl Default for ContestedState {
 }
 
 impl ContestedState {
+    #[cfg(test)]
     pub(crate) fn show_chart(&mut self, ui: &mut Ui) {
         self.chart.show(ui, self.chart_place.as_deref());
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_chart(&mut self, archive: Option<String>, streamer: bool) {
         self.chart.prepare(archive, streamer);
     }
@@ -269,7 +275,9 @@ impl ContestedState {
         }
         ContestedState {
             tab: Tab::Hangar,
+            #[cfg(test)]
             chart: Default::default(),
+            #[cfg(test)]
             chart_place: None,
             local_only: false,
             paths,

@@ -147,7 +147,7 @@ impl Desk {
             let ink = if i == 2 && time.is_some_and(|v| v < 5.) { c.warn } else { c.acc };
             let p = ui.painter_at(a);
             p.vline(a.left(), a.y_range(), Stroke::new(1., c.line2));
-            let g = paint::line(&p, &label, medium(12.), c.mute, w - 14.);
+            let g = paint::line(&p, &label, medium(14.), c.mute, w - 14.);
             p.galley(a.left_center() + vec2(9., -21.), g, c.mute);
             p.text(
                 a.left_center() + vec2(9., 8.),
@@ -255,18 +255,19 @@ impl Desk {
             );
         }
         // A guarded rocker shows an observed latch only. Transient replies and unknowns stay neutral.
-        let rocker = r.width() >= 168. && !(compact && hold) && def(act).state && !q.off && !q.wait && q.on.is_some();
+        let rocker = r.width() >= 168. && !(compact && hold) && def(act).state && !q.off && !q.wait && !q.bad;
         if rocker {
-            let slot = Rect::from_center_size(r.right_center() - vec2(23., -2.), vec2(31., 16.));
-            p.rect_filled(slot, 2., c.bg);
-            p.rect_stroke(slot, 2., Stroke::new(1., c.line3), StrokeKind::Inside);
-            let knob = Rect::from_center_size(slot.center() + vec2(if lit { 7. } else { -7. }, 0.), vec2(13., 12.));
-            p.rect_filled(knob, 1., if lit { tone } else { c.mute });
-            for dx in [-3., 0., 3.] {
-                p.vline(knob.center().x + dx, knob.top() + 2. ..=knob.bottom() - 2., Stroke::new(1., c.bg));
-            }
+            let tone = if q.moving || q.bad {
+                tone
+            } else if lit {
+                c.good
+            } else {
+                c.mute
+            };
+            paint::Toggle::new(q.on, 20.).paint(&p, r.right_center() - vec2(27., -2.), tone);
         }
-        let show_icon = !(act == "gear" && q.wait) && r.width() >= 116. && (act != "limiter" || r.width() >= 150.);
+        let show_icon =
+            !compact && !(act == "gear" && q.wait) && r.width() >= 116. && (act != "limiter" || r.width() >= 150.);
         let left = if show_icon { 36. } else { 7. };
         if show_icon {
             symbol(&p, r.left_center() + vec2(18., 2.), icon(act), 20., tone);
@@ -281,8 +282,14 @@ impl Desk {
         } else {
             String::new()
         };
-        let two = !note.is_empty() || hold;
-        let label = tr(if label.is_empty() { &def(act).name } else { label });
+        let two = (!note.is_empty() || hold) && r.height() >= 30.;
+        let label = tr(if compact && act == "limiter" {
+            "Лимит"
+        } else if label.is_empty() {
+            &def(act).name
+        } else {
+            label
+        });
         // Keep the command reply on the title line and reserve the lower line for telemetry.
         let (label, note) = if act == "gear" && q.wait {
             let state = self.with_cx(ui.ctx(), env, false, |cx| {
@@ -293,25 +300,34 @@ impl Desk {
             (label.into_owned(), note)
         };
         let (mut size, offset, lift, gap) = if compact {
-            (12., 0., 5., 1.)
+            (14., 0., 7., 0.)
         } else {
             (if r.width() > 150. { 16. } else { 14. }, if pressed { 3. } else { 1. }, 7., 2.)
         };
-        let room = r.width() - left - if rocker { 43. } else { 5. };
-        while size > 10. && wide(&p, &label, semi(size)) > room {
+        let room = r.width() - left - if rocker { 51. } else { 5. };
+        while size > 14. && wide(&p, &label, semi(size)) > room {
             size -= 1.;
         }
         let a = r.left_center() + vec2(left, offset);
-        let g = paint::line(&p, &label, semi(size), ink, room);
+        let mut title = label.clone();
+        if !two && !note.is_empty() {
+            let combined = format!("{label} · {note}");
+            if wide(&p, &combined, semi(size)) <= room {
+                title = combined;
+            } else if q.wait || q.bad || q.moving || act == "mode" {
+                title = note.clone();
+            }
+        }
+        let g = paint::line(&p, &title, semi(size), ink, room);
         p.galley(a - vec2(0., g.size().y / 2. + if two { lift } else { 0. }), g, ink);
         if two {
             let hint = if hold && !q.off && !q.wait {
                 let full = format!("{} · {}", note, tr("Удерживайте"));
-                if wide(&p, &full, medium(11.)) <= room { full } else { note.clone() }
+                if wide(&p, &full, medium(14.)) <= room { full } else { note.clone() }
             } else {
                 note.clone()
             };
-            let g = paint::line(&p, &hint, medium(11.), tone, room);
+            let g = paint::line(&p, &hint, medium(14.), tone, room);
             p.galley(a + vec2(0., gap), g, tone);
         }
         let gesture =

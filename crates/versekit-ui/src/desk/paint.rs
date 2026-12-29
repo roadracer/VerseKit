@@ -63,6 +63,7 @@ pub struct Tints {
     pub text: Color32,
     pub mute: Color32,
     pub acc: Color32,
+    pub good: Color32,
     pub warn: Color32,
     pub bad: Color32,
     pub pop: Color32,
@@ -95,6 +96,7 @@ impl Tints {
             text: tint(&c.text),
             mute: tint(&c.mute),
             acc: tint(&c.acc),
+            good: tint(Toggle::active(c)),
             warn: tint(&c.warn),
             bad: tint(&c.bad),
             pop: tint(&c.pop),
@@ -108,6 +110,54 @@ impl Tints {
             ink: tint(&c.ink),
             acc2: tint(&c.acc2),
         }
+    }
+}
+
+/// One latch geometry for native controls and the editable SVG instruments.
+/// The centre position is reserved for an unknown reading.
+pub(super) struct Toggle {
+    offset: f64,
+    radius: f64,
+    height: f64,
+}
+
+impl Toggle {
+    pub const WIDTH: f64 = 40.;
+    pub fn new(on: Option<bool>, height: f64) -> Self {
+        let offset = match on {
+            Some(true) => 10.,
+            Some(false) => -10.,
+            None => 0.,
+        };
+        Self { offset, radius: height / 2. - 3.5, height }
+    }
+
+    pub fn active(c: &Colors) -> &str {
+        if c.acc == "#38d6f5" { "#64ebbc" } else { &c.good }
+    }
+
+    pub fn svg(&self, right: f64, cy: f64, tone: &str) -> String {
+        use super::draw::n1;
+        let (lw, lh) = (Self::WIDTH, self.height);
+        let (lx, ly) = (right - lw, cy - lh / 2.);
+        let knob = lx + lw / 2. + self.offset;
+        format!(
+            "<rect x=\"{}\" y=\"{}\" width=\"{lw}\" height=\"{lh}\" rx=\"{}\" fill=\"{}\" fill-opacity=\".35\" stroke=\"{tone}\" stroke-width=\"1.3\"/><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{tone}\"/>",
+            n1(lx),
+            n1(ly),
+            lh / 2.0,
+            if self.offset > 0. { tone } else { "none" },
+            n1(knob),
+            n1(cy),
+            self.radius
+        )
+    }
+
+    pub fn paint(&self, p: &Painter, center: Pos2, tone: Color32) {
+        let rail = Rect::from_center_size(center, vec2(Self::WIDTH as f32, self.height as f32));
+        let fill = if self.offset > 0. { faint(tone, 0.35) } else { Color32::TRANSPARENT };
+        frame(p, rail, self.height as f32 / 2., fill, Stroke::new(1.3, tone));
+        p.circle_filled(center + vec2(self.offset as f32, 0.), self.radius as f32, tone);
     }
 }
 

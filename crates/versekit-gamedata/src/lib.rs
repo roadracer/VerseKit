@@ -184,6 +184,37 @@ impl GameData {
         Ok(Self { archive: shared_archive(&path)? })
     }
 
+    /// Like [`Self::open_file_after`], but a disconnected reader can return
+    /// `None` from the access check to stop waiting without opening the archive.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Archive`] if the permitted file cannot be read.
+    pub fn open_file_until_cancelled(
+        path: &Path,
+        access: &dyn Fn() -> Option<bool>,
+        poll: std::time::Duration,
+    ) -> Result<Option<Self>, Error> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let allowed = std::cell::Cell::new(false);
+        versekit_core::archive_lock::wait_with(
+            &|| match access() {
+                Some(ready) => {
+                    allowed.set(ready);
+                    ready
+                }
+                None => true,
+            },
+            poll,
+        );
+        if !allowed.get() {
+            return Ok(None);
+        }
+        Ok(Some(Self { archive: shared_archive(path)? }))
+    }
+
     /// Opens the `Data.p4k` `versekit_core::paths` finds: the file given from
     /// outside, else the one in the game folder.
     ///

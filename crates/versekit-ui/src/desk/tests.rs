@@ -415,6 +415,29 @@ fn an_element_follows_the_hand_and_its_place_is_kept() {
 }
 
 #[test]
+fn mfd_wide_layout_keeps_flight_actions_and_navigation_above_the_controls() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    for size in [vec2(3440., 1440.), vec2(1920., 1080.), vec2(1024., 768.), vec2(3440., 1440.)] {
+        drill.set_size(size);
+        drill.run_steps(3);
+        let all = drill.query_by_label("Править раскладку").unwrap().rect();
+        let energy = drill.query_by_label(&versekit_core::language::t("tm_g_energie")).unwrap().rect();
+        assert!(all.bottom() <= energy.top());
+        assert!(energy.bottom() <= middle(&drill, "eSM").y);
+        for action in &def("setFly").acts {
+            let _ = middle(&drill, action);
+        }
+    }
+    assert!(sent(&drill).is_empty());
+    let at = middle(&drill, "gsafe");
+    click(&mut drill, at);
+    assert_eq!(sent(&drill), ["gsafe"]);
+}
+
+#[test]
 fn mfd_weapon_switch_sends_its_own_action_after_zoom() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
@@ -487,6 +510,102 @@ fn mfd_hidden_action_scrolls_into_view_before_activation() {
 }
 
 #[test]
+fn mfd_pencil_edits_the_visible_instruments_and_saves_swapped_pages() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    let mut drill = of(desk);
+    let original = drill.state().desk.tabs.saved.tabs.clone();
+    click_on(&mut drill, "Править раскладку");
+    for size in [
+        vec2(3440., 1440.),
+        vec2(1920., 1080.),
+        vec2(1060., 768.),
+        vec2(1059., 768.),
+        vec2(540., 700.),
+        vec2(539., 700.),
+        vec2(500., 700.),
+        vec2(1400., 860.),
+    ] {
+        drill.set_size(size);
+        drill.run_steps(2);
+        assert_eq!(drill.query_all_by_label("→").count(), 4);
+        assert!(drill.query_by_label("Готово").unwrap().rect().left() > 0.);
+    }
+    let hide = format!("Скрыть {}", def("hull").name);
+    let restore = format!("Показать {}", def("hull").name);
+    let at = drill.query_by_label(&hide).unwrap().rect().center();
+    down(&mut drill, at);
+    drill.drop_at(at + vec2(0., 120.));
+    drill.run_steps(2);
+    assert!(drill.state().desk.tabs.saved.hidden_instruments.is_empty());
+    click_on(&mut drill, &hide);
+    click_on(&mut drill, "→");
+    assert_eq!(drill.state().desk.tabs.saved.displays[&0], "energy");
+    assert_eq!(drill.state().desk.tabs.saved.displays[&1], "status");
+    click_on(&mut drill, "Отменить");
+    assert!(drill.state().desk.tabs.saved.displays.is_empty());
+    click_on(&mut drill, "Повторить");
+    click_on(&mut drill, "Готово");
+    assert!(sent(&drill).is_empty());
+    let saved = drill.state().desk.text();
+    let mut drill = of(Desk::new(Some(&saved), false));
+    assert_eq!(drill.state().desk.tabs.saved.displays[&1], "status");
+    click_on(&mut drill, "Править раскладку");
+    drill.query_by_label(&restore).unwrap().focus();
+    key(&mut drill, Key::Space, true, false);
+    key(&mut drill, Key::Space, false, false);
+    assert!(drill.query_by_label(&hide).is_some());
+    let title = versekit_core::language::t("tm_k_spielzustand");
+    click_on(&mut drill, &title);
+    key(&mut drill, Key::Escape, true, false);
+    key(&mut drill, Key::Escape, false, false);
+    assert!(drill.state().desk.mfd_editor());
+    click_on(&mut drill, &title);
+    click_on(&mut drill, &versekit_core::language::t("s_bpscan_reiter"));
+    click_on(&mut drill, "Готово");
+    assert_eq!(drill.state().desk.tabs.saved.displays[&1], "scan");
+    assert_eq!(drill.state().desk.tabs.saved.tabs, original);
+    assert!(sent(&drill).is_empty());
+}
+
+#[test]
+fn mfd_custom_grid_remains_editable_separately() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.tab_mut().items.pop();
+    let mut drill = of(desk);
+    click_on(&mut drill, "Моя сетка");
+    click_on(&mut drill, "Править раскладку");
+    assert!(drill.query_all_by_label("Добавить элемент").next().is_some());
+    click_on(&mut drill, "Готово");
+    click_on(&mut drill, "MFD");
+    click_on(&mut drill, "Править раскладку");
+    assert!(drill.state().desk.mfd_editor());
+    assert!(sent(&drill).is_empty());
+}
+
+#[test]
+fn mfd_editor_remains_clickable_with_simulator_on_narrow_screen() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.start_sim();
+    desk.game_shown = true;
+    let mut drill = of(desk);
+    drill.set_size(vec2(500., 700.));
+    drill.run_steps(3);
+    let pencil = "Править раскладку";
+    assert!(drill.query_by_label(pencil).unwrap().rect().left() >= 0.);
+    click_on(&mut drill, pencil);
+    assert!(drill.state().desk.mfd_editor());
+    click_on(&mut drill, "Готово");
+    assert_eq!(drill.state().desk.tabs.tab().kind, "panel");
+    assert!(sent(&drill).is_empty());
+}
+
+#[test]
 fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
@@ -516,8 +635,12 @@ fn mfd_views_keep_the_layout_and_never_send_a_command_when_switching_or_editing(
         drill.run_steps(3);
         assert_eq!(drill.state().desk.tabs.saved.tabs, original);
     }
-    click_on(&mut drill, &versekit_core::language::t("s_wn_f_alle"));
-    drill.state_mut().desk.set_edit(true);
+    assert!(drill.query_by_label("Моя сетка").is_none());
+    click_on(&mut drill, "Править раскладку");
+    assert!(drill.state().desk.mfd_editor());
+    click_on(&mut drill, "→");
+    click_on(&mut drill, "Отменить");
+    click_on(&mut drill, "Готово");
     drill.run_steps(3);
     assert_eq!(drill.state().desk.tabs.saved.tabs, original);
     assert!(sent(&drill).is_empty());

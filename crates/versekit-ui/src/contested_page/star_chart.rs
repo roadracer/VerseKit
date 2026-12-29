@@ -25,6 +25,8 @@ use egui::{Align2, Color32, PointerButton, Sense, TextStyle, Ui, Vec2, vec2};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use versekit_core::archive_lock::{self, WaitReason};
 use versekit_core::language::{SpawnWithLanguage as _, t, tf};
 use versekit_core::theme::current;
 
@@ -191,18 +193,44 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
     (!objects.is_empty()).then_some(CatalogData { objects, aliases })
 }
 
+enum ReadEvent {
+    Access(Option<WaitReason>),
+    Catalog,
+    Parsing,
+    Done(Option<CatalogData>),
+}
+
+fn report_access(send: &mpsc::Sender<ReadEvent>, reason: Option<WaitReason>) -> Option<bool> {
+    send.send(ReadEvent::Access(reason)).ok()?;
+    Some(reason.is_none())
+}
+
+struct ChartRead {
+    events: Receiver<ReadEvent>,
+    started: Instant,
+    stage: &'static str,
+}
+
+const SLOW_READ: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(super) struct Chart {
     archive: Option<String>,
-    job: Option<Receiver<Option<CatalogData>>>,
+    jobs: Vec<ChartRead>,
+    readers: Vec<std::thread::JoinHandle<()>>,
     failed: bool,
     atlas: Option<Atlas>,
 }
 
 impl Chart {
+    fn track_read(&mut self, events: Receiver<ReadEvent>) {
+        self.jobs.push(ChartRead { events, started: Instant::now(), stage: "s_atlas_opening" });
+        self.failed = false;
+    }
+
     pub(super) fn prepare(&mut self, archive: Option<String>, streamer: bool) {
         if archive != self.archive {
-            *self = Self { archive, ..Default::default() };
+            *self = Self { archive, readers: std::mem::take(&mut self.readers), ..Default::default() };
         }
         if streamer && let Some(atlas) = &mut self.atlas {
             atlas.hide_logged_view();
@@ -210,42 +238,91 @@ impl Chart {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
-        if let Some(job) = &self.job {
-            match job.try_recv() {
-                Err(TryRecvError::Empty) => {
-                    ui.spinner();
-                    ui.label(t("s_atlas_loading"));
-                    return;
+        // A blocked P4K read cannot be interrupted. Allow one replacement, even across archive changes.
+        self.readers.retain(|reader| !reader.is_finished());
+        self.jobs.retain_mut(|job| {
+            loop {
+                match job.events.try_recv() {
+                    Ok(ReadEvent::Access(reason)) => {
+                        job.stage = match reason {
+                            Some(WaitReason::GameRunning) => "s_ak_wartet",
+                            Some(WaitReason::LauncherPatching) => "s_atlas_patching",
+                            None => "s_atlas_opening",
+                        };
+                    }
+                    Ok(ReadEvent::Catalog) => job.stage = "s_atlas_loading",
+                    Ok(ReadEvent::Parsing) => job.stage = "s_atlas_parsing",
+                    Err(TryRecvError::Empty) => return true,
+                    Ok(ReadEvent::Done(Some(data))) => {
+                        self.atlas.get_or_insert_with(|| Atlas::new(data));
+                        return false;
+                    }
+                    _ => {
+                        self.failed = true;
+                        return false;
+                    }
                 }
-                result => {
-                    self.job = None;
-                    self.atlas = result.ok().flatten().map(Atlas::new);
-                    self.failed = self.atlas.is_none();
-                }
+            }
+        });
+        if self.atlas.is_some() {
+            self.jobs.clear();
+            self.failed = false;
+        } else if let Some(job) = self.jobs.last() {
+            let elapsed = job.started.elapsed();
+            let secs = elapsed.as_secs();
+            ui.label(format!("{}  {:02}:{:02}", t(job.stage), secs / 60, secs % 60));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            if elapsed < SLOW_READ || matches!(job.stage, "s_ak_wartet" | "s_atlas_patching") {
+                return;
+            }
+            if self.readers.len() < 2 {
+                ui.label(t("s_atlas_slow"));
             }
         }
         if let Some(atlas) = &mut self.atlas {
             atlas.show(ui, key);
             return;
         }
-        if self.failed || self.archive.is_none() {
+        if (self.failed && self.jobs.is_empty()) || self.archive.is_none() {
             ui.label(t("s_atlas_failed"));
         }
+        if self.readers.len() >= 2 {
+            ui.label(t("s_atlas_busy"));
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        let auto_start = self.jobs.is_empty() && !self.failed;
         if let Some(file) = &self.archive
-            && ui.add(Button::new(&t("s_atlas_load"), ButtonKind::Strong, current())).clicked()
+            && (auto_start || ui.add(Button::new(&t("s_atlas_retry"), ButtonKind::Strong, current())).clicked())
         {
             let file = file.clone();
             let (send, recv) = mpsc::channel();
             let ctx = ui.ctx().clone();
             let started = std::thread::Builder::new().name("star-chart".into()).spawn_with_language(move || {
-                let data = versekit_gamedata::GameData::open_file(file)
+                let paths = versekit_core::paths::global();
+                let file = std::path::Path::new(&file);
+                let ready = || report_access(&send, archive_lock::archive_wait_reason(paths, file));
+                let data = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
                     .ok()
-                    .and_then(|game| game.catalog_of("records/starmap/pu/").ok())
-                    .and_then(|bytes| parse(&bytes));
-                let _ = send.send(data);
+                    .flatten()
+                    .and_then(|game| {
+                        send.send(ReadEvent::Catalog).ok()?;
+                        game.catalog_of("records/starmap/pu/").ok()
+                    })
+                    .and_then(|bytes| {
+                        send.send(ReadEvent::Parsing).ok()?;
+                        parse(&bytes)
+                    });
+                let _ = send.send(ReadEvent::Done(data));
                 ctx.request_repaint();
             });
-            if started.is_ok() { self.job = Some(recv) } else { self.failed = true }
+            if let Ok(reader) = started {
+                self.readers.push(reader);
+                self.track_read(recv);
+            } else {
+                self.failed = true;
+            }
+            ui.ctx().request_repaint();
         }
     }
 }
@@ -292,7 +369,8 @@ struct Atlas {
     avoid: BTreeSet<usize>,
     bodies: Vec<usize>,
     speed: f64,
-    orbits: bool,
+    om_markers: bool,
+    planet_orbits: bool,
     clinics: bool,
     pins: BTreeSet<usize>,
     labels: bool,
@@ -316,7 +394,8 @@ impl Atlas {
             leg: 0,
             avoid: BTreeSet::new(),
             speed: 150000.,
-            orbits: true,
+            om_markers: true,
+            planet_orbits: true,
             clinics: false,
             objects,
             systems,
@@ -485,7 +564,8 @@ impl Atlas {
             ui.checkbox(&mut self.markers, t("s_atlas_marker"));
             ui.checkbox(&mut self.stations, t("s_atlas_stations"));
             ui.checkbox(&mut self.outposts, t("s_atlas_outposts"));
-            ui.checkbox(&mut self.orbits, "OM");
+            ui.checkbox(&mut self.planet_orbits, t("s_atlas_orbits")).on_hover_text(t("s_atlas_orbits_hint"));
+            ui.checkbox(&mut self.om_markers, "OM");
             ui.checkbox(&mut self.clinics, t("s_atlas_clinics"));
             ui.checkbox(&mut self.route, t("s_atlas_route"));
         });
@@ -569,7 +649,7 @@ impl Atlas {
                                 self.system.as_ref().is_some_and(|s| s == &o.system)
                                     && o.parent == self.focus
                                     && (o.kind != "Clinic" || self.clinics)
-                                    && (o.kind != "OM" || self.orbits)
+                                    && (o.kind != "OM" || self.om_markers)
                             }
                         })
                         .map(|(i, _)| i)
@@ -788,6 +868,39 @@ impl Atlas {
         }
     }
 
+    // Circular guides through static positions, parallel to the system XY plane.
+    fn orbit_guides(&self, center: egui::Pos2, side: f32) -> Vec<Vec<egui::Pos2>> {
+        if !self.planet_orbits {
+            return vec![];
+        }
+        let objects = self.objects.iter().filter(|o| Some(&o.system) == self.system.as_ref());
+        let Some(star) = objects.clone().find(|o| o.kind == "Star") else {
+            return vec![];
+        };
+        let cam = &self.camera;
+        objects
+            .filter(|o| o.kind == "Planet")
+            .filter_map(|o| {
+                let x = o.pos[0] - star.pos[0];
+                let y = o.pos[1] - star.pos[1];
+                let radius = x.hypot(y) / cam.extent;
+                // Hide tiny guides and drop system geometry at local navigation scales.
+                if !(0.0..=2.0).contains(&radius) || radius * f64::from(side) < 3. {
+                    return None;
+                }
+                Some(
+                    (0..256)
+                        .map(|i| {
+                            let (s, c) = (std::f64::consts::TAU * f64::from(i) / 256.).sin_cos();
+                            let p = [star.pos[0] + x * c - y * s, star.pos[1] + x * s + y * c, o.pos[2]];
+                            center + cam.project(p, side)
+                        })
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     fn scene(&mut self, ui: &mut Ui, size: Vec2, now: f64, player: Option<usize>, path: &[usize]) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -832,7 +945,10 @@ impl Atlas {
         let cyan = Color32::from_rgb(99, 216, 248);
         let amber = Color32::from_rgb(255, 195, 94);
         visual::sky(&painter, rect);
-        let scale = 10f64.powf((cam.extent * 0.25).log10().floor());
+        for ring in self.orbit_guides(center, side) {
+            painter.add(egui::Shape::closed_line(ring, (1., Color32::from_rgba_unmultiplied(105, 198, 234, 110))));
+        }
+        let scale = 10f64.powf((self.camera.extent * 0.25).log10().floor());
         let left = rect.left_bottom() + vec2(14., -16.);
         let cam = &self.camera;
         // One detailed body at a time. Never load maps for tiny or off-screen discs.
@@ -892,7 +1008,7 @@ impl Atlas {
             }
             if priority < 3
                 && o.kind == "OM"
-                && (!self.orbits
+                && (!self.om_markers
                     || (self.focus != o.parent
                         && o.parent.is_none_or(|j| cam.extent > flight::dimensions(&self.objects[j]).1 * 12.)))
             {
@@ -984,7 +1100,8 @@ impl Atlas {
                     o.name.clone()
                 };
                 let style = if priority >= 3 || o.kind == "Planet" { TextStyle::Heading } else { TextStyle::Body };
-                let font = style.resolve(ui.style());
+                let mut font = style.resolve(ui.style());
+                font.size = font.size.max(14.);
                 let galley = painter.layout_no_wrap(label, font, color);
                 let extent = galley.size();
                 for offset in [
@@ -1025,7 +1142,7 @@ impl Atlas {
             left - vec2(0., 5.),
             Align2::LEFT_BOTTOM,
             format!("{} km", scale / 1000.),
-            TextStyle::Small.resolve(ui.style()),
+            TextStyle::Body.resolve(ui.style()),
             cyan,
         );
         if let Some(i) = hit {
@@ -1053,6 +1170,29 @@ mod tests {
         {"guid":"d","className":"Port","entityName":"PortAlias","name":{"en":"Landing"},"system":"pyro","position":[0,0,0]},
         {"guid":"e","className":"unplaced","name":{"en":"Nyx I"},"system":"nyx","position":null}
         ]}"#).unwrap())
+    }
+
+    #[test]
+    fn star_chart_orbit_guides_follow_camera_and_switch_independently() {
+        let mut a = atlas();
+        a.objects[0].kind = "Star".into();
+        a.objects[1].kind = "Planet".into();
+        a.objects[1].pos = [10000000030., 40., 7.];
+        a.navigate(Some("nyx".into()), None, 0.);
+        a.camera = Camera { origin: a.objects[0].pos, extent: 200., pan: vec2(3., 9.), yaw: 0.7, pitch: 0.5 };
+        let center = egui::pos2(300., 200.);
+        a.om_markers = false;
+        let rings = a.orbit_guides(center, 400.);
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0][0], center + a.camera.project(a.objects[1].pos, 400.));
+        let quarter = center + a.camera.project([9999999960., 30., 7.], 400.);
+        assert!(rings[0][64].distance(quarter) < 0.001);
+        a.planet_orbits = false;
+        a.om_markers = true;
+        assert!(a.orbit_guides(center, 400.).is_empty());
+        a.planet_orbits = true;
+        a.camera.extent = 10.;
+        assert!(a.orbit_guides(center, 400.).is_empty());
     }
 
     #[test]
@@ -1205,13 +1345,14 @@ mod tests {
     #[test]
     fn star_chart_switching_archives_discards_loaded_and_pending_data() {
         let (send, recv) = mpsc::channel();
+        let job = ChartRead { events: recv, started: Instant::now(), stage: "s_atlas_opening" };
         let mut chart =
-            Chart { archive: Some("LIVE".into()), atlas: Some(atlas()), job: Some(recv), ..Default::default() };
+            Chart { archive: Some("LIVE".into()), atlas: Some(atlas()), jobs: vec![job], ..Default::default() };
         chart.prepare(Some("LIVE".into()), false);
         assert!(chart.atlas.is_some());
         chart.prepare(Some("PTU".into()), false);
-        assert!(chart.atlas.is_none() && chart.job.is_none());
-        assert!(send.send(None).is_err());
+        assert!(chart.atlas.is_none() && chart.jobs.is_empty());
+        assert!(send.send(ReadEvent::Done(None)).is_err());
     }
 
     #[test]
@@ -1232,6 +1373,14 @@ mod tests {
         let game = versekit_gamedata::GameData::open_file(std::env::var("HOBOKIT_ATLAS_P4K").unwrap()).unwrap();
         let data = game.catalog_of("records/starmap/pu/").unwrap();
         let mut a = Atlas::new(parse(&data).unwrap());
+        a.navigate(Some("stanton".into()), None, 0.);
+        assert_eq!(a.orbit_guides(egui::Pos2::ZERO, 720.).len(), 4);
+        if std::env::var_os("VERSEKIT_PICTURES").is_some() {
+            let ctx = egui::Context::default();
+            crate::install(&ctx);
+            let image = crate::test_picture::frame(&ctx, current(), vec2(1280., 720.), 1., |ui| a.show(ui, None));
+            crate::test_picture::keep(&image, "stanton.png").unwrap();
+        }
         assert!(a.objects.iter().any(|o| o.kind == "Clinic"));
         assert_eq!(a.objects.iter().filter(|o| o.kind == "OM").count(), 96);
         assert!(
@@ -1267,6 +1416,144 @@ mod tests {
         let path = a.itinerary();
         println!("Path: {:?}", path.iter().map(|&i| &a.objects[i].name).collect::<Vec<_>>());
         assert!(path.len() >= 4);
+    }
+
+    #[test]
+    fn star_chart_failed_read_waits_for_manual_retry() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut chart = Chart::default();
+        chart.prepare(Some("missing.p4k".into()), false);
+        let (send, events) = mpsc::channel();
+        chart.track_read(events);
+        send.send(ReadEvent::Done(None)).unwrap();
+        for _ in 0..2 {
+            ctx.run_ui(Default::default(), |ui| chart.show(ui, None)).textures_delta.clear();
+            assert!(chart.failed && chart.jobs.is_empty() && chart.readers.is_empty());
+        }
+    }
+
+    #[test]
+    fn star_chart_first_read_can_succeed_after_retry_failed() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut chart = Chart::default();
+        chart.prepare(Some("LIVE".into()), false);
+        let (first, events) = mpsc::channel();
+        chart.track_read(events);
+        chart.jobs[0].started -= SLOW_READ;
+        let (retry, events) = mpsc::channel();
+        chart.track_read(events);
+        retry.send(ReadEvent::Done(None)).unwrap();
+        ctx.run_ui(Default::default(), |ui| chart.show(ui, None)).textures_delta.clear();
+        assert!(chart.atlas.is_none());
+        let data = parse(br#"{"starmapObjects":[{"guid":"a","className":"Nyx1","position":[1,0,0],"system":"nyx"}]}"#);
+        first.send(ReadEvent::Done(data)).unwrap();
+        ctx.run_ui(Default::default(), |ui| chart.show(ui, None)).textures_delta.clear();
+        assert!(chart.atlas.is_some() && chart.jobs.is_empty() && !chart.failed);
+    }
+
+    #[test]
+    fn star_chart_archive_change_cancels_wait_before_open() {
+        let mut chart = Chart::default();
+        let (send, events) = mpsc::channel();
+        chart.track_read(events);
+        let chart = std::cell::RefCell::new(chart);
+        let checks = std::cell::Cell::new(0);
+        let access = || {
+            checks.set(checks.get() + 1);
+            assert!(checks.get() <= 2);
+            let result = report_access(&send, Some(WaitReason::GameRunning));
+            chart.borrow_mut().prepare(Some("other.p4k".into()), false);
+            result
+        };
+        // An attempted open of this non-archive would return an error.
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let game = versekit_gamedata::GameData::open_file_until_cancelled(&file, &access, Duration::ZERO).unwrap();
+        assert!(game.is_none());
+        assert_eq!(checks.get(), 2);
+        assert_eq!(report_access(&send, None), None);
+    }
+
+    #[test]
+    fn star_chart_slow_reader_offers_retry_and_still_accepts_late_data() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut chart = Chart::default();
+        chart.prepare(Some("Data.p4k".into()), false);
+        let (send, events) = mpsc::channel();
+        chart.jobs.push(ChartRead { events, started: Instant::now() - SLOW_READ, stage: "s_atlas_opening" });
+        let visible = |chart: &mut Chart, key| {
+            let mut out = ctx.run_ui(Default::default(), |ui| chart.show(ui, None));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(label) if label.galley.text() == t(key)))
+        };
+        for reason in [WaitReason::GameRunning, WaitReason::LauncherPatching] {
+            send.send(ReadEvent::Access(Some(reason))).unwrap();
+            assert!(!visible(&mut chart, "s_atlas_retry"));
+            assert_eq!(
+                chart.jobs[0].stage,
+                if reason == WaitReason::GameRunning { "s_ak_wartet" } else { "s_atlas_patching" }
+            );
+        }
+        send.send(ReadEvent::Catalog).unwrap();
+        assert!(visible(&mut chart, "s_atlas_retry"));
+        let (_pending, retry) = mpsc::channel();
+        chart.track_read(retry);
+        chart.jobs.last_mut().unwrap().started -= SLOW_READ;
+        let mut blockers = vec![];
+        for _ in 0..2 {
+            let (unblock, wait) = mpsc::channel::<()>();
+            blockers.push(unblock);
+            chart.readers.push(std::thread::spawn(move || {
+                let _ = wait.recv();
+            }));
+        }
+        assert!(visible(&mut chart, "s_atlas_busy"));
+        assert!(!visible(&mut chart, "s_atlas_retry"));
+        drop(blockers);
+        let data = parse(br#"{"starmapObjects":[{"guid":"a","className":"Nyx1","position":[1,0,0],"system":"nyx"}]}"#);
+        send.send(ReadEvent::Done(data)).unwrap();
+        assert!(visible(&mut chart, "s_atlas_overview"));
+    }
+
+    #[test]
+    #[ignore = "requires a local LIVE archive via HOBOKIT_ATLAS_P4K"]
+    fn star_chart_live_auto_load_to_overview() {
+        use super::super::ContestedState;
+        let archive = std::env::var("HOBOKIT_ATLAS_P4K").unwrap();
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut state = ContestedState::default();
+        let frame = |state: &mut ContestedState| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 720.))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    state.prepare_chart(Some(archive.clone()), false);
+                    state.show_chart(ui);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        frame(&mut state);
+        assert_eq!(state.chart.jobs.len(), 1, "opening the page must start exactly one reader");
+        let start = std::time::Instant::now();
+        while !state.chart.jobs.is_empty() {
+            assert!(start.elapsed().as_secs() < 90, "reader still busy after 90 seconds");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            frame(&mut state);
+        }
+        assert!(state.chart.atlas.as_ref().is_some_and(|a| !a.systems.is_empty()));
+        assert!(
+            frame(&mut state).iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(label) if label.galley.text() == t("s_atlas_overview"))
+            })
+        );
+        assert!(state.chart.jobs.is_empty(), "a loaded chart must not start another read");
     }
 
     #[test]

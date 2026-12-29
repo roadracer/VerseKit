@@ -91,10 +91,18 @@ pub const ENV_READ_DESPITE_GAME: &str = "VERSEKIT_P4K_TROTZ_SPIEL";
 /// so that no reading sees the new structure of the archive before its files are written. On a made-up machine
 /// ([`made_up_may_read`]) only its own archives are free.
 pub fn may_read_archive(paths: &Paths, archive: &Path) -> bool {
+    archive_wait_reason(paths, archive).is_none()
+}
+
+/// The same decision as [`may_read_archive`], including the rules for a made-up machine.
+pub fn archive_wait_reason(paths: &Paths, archive: &Path) -> Option<WaitReason> {
     if paths.host.var(ENV_TEST_MACHINE).is_some() {
-        return made_up_may_read(paths, archive, game_process);
+        return (!made_up_may_read(paths, archive, game_process)).then_some(WaitReason::GameRunning);
     }
-    may_read(paths) && !crate::launcher_log::patching(paths, archive)
+    if !may_read(paths) {
+        return Some(WaitReason::GameRunning);
+    }
+    crate::launcher_log::patching(paths, archive).then_some(WaitReason::LauncherPatching)
 }
 
 /// What a made-up machine of the checks may read: an archive inside the machine or the folder of temporary files

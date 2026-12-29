@@ -834,8 +834,8 @@ impl Cx<'_> {
         let (cx, cy) = (w / 2.0, h / 2.0);
         let said = |z: f64| if z == 0.0 { 10.5 } else { z };
         if o.toggle && d.state && w >= 112.0 && h >= if o.plain { 20.0 } else { 30.0 } {
-            let (lw, lh) = (40.0, (h - 4.0).min(20.0));
-            let (lx, ly) = (w - pad - lw, cy - lh / 2.0);
+            let toggle = super::paint::Toggle::new(q.on, (h - 4.0).min(20.0));
+            let lw = super::paint::Toggle::WIDTH;
             if q.wait || q.bad {
                 let z = said(fit(label, w - pad * 2.0 - 100.0, 16.0, 10.5));
                 let tone = if q.bad { &c.bad } else { o.acc };
@@ -843,31 +843,23 @@ impl Cx<'_> {
                     + &text(pad, cy + z * 0.35, label, z, ink, "start")
                     + &text_in(w - pad, cy + 4.5, &q.word, 13.0, tone, "end", FT, 500);
             }
-            if o.plain && q.off && !q.word.is_empty() {
+            if q.off {
                 let z = said(fit(label, w - pad * 2.0 - 48.0, 16.0, 10.5));
                 let word = if q.word == "Нет" { "Нет" } else { "—" };
                 return g
                     + &text(pad, cy + 5.0, label, z, &c.mute, "start")
                     + &text_in(w - pad, cy + 4.5, word, 13.0, &c.mute, "end", FT, 500);
             }
-            let tone = if on { color } else { &c.mute };
-            let knob = if on {
-                lx + lw - 10.0
-            } else if q.on == Some(false) {
-                lx + 10.0
+            let tone = if q.moving {
+                &c.warn
+            } else if !on {
+                &c.mute
+            } else if o.acc == c.acc {
+                super::paint::Toggle::active(c)
             } else {
-                lx + lw / 2.0
+                o.acc
             };
-            g += &format!(
-                "<rect x=\"{}\" y=\"{}\" width=\"{lw}\" height=\"{lh}\" rx=\"{}\" fill=\"{}\" fill-opacity=\".35\" stroke=\"{tone}\" stroke-width=\"1.3\"/><circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{tone}\"/>",
-                n1(lx),
-                n1(ly),
-                lh / 2.0,
-                if on { color } else { "none" },
-                n1(knob),
-                n1(cy),
-                lh / 2.0 - 3.5
-            );
+            g += &toggle.svg(w - pad, cy, tone);
             let (room, two) = (w - pad * 2.0 - lw - 8.0, h >= 42.0 && !q.word.is_empty());
             let z = fit(label, room, 16.0, 10.5);
             if !label.is_empty() && z > 0.0 {
@@ -928,7 +920,7 @@ impl Cx<'_> {
         if label.is_empty() || h < 46.0 || w < 40.0 {
             return (String::new(), if h < 46.0 { 0.0 } else { 4.0 });
         }
-        let z = fit(label, w - 16.0 - reserve, 13.0, 10.5);
+        let z = fit(label, w - 16.0 - reserve, 15.0, 12.0);
         (text(8.0, 17.0, label, z, it.text("labelColor").unwrap_or(&self.c.mute), "start"), 23.0)
     }
 
@@ -965,7 +957,7 @@ impl Cx<'_> {
         }
         let off = live && d.id == "shields" && !shields_up(self.s);
         let shown = if off {
-            "Выкл.".into()
+            state::shield_status(self.s).into()
         } else if live {
             self.written(&d.id, v)
         } else {
@@ -975,7 +967,7 @@ impl Cx<'_> {
         let level = if live && !off { self.level(&d.id, v) } else { "" };
         let color = c.level(level, acc);
         let ink = if level.is_empty() { &c.text } else { color };
-        let f = if live { ((v - d.lo) / (max - d.lo)).clamp(0.0, 1.0) } else { 0.0 };
+        let f = if live && !off { ((v - d.lo) / (max - d.lo)).clamp(0.0, 1.0) } else { 0.0 };
         let mut view = it.text("view").unwrap_or(&d.view);
         view = match view {
             "ring" if w.min(h) < 46.0 => "number",
@@ -1229,7 +1221,7 @@ impl Cx<'_> {
             let color = c.level(level, acc);
             let shown = match (live, off) {
                 (false, _) => "—".into(),
-                (_, true) => "Выкл.".into(),
+                (_, true) => state::shield_status(s).into(),
                 _ if d.unit == "%" => format!("{}%", self.written(&d.id, v)),
                 _ if !d.unit.is_empty() => format!("{} {}", self.written(&d.id, v), d.unit),
                 _ => self.written(&d.id, v),
@@ -1240,7 +1232,7 @@ impl Cx<'_> {
             let y0 = ((h - vz - bh - 7.0) / 2.0).max(1.0);
             let n = ((w - 16.0) / 11.0).floor().max(8.0);
             let f = if live && !off { ((v - d.lo) / (d.max - d.lo)).clamp(0.0, 1.0) } else { 0.0 };
-            let z = fit(label, w - 26.0 - width(&shown, FN, 500) * vz - room, 14.0, 9.5);
+            let z = fit(label, w - 26.0 - width(&shown, FN, 500) * vz - room, 15.0, 12.0);
             let ink = if level.is_empty() { &c.text } else { color };
             return text(8.0, y0 + vz * 0.82, label, z, label_color.unwrap_or(&c.mute), "start")
                 + &text_in(w - 8.0 - room, y0 + vz * 0.86, &shown, vz, ink, "end", FN, 500)
@@ -1359,7 +1351,7 @@ impl Cx<'_> {
             let z = fit_in(&said, r * 1.3, r * 0.42, 7.0, FN, 500);
             g += &text_in(cx, cy + r * 0.13, &said, z, &c.text, "middle", FN, 500);
             if cap {
-                let z = fit_in(name, cw - 6.0, 12.5, 9.5, FT, 500);
+                let z = fit_in(name, cw - 6.0, 14.0, 9.5, FT, 500);
                 g += &text_in(cx, cy + r + 13.0, name, z, &c.mute, "middle", FT, 500);
             }
         }
@@ -1368,7 +1360,12 @@ impl Cx<'_> {
 
     fn sides(&self, w: f64, y: f64, h: f64, acc: &str, dead: bool) -> String {
         let (c, s) = (self.c, self.s);
-        let (cx, cy, r) = (w / 2.0, y + h / 2.0, (w * 0.3).min(h * 0.36));
+        let z = (h * 0.11).min(20.0).min(w * 0.09);
+        let mut r = (w * 0.3).min(h * 0.36);
+        if z >= 9.0 {
+            r = r.min(h / 2.0 - 10.0 - z);
+        }
+        let (cx, cy) = (w / 2.0, y + h / 2.0);
         let keys = face_keys(self.faces);
         let n = keys.len();
         let (up, half) = (!dead && shields_up(s), PI / n as f64 - 0.12);
@@ -1439,9 +1436,8 @@ impl Cx<'_> {
             } else if up {
                 format!("{}%", whole(v))
             } else {
-                "Выкл.".to_string()
+                state::shield_status(s).to_string()
             };
-            let z = (h * 0.11).min(20.0).min(w * 0.09);
             if z < 9.0 {
                 continue;
             }
@@ -1496,7 +1492,7 @@ impl Cx<'_> {
                         x + 14.0,
                         at + 4.5,
                         name,
-                        fit_in(name, cw - 24.0, 13.0, 8.0, FT, 500),
+                        fit_in(name, cw - 24.0, 14.0, 8.0, FT, 500),
                         ink,
                         "start",
                         FT,
@@ -1568,7 +1564,7 @@ impl Cx<'_> {
         let (c, s) = (self.c, self.s);
         let cols = if w > 230.0 { 2 } else { 1 };
         let (rh, cw) = (h / (4 / cols) as f64, w / cols as f64);
-        let thick = if rh > 34.0 { 7.0 } else { 4.0 };
+        let thick = (rh * 0.15).clamp(4.0, 12.0);
         let list = [
             ("Здоровье", "health", 60.0, 30.0),
             ("Кислород", "o2", 35.0, 15.0),
@@ -1597,8 +1593,10 @@ impl Cx<'_> {
             let z = fit_in(name, bw - width(&said, FN, 500) * vz - 6.0, 14.0, 9.5, FT, 500);
             g += &text_in(x + bw, at + rh * 0.56, &said, vz, ink, "end", FN, 500);
             g += &text_in(x, at + rh * 0.56, name, z, &c.mute, "start", FT, 500);
-            g += &rect(x, at + rh * 0.56 + 6.0, bw, thick, &c.dim, "");
-            g += &rect(x, at + rh * 0.56 + 6.0, bw * v / 100.0, thick, color, "");
+            if bw >= 8.0 && rh >= 25.0 {
+                let n = (bw / 11.0).floor().max(1.0);
+                g += &self.bricks([x, at + rh * 0.56 + 6.0, thick], n as usize, bw / n, n * v / 100.0, color);
+            }
         }
         g
     }
@@ -1646,7 +1644,7 @@ impl Cx<'_> {
             } else {
                 c.mute.clone()
             };
-            let z = fit(name, cw - 10.0, 13.0, 7.0);
+            let z = fit(name, cw - 10.0, 14.0, 7.0);
             g += &text(x + cw / 2.0 - 2.0, at + (rh - 4.0) / 2.0 + 4.5, name, z, &ink, "middle");
         }
         g

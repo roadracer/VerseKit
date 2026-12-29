@@ -571,11 +571,11 @@ impl Cx<'_> {
                 let anchor = if right { "end" } else { "start" };
                 let name = if many { FACE[side].1 } else { "Щит" };
                 let tx = x + a * 8.0;
-                let nw = (width(name, FT, 500) * 12.5).max(52.0);
+                let nw = (width(name, FT, 500) * 14.0).max(52.0);
                 let said = match up {
                     true if v.is_nan() => "—".into(),
                     true => format!("{}%", js_round(v)),
-                    false => "Выкл.".to_string(),
+                    false => super::state::shield_status(s).to_string(),
                 };
                 g += &format!(
                     "<path d=\"M{} {}L{} {}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{}\" opacity=\"{}\"/>",
@@ -586,7 +586,7 @@ impl Cx<'_> {
                     if fl > 0.0 { 2 } else { 1 },
                     if fl > 0.0 { "1" } else { "0.5" }
                 );
-                g += &text_in(tx, y + 17.0, name, 12.5, &c.mute, anchor, FT, 500);
+                g += &text_in(tx, y + 17.0, name, 14.0, &c.mute, anchor, FT, 500);
                 g += &text_in(tx, y + 39.0, &said, 22.0, if bad { &c.bad } else { &c.text }, anchor, FN, 500);
                 for i in 0..12 {
                     let i = f64::from(i);
@@ -614,18 +614,18 @@ impl Cx<'_> {
                 );
                 if rx > 90.0 {
                     let (x, anchor) = if left { (px - d * 2.2, "end") } else { (px + d * 2.2, "start") };
-                    g += &text(x, py + 5.0, "Попадание", 13.0, "#ff8f88", anchor);
+                    g += &text(x, py + 5.0, "Попадание", 14.0, "#ff8f88", anchor);
                 }
             }
         }
         if s.on("near") && fx && rx > 90.0 {
-            g += &text(cx, base + ry * 0.5 + 5.0, "СБЛИЖЕНИЕ", 13.0, &c.warn, "middle");
+            g += &text(cx, base + ry * 0.5 + 5.0, "СБЛИЖЕНИЕ", 14.0, &c.warn, "middle");
         }
         if below > 150.0 {
             let z = fit_in(&s.ship_name, w * 0.6, 26.0, 12.0, FN, 500);
             g += &text_in(cx, y0 + 24.0, &s.ship_name, z, &c.text, "middle", FN, 500);
             if below > 220.0 {
-                let z = fit_in(&s.maker, w * 0.5, 13.0, 10.0, FT, 500);
+                let z = fit_in(&s.maker, w * 0.5, 14.0, 10.0, FT, 500);
                 g += &text_in(cx, y0 + 43.0, &s.maker, z, &c.mute, "middle", FT, 500);
             }
         }

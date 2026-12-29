@@ -230,7 +230,7 @@ impl Desk {
                     let words = paint::line(painter, name, medium(14.0), t.text, 200.0);
                     painter.galley(pos2(place.left() + 40.0, middle - 1.0 - words.size().y / 2.0), words, t.text);
                     let end = pos2(place.right() - if details { 80.0 } else { 10.0 }, middle - 1.0);
-                    write(painter, end, Align2::RIGHT_CENTER, note, medium(12.0), t.mute);
+                    write(painter, end, Align2::RIGHT_CENTER, note, medium(14.0), t.mute);
                     response
                 };
                 let all = share.tabs.iter().all(|(_, on)| *on);

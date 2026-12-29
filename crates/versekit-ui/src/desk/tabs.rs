@@ -96,10 +96,14 @@ pub struct Saved {
     /// Optional so older layouts and unknown display names keep their original tabs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub displays: BTreeMap<usize, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hidden_instruments: BTreeMap<usize, BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Step {
+    displays: BTreeMap<usize, String>,
+    hidden_instruments: BTreeMap<usize, BTreeSet<String>>,
     tabs: Vec<Tab>,
     at: usize,
     sit: String,
@@ -157,6 +161,7 @@ impl Tabs {
             fx: full(),
             auto: follow,
             displays: BTreeMap::new(),
+            hidden_instruments: BTreeMap::new(),
             min: false,
         };
         let mut tabs = Tabs::with(saved);
@@ -318,7 +323,13 @@ impl Tabs {
     }
 
     fn step(&self) -> Step {
-        Step { tabs: self.saved.tabs.clone(), at: self.saved.at, sit: self.sit.clone() }
+        Step {
+            displays: self.saved.displays.clone(),
+            hidden_instruments: self.saved.hidden_instruments.clone(),
+            tabs: self.saved.tabs.clone(),
+            at: self.saved.at,
+            sit: self.sit.clone(),
+        }
     }
 
     /// Notes how it is now, before a change.
@@ -366,6 +377,8 @@ impl Tabs {
     }
 
     fn go_to(&mut self, step: Step) {
+        self.saved.displays = step.displays;
+        self.saved.hidden_instruments = step.hidden_instruments;
         (self.saved.tabs, self.saved.at, self.sit) = (step.tabs, step.at, step.sit);
         self.picked.clear();
         self.deep.clear();

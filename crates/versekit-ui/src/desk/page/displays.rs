@@ -16,7 +16,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Display pages reuse the desk renderer and its exact action hit regions.
-//! Only page choices are saved. The editor always works on the player's original grid.
+//! Edit the same projection in place, keeping custom grids separate.
 use super::*;
 
 const PAGES: [&str; 9] = ["status", "energy", "flight", "guns", "shields", "landing", "scan", "party", "game"];
@@ -40,6 +40,15 @@ fn selected(slot: usize, saved: Option<&String>) -> &'static str {
     PAGES.into_iter().chain(CONFIG).find(|key| Some(*key) == saved.map(String::as_str)).unwrap_or(PAGES[slot])
 }
 
+fn activated(ui: &Ui, response: &Response) -> bool {
+    focus_visible(ui, response)
+        && response.clicked()
+        && (focused_click(ui)
+            || response
+                .interact_pointer_pos()
+                .is_some_and(|at| response.rect.contains(at) && ui.clip_rect().contains(at)))
+}
+
 fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, active: bool) -> bool {
     let c = &env.tints;
     let response = paint::area(ui, ui.scope_id().with(("display", slot, key)), rect, label, c);
@@ -50,7 +59,10 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
     } else {
         c.field
     };
-    if key == "toggle" {
+    if key == "page" {
+        ui.painter().rect_filled(rect, 3., if response.hovered() { c.sel } else { c.hov });
+        ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(3., rect.height())), 0., c.acc);
+    } else if key == "toggle" {
         paint::frame(ui.painter(), rect, 3., fill, Stroke::new(1., c.line2));
     } else {
         keycap(ui.painter(), rect, fill, if active { c.acc } else { c.line2 });
@@ -66,12 +78,93 @@ fn button(ui: &Ui, env: &Env, slot: usize, key: &str, rect: Rect, label: &str, a
         ));
         rect.max.x -= 18.;
     }
-    let mut size = if key == "page" { 17.0 } else { 14.0 };
-    while size > 10.0 && wide(&painter, label, semi(size)) > rect.width() - 6.0 {
+    if key == "page" && rect.width() >= 230. {
+        painter.text(
+            rect.left_center() + vec2(12., 0.),
+            Align2::LEFT_CENTER,
+            format!("{:02}", slot + 1),
+            semi(16.),
+            c.acc,
+        );
+        let text = paint::line(&painter, &label.to_uppercase(), semi(19.), c.text, rect.width() - 52.);
+        painter.galley(rect.left_center() + vec2(48., -text.size().y / 2.), text, c.text);
+        return activated(ui, &response);
+    }
+    let mut size = 16.0;
+    while size > 14.0 && wide(&painter, label, semi(size)) > rect.width() - 6.0 {
         size -= 1.0;
     }
     painter.text(rect.center(), Align2::CENTER_CENTER, label, semi(size), if active { c.text } else { c.acc });
-    focus_visible(ui, &response) && response.clicked()
+    activated(ui, &response)
+}
+
+/// Group the stock controls without changing the saved grid or the command path.
+/// A group occupies a share of the height, but command rows stay compact on tall displays.
+fn grouped(
+    scale: f32,
+    items: &mut Vec<Item>,
+    headings: &mut Vec<(Rect, &'static str)>,
+    slot: usize,
+    body: Rect,
+    page: &str,
+) -> bool {
+    if body.width() < 410. || body.height() < 690. {
+        return false;
+    }
+    let body = body.shrink2(vec2(10., 4.));
+    let row = (42. / scale).clamp(29., 42.);
+    let mut group = |from: f32, to: f32, title: &'static str, rows: &[&[&str]], cap: f32| {
+        let y = body.top() + from * body.height();
+        let bottom = body.top() + to * body.height();
+        let header = if title.is_empty() { 0. } else { 32. };
+        if header > 0. {
+            headings.push((Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), header)), title));
+        }
+        let step = ((bottom - y - header) / rows.len() as f32).min(if cap <= 46. { row } else { cap });
+        for (row, keys) in rows.iter().enumerate() {
+            let width = body.width() / keys.len() as f32;
+            for (col, &key) in keys.iter().enumerate() {
+                let channel = matches!(key, "eW" | "eS" | "eT");
+                items.push(Item {
+                    id: format!("display-{slot}-{key}{}", if channel { "-channel" } else { "" }),
+                    t: key.into(),
+                    x: (body.left() + col as f32 * width).into(),
+                    y: (y + header + row as f32 * step).into(),
+                    w: width.into(),
+                    h: step.into(),
+                    more: Default::default(),
+                });
+            }
+        }
+    };
+    match page {
+        "status" => {
+            group(0., 0.10, "", &[&["hull", "shields"]], 88.);
+            group(0.10, 0.74, "", &[&["holo"]], f32::INFINITY);
+            group(0.74, 0.84, "", &[&["hydrogen", "quantum"]], 88.);
+            group(0.84, 1., "Управление", &[&["gear", "vtol"], &["doors", "lights"]], 46.);
+        }
+        "energy" => {
+            group(0., 0.26, "", &[&["pwr"]], 216.);
+            group(0.26, 0.86, "Энергия", &[&["eW"], &["eS"], &["eT"]], 195.);
+            group(0.86, 1., "Питание", &[&["power", "eReset", "ready"]], 60.);
+        }
+        "flight" => {
+            group(0., 0.30, "Управление", &[&["decoupled"], &["gravity"], &["gsafe"], &["esp"]], 42.);
+            group(0.30, 0.56, "Скорость", &[&["limiter"], &["prox"], &["cruise"]], 44.);
+            group(0.56, 0.86, "Стабилизация", &[&["stab"], &["wind"], &["aero"], &["core"]], 42.);
+            group(0.86, 1., "Режимы", &[&["modeFly", "modeQt"]], 56.);
+        }
+        "guns" => {
+            group(0., 0.18, "Активный набор", &[&["wpset", "weapons"]], 138.);
+            group(0.18, 0.27, "", &[&["modeGuns"]], 56.);
+            group(0.27, 0.61, "Настройки орудий", &[&["gimbal"], &["stagger"], &["onepip"], &["lines"], &["lag"]], 42.);
+            group(0.61, 0.85, "Энергия", &[&["eW"]], 184.);
+            group(0.85, 1., "Противодействие", &[&["decoys", "noise"]], 106.);
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn rows(items: &mut Vec<Item>, slot: usize, body: Rect, page: &str) {
@@ -155,6 +248,56 @@ fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
 }
 
 impl Desk {
+    pub(in crate::desk) fn mfd_editor(&self) -> bool {
+        self.tabs.edit && self.tabs.tab().kind == "panel" && !self.full_panel
+    }
+
+    pub(super) fn custom_panel(&self) -> bool {
+        let tab = self.tabs.tab();
+        let preset = &super::super::state::data().presets["panel"];
+        let same = |a: &[Item], b: &[Item]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.t == b.t && (a.x, a.y, a.w, a.h) == (b.x, b.y, b.w, b.h) && a.more == b.more)
+        };
+        (tab.cols, tab.rows) != (50., 27.)
+            || !same(&tab.items, &preset.items)
+            || tab.sit.len() != preset.sit.len()
+            || tab.sit.iter().any(|(key, items)| !preset.sit.get(key).is_some_and(|p| same(items, p)))
+    }
+
+    fn swap_display(&mut self, a: usize, b: usize) {
+        self.tabs.note();
+        let saved = &mut self.tabs.saved;
+        let left = saved.displays.remove(&a).unwrap_or_else(|| PAGES[a].into());
+        let right = saved.displays.insert(b, left).unwrap_or_else(|| PAGES[b].into());
+        saved.displays.insert(a, right);
+        let hidden = saved.hidden_instruments.remove(&a);
+        if let Some(other) = saved.hidden_instruments.remove(&b) {
+            saved.hidden_instruments.insert(a, other);
+        }
+        if let Some(hidden) = hidden {
+            saved.hidden_instruments.insert(b, hidden);
+        }
+        self.display_menu = None;
+    }
+
+    pub(super) fn display_toggle(&mut self, ui: &Ui, env: &Env, right: f32, middle: f32) -> f32 {
+        let label = if self.full_panel { "MFD".into() } else { tr("Моя сетка").into_owned() };
+        let w = (wide(ui.painter(), &label, semi(14.)) + 26.).max(60.);
+        let toggle = Rect::from_min_size(pos2(right - w, middle - 15.), vec2(w, 30.));
+        if button(ui, env, 4, "toggle", toggle, &label, false) {
+            self.reactor = None;
+            self.display_menu = None;
+            self.full_panel = !self.full_panel;
+            self.quiet = env.now + 250.;
+            self.hold = None;
+            ui.ctx().request_repaint();
+        }
+        toggle.left() - 8.
+    }
+
     pub(super) fn displays(
         &mut self,
         ui: &mut Ui,
@@ -178,20 +321,12 @@ impl Desk {
         if !self.readings().link {
             self.reactor = None;
         }
-        let toggle = Rect::from_min_size(area.right_bottom() - vec2(88., 34.), vec2(86., 32.));
-        let label = if self.full_panel { "MFD".into() } else { t("s_wn_f_alle") };
-        if button(ui, env, 4, "toggle", toggle, &label, false) {
-            self.reactor = None;
-            self.display_menu = None;
-            self.full_panel = !self.full_panel;
-            self.quiet = env.now + 250.;
-        }
-        env.canvas.max.y -= 38.;
         if self.full_panel {
             let items = self.layout_items(env);
             self.canvas(ui, env, fast, party, items);
             return;
         }
+        let edit = self.tabs.edit;
         let cols = if area.width() >= 1060. {
             4
         } else if area.width() >= 540. {
@@ -217,29 +352,83 @@ impl Desk {
             env.cell = (1., 1.);
             let mut items = Vec::new();
             let mut frames = Vec::new();
+            let mut targets = Vec::new();
+            let mut headings = Vec::new();
             for slot in 0..4 {
                 let frame = Rect::from_min_size(pos2((slot % cols) as f32 * w, (slot / cols) as f32 * h), vec2(w, h))
                     .shrink(3.);
                 let mut body = frame.shrink(5.);
-                body.max.y -= 43.;
+                body.min.y += 45.;
                 let page = selected(slot, self.tabs.saved.displays.get(&slot));
                 if CONFIG.contains(&page) {
                     body.min.y += 36.;
                 }
-                if self.display_menu != Some(slot) {
+                let start = items.len();
+                if self.display_menu != Some(slot) && !grouped(env.scale, &mut items, &mut headings, slot, body, page) {
                     rows(&mut items, slot, body, page);
+                }
+                let hidden = self.tabs.saved.hidden_instruments.get(&slot);
+                let mut index = start;
+                while index < items.len() {
+                    let it = &items[index];
+                    let key = format!("{page}/{}", it.t);
+                    let off = hidden.is_some_and(|set| set.contains(&key));
+                    if edit {
+                        targets.push((slot, key, env.place(Room::of(it)), it.def().name.clone(), off));
+                    }
+                    if off {
+                        items.remove(index);
+                    } else {
+                        index += 1;
+                    }
                 }
                 frames.push((frame.translate(grid.min.to_vec2()), page));
             }
             env.mfd = true;
             self.canvas(ui, env, fast, party, items);
             env.mfd = false;
+            for (slot, key, rect, name, off) in targets {
+                let r = rect.shrink(2.);
+                let verb = tr(if off { "Показать" } else { "Скрыть" });
+                let label = format!("{verb} {}", tr(&name));
+                let response = ui
+                    .interact(r, ui.scope_id().with(("instrument", slot, &key)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+                if off {
+                    ui.painter().rect_filled(r, 3., env.tints.field);
+                    caption(ui, r, &format!("+ {}", tr(&name)), env.tints.mute, 16.);
+                }
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_stroke(r, 3., Stroke::new(2., env.tints.acc), StrokeKind::Inside);
+                }
+                if activated(ui, &response) {
+                    self.tabs.note();
+                    let hidden = self.tabs.saved.hidden_instruments.entry(slot).or_default();
+                    if off {
+                        hidden.remove(&key);
+                    } else {
+                        hidden.insert(key);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                response.on_hover_text(label);
+            }
+            for (r, title) in headings {
+                let r = r.translate(grid.min.to_vec2()).shrink2(vec2(5., 0.));
+                let p = ui.painter_at(r);
+                let label = tr(title).to_uppercase();
+                let text = p.text(r.left_center(), Align2::LEFT_CENTER, label, semi(14.), env.tints.mute);
+                p.hline(text.right() + 14. ..=r.right(), r.center().y, Stroke::new(1., env.tints.line2));
+            }
             for (slot, (frame, page)) in frames.into_iter().enumerate() {
                 ui.painter().rect_stroke(frame, 6., Stroke::new(1., env.tints.line2), StrokeKind::Inside);
-                let inner = frame.shrink(6.);
+                let mut inner = frame.shrink(6.);
+                let bar = Rect::from_min_size(inner.min, vec2(inner.width(), 40.));
+                inner.min.y += 44.;
                 let mut next = page;
                 if self.display_menu == Some(slot) {
-                    let step = (inner.height() - 42.) / PAGES.len() as f32;
+                    let step = inner.height() / PAGES.len() as f32;
                     for (i, key) in PAGES.iter().enumerate() {
                         let row =
                             Rect::from_min_size(inner.min + vec2(0., step * i as f32), vec2(inner.width(), step - 3.));
@@ -258,17 +447,23 @@ impl Desk {
                         }
                     }
                 }
-                let bar = Rect::from_min_size(inner.left_bottom() - vec2(0., 38.), vec2(inner.width(), 38.));
                 let at = PAGES.iter().position(|key| *key == page).unwrap_or(2);
                 for (key, label, x, delta) in
-                    [("prev", "‹", bar.left(), PAGES.len() - 1), ("next", "›", bar.right() - 38., 1)]
+                    [("prev", "‹", bar.right() - 84., PAGES.len() - 1), ("next", "›", bar.right() - 41., 1)]
                 {
-                    if button(ui, env, slot, key, Rect::from_min_size(pos2(x, bar.top()), vec2(38., 38.)), label, false)
+                    let label = if edit { if key == "prev" { "←" } else { "→" } } else { label };
+                    if button(ui, env, slot, key, Rect::from_min_size(pos2(x, bar.top()), vec2(41., 40.)), label, false)
                     {
-                        next = PAGES[(at + delta) % PAGES.len()];
+                        if edit {
+                            self.swap_display(slot, (slot + if key == "prev" { 3 } else { 1 }) % 4);
+                            ui.ctx().request_repaint();
+                        } else {
+                            next = PAGES[(at + delta) % PAGES.len()];
+                        }
                     }
                 }
-                if button(ui, env, slot, "page", bar.shrink2(vec2(42., 0.)), &title(page), true) {
+                let heading = Rect::from_min_max(bar.min, bar.max - vec2(88., 0.));
+                if button(ui, env, slot, "page", heading, &title(page), true) {
                     self.display_menu = (self.display_menu != Some(slot)).then_some(slot);
                     self.reactor = None;
                     self.hold = None;
@@ -277,6 +472,9 @@ impl Desk {
                 if next != page {
                     self.display_menu = None;
                     self.reactor = None;
+                    if edit {
+                        self.tabs.note();
+                    }
                     self.tabs.saved.displays.insert(slot, next.into());
                     self.hold = None;
                     self.quiet = env.now + 250.;
@@ -285,28 +483,6 @@ impl Desk {
             }
         });
         env.canvas = viewport;
-        let line = Rect::from_min_max(pos2(area.left(), toggle.top()), pos2(toggle.left() - 6., toggle.bottom()));
-        ui.painter().rect_filled(line, 3., env.tints.hov);
-        let s = self.readings();
-        let sit = if self.on() && s.link { tr(sit_name(&self.tabs.sit)).into_owned() } else { "—".into() };
-        ui.painter_at(line).text(
-            line.left_center() + vec2(12., 0.),
-            Align2::LEFT_CENTER,
-            sit,
-            semi(14.),
-            env.tints.acc,
-        );
-        for (i, key) in ["fps", "ping"].iter().enumerate() {
-            let value = s.n(key);
-            let text = if self.on() && s.link && value.is_finite() { format!("{value:.0}") } else { "—".into() };
-            ui.painter_at(line).text(
-                line.right_center() - vec2(12. + i as f32 * 110., 0.),
-                Align2::RIGHT_CENTER,
-                format!("{}  {text}", key.to_uppercase()),
-                medium(14.),
-                env.tints.text,
-            );
-        }
     }
 }
 pub(super) fn native(it: &Item) -> bool {
@@ -314,13 +490,51 @@ pub(super) fn native(it: &Item) -> bool {
         || matches!(it.t.as_str(), "hull" | "shields" | "hydrogen" | "quantum" | "weapons" | "wpset" | "pwr")
 }
 
+/// Reserve space under the reading for a segmented gauge. Unknown readings have no scale.
+fn gauge(p: &Painter, mut r: Rect, share: f32, tone: Color32, empty: Color32) -> Rect {
+    if !share.is_finite() || r.width() < 24. || r.height() < 16. {
+        return r;
+    }
+    let h = (r.height() * 0.19).clamp(3., 11.);
+    let pad = (h * 0.7).min(r.width() * 0.06);
+    let bottom = r.bottom() - h * 0.4;
+    let slope = h * 0.25;
+    let width = r.width() - 2. * pad;
+    let count = (width / 9.5).round().clamp(3., 72.) as usize;
+    let pitch = width / count as f32;
+    let filled = share.clamp(0., 1.) * count as f32;
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices((count + 1) * 4);
+    mesh.reserve_triangles((count + 1) * 2);
+    for i in 0..count {
+        let x = r.left() + pad + pitch * i as f32;
+        let w = (pitch * 0.7).min(pitch - slope);
+        let split = w * (filled - i as f32).clamp(0., 1.);
+        for (a, b, color) in [(0., split, tone), (split, w, empty)] {
+            if b <= a {
+                continue;
+            }
+            let k = mesh.vertices.len() as u32;
+            for dx in [a, b] {
+                mesh.colored_vertex(pos2(x + dx, bottom), color);
+                mesh.colored_vertex(pos2(x + dx + slope, bottom - h), color);
+            }
+            mesh.add_triangle(k, k + 1, k + 2);
+            mesh.add_triangle(k + 2, k + 1, k + 3);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+    r.max.y = bottom - h;
+    r
+}
+
 fn caption(ui: &Ui, rect: Rect, label: &str, color: Color32, max: f32) {
     let p = ui.painter_at(rect);
-    let mut px = max.min(rect.height() * 0.82).clamp(10., 22.);
-    while px > 10. && wide(&p, label, semi(px)) > rect.width() - 4. {
-        px -= 1.;
-    }
-    p.text(rect.center(), Align2::CENTER_CENTER, label, semi(px), color);
+    let px = max.min(rect.height().floor()).clamp(14., 22.);
+    let room = (rect.width() - 4.).max(1.);
+    let size = if wide(&p, label, semi(px)) <= room { px } else { 14. };
+    let line = paint::line(&p, label, semi(size), color, room);
+    p.galley(rect.center() - line.size() * 0.5, line, color);
 }
 
 impl Desk {
@@ -339,7 +553,7 @@ impl Desk {
                 if !cx.on || !cx.s.link || !cx.s.in_ship() || !v.is_finite() {
                     (f32::NAN, "—".into(), "")
                 } else if it.t == "shields" && !super::super::state::shields_up(cx.s) {
-                    (f32::NAN, tr("Выкл.").into_owned(), "")
+                    (f32::NAN, tr(super::super::state::shield_status(cx.s)).into_owned(), "")
                 } else {
                     (v as f32, format!("{v:.0}%"), cx.level(&it.t, v))
                 }
@@ -350,24 +564,35 @@ impl Desk {
                 _ => c.acc,
             };
             ui.painter().rect_filled(r, 4., c.field);
-            let mut label = r;
-            label.max.y -= 6.;
-            caption(
-                ui,
-                label,
-                &format!("{}  {value}", tr(&d.name)),
-                if level.is_empty() { c.text } else { color },
-                17.,
-            );
-            let track = Rect::from_min_size(r.left_bottom() - vec2(0., 5.), vec2(r.width(), 5.));
-            ui.painter().rect_filled(track, 2., c.line2);
-            if v.is_finite() {
+            let label = if v.is_finite() {
                 let share = ui.ctx().animate_value_with_time(
                     ui.scope_id().with(&it.id),
                     (v / 100.).clamp(0., 1.),
                     if env.calm { 0. } else { 0.18 },
                 );
-                ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(track.width() * share, 5.)), 2., color);
+                gauge(ui.painter(), r, share, color, c.line2)
+            } else {
+                r
+            };
+            let ink = if level.is_empty() { c.text } else { color };
+            let name = tr(&d.name);
+            let text = format!("{name}  {value}");
+            if wide(ui.painter(), &text, semi(16.)) <= label.width() - 4. {
+                caption(ui, label, &text, ink, 16.);
+            } else if label.height() >= 32. {
+                let mut top = label;
+                top.max.y = label.center().y;
+                let mut bottom = label;
+                bottom.min.y = top.bottom();
+                caption(ui, top, &name, c.mute, 14.);
+                caption(ui, bottom, &value, ink, 16.);
+            } else {
+                let mut amount = label;
+                amount.min.x = (label.right() - wide(ui.painter(), &value, semi(14.)) - 6.).max(label.left());
+                let mut title = label;
+                title.max.x = amount.left();
+                caption(ui, title, &name, c.mute, 14.);
+                caption(ui, amount, &value, ink, 14.);
             }
             return;
         }
@@ -388,7 +613,7 @@ impl Desk {
             } else if d.kind == "switches" {
                 let cols = switch_columns(area, hits.len());
                 let rows = hits.len().div_ceil(cols);
-                let step = area.height() / rows as f32;
+                let step = (area.height() / rows as f32).min(44.);
                 let width = area.width() / cols as f32;
                 Rect::from_min_size(
                     area.min + vec2(width * (i / rows) as f32, step * (i % rows) as f32),
@@ -398,7 +623,8 @@ impl Desk {
                 Rect::from_min_size(area.min + vec2(hit.x as f32, hit.y as f32), vec2(hit.w as f32, hit.h as f32))
             }
             .shrink(2.);
-            let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(72.)));
+            let max_h = (56. / env.scale).clamp(38., 52.);
+            let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(max_h)));
             let id = ui.scope_id().with((&it.id, &hit.act));
             seen.insert(id);
             let spot = Spot {
@@ -459,15 +685,18 @@ impl Desk {
             ui.painter().rect_filled(r, 5., faint(c.warn, alpha));
             note = format!("{}  {:.0}", tr("Нажмите ещё раз"), ((end - env.now) / 1000.).ceil());
             ui.ctx().request_repaint_after(Duration::from_millis(if env.calm { 100 } else { 32 }));
-        } else if q.wait || q.off || q.moving {
+        } else if q.wait || q.off || q.moving || q.bad {
             note = if q.word.is_empty() { "—".into() } else { tr(&q.word).into_owned() };
-        } else if hold {
-            note = tr(if r.width() < 86. { "Удержание" } else { "Удерживайте" }).into_owned();
+        } else if !self.tabs.edit && act == "power" {
+            note = tr("Два нажатия").into_owned();
+        } else if !self.tabs.edit && hold {
+            note = tr("Удерживайте").into_owned();
         }
-        let status = (q.wait || q.off || q.moving || armed.is_some()).then(|| note.clone());
-        let toggle = switch && !q.wait && armed.is_none() && !q.off;
+        let status = (q.wait || q.off || q.moving || q.bad || armed.is_some()).then(|| note.clone());
+        let toggle = switch && !q.wait && armed.is_none() && !q.off && !q.bad;
         if toggle {
-            let narrow = r.width() < 122.;
+            let narrow = r.width() < 122.
+                || (r.height() >= 34. && wide(ui.painter(), &tr(&d.name), semi(16.)) + 56. > r.width());
             let center = if narrow {
                 label.min.y = r.top();
                 label.max.y = r.bottom() - 14.;
@@ -476,49 +705,71 @@ impl Desk {
                 label.max.x -= 44.;
                 r.right_center() - vec2(25., 0.)
             };
-            let rail = Rect::from_center_size(center, vec2(36., if narrow { 12. } else { 16. }));
-            ui.painter().rect_filled(rail, 8., if active { c.acc } else { c.line3 });
-            let target = match q.on {
-                Some(true) => 1.,
-                Some(false) => -1.,
-                None => 0.,
+            let tone = if q.moving || q.bad {
+                accent
+            } else if active {
+                c.good
+            } else {
+                c.mute
             };
-            let x =
-                ui.ctx().animate_value_with_time(response.id.with("knob"), target, if env.calm { 0. } else { 0.15 });
-            ui.painter().circle_filled(
-                center + vec2(10. * x, 0.),
-                if narrow { 4. } else { 6. },
-                if active { c.bg } else { c.text },
-            );
+            let toggle = paint::Toggle::new(q.on, if narrow { 14. } else { 20. });
+            toggle.paint(&ui.painter_at(r), center, tone);
             if q.on.is_none() {
-                caption(ui, rail, "?", c.bg, 12.);
+                ui.painter_at(r).text(center + vec2(12., 0.), Align2::CENTER_CENTER, "?", semi(12.), c.text);
+            }
+            if !narrow && !q.moving {
+                let text = tr(if q.word.is_empty() { "—" } else { &q.word });
+                let width = wide(ui.painter(), &text, semi(14.)) + 15.;
+                if label.width() > width + 94. {
+                    let right = label.right() - 6.;
+                    label.max.x -= width;
+                    ui.painter_at(r).text(pos2(right, r.center().y), Align2::RIGHT_CENTER, text, semi(14.), tone);
+                }
             }
         }
         if !note.is_empty() {
-            if label.height() >= 32. {
+            let room = if label.height() < 24. { label.width() / 2. } else { label.width() };
+            if status.is_none() && wide(ui.painter(), &note, semi(14.)) > room - 4. {
+                note = if act == "power" { "×2".into() } else { format!("{} s", HOLD / 1000.) };
+            }
+            let note_tone = if status.is_none() { c.warn } else { accent };
+            let note_width = wide(ui.painter(), &note, medium(14.)) + 12.;
+            if switch
+                && label.width() > note_width + wide(ui.painter(), &tr(&d.name), semi(16.)) + 8.
+                && status.is_none()
+            {
+                ui.painter_at(label).text(
+                    label.right_center() - vec2(5., 0.),
+                    Align2::RIGHT_CENTER,
+                    &note,
+                    medium(14.),
+                    note_tone,
+                );
+                label.max.x -= note_width;
+            } else if label.height() >= 24. {
                 let mut line = label;
                 line.min.y = label.center().y;
                 label.max.y = line.min.y;
-                caption(ui, line, &note, accent, 14.);
-            } else if status.is_some() {
-                caption(ui, label, &note, accent, 14.);
-                return status;
+                caption(ui, line, &note, note_tone, 14.);
+            } else {
+                let mut text = label;
+                text.min.x = label.center().x;
+                label.max.x = text.min.x;
+                caption(ui, text, &note, note_tone, 14.);
             }
         }
         if switch {
             label.min.x += 6.;
-            let name = tr(&d.name);
-            let mut size = (label.height() * 0.75).clamp(10., 16.);
-            while size > 10. && wide(ui.painter(), &name, semi(size)) > label.width() {
-                size -= 1.;
-            }
-            ui.painter_at(label).text(
-                label.left_center(),
-                Align2::LEFT_CENTER,
-                name,
-                semi(size),
-                if q.off { c.mute } else { c.text },
-            );
+            let name = if act == "stagger" && wide(ui.painter(), &tr(&d.name), semi(14.)) > label.width() {
+                tr("По очереди")
+            } else {
+                tr(&d.name)
+            };
+            let ink = if q.off { c.mute } else { c.text };
+            let p = ui.painter_at(label);
+            let size = if wide(&p, &name, semi(16.)) <= label.width() { 16. } else { 14. };
+            let line = paint::line(&p, &name, semi(size), ink, label.width().max(1.));
+            p.galley(label.left_center() - vec2(0., line.size().y / 2.), line, ink);
             return status;
         }
         caption(
@@ -526,7 +777,7 @@ impl Desk {
             label,
             &tr(&d.name),
             if q.off { c.mute } else { c.text },
-            if matches!(d.name.as_str(), "+" | "−") { 22. } else { 17. },
+            if matches!(d.name.as_str(), "+" | "−") { 22. } else { 16. },
         );
         status
     }
@@ -592,7 +843,6 @@ fn channel(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, key: &str) {
         "boost" => "Запас форсажа",
         _ => &def(name).name,
     };
-    caption(ui, left, &tr(label), c.mute, 16.);
     let linked = cx.on && s.link && s.in_ship();
     let mut color = c.acc;
     if let Some(v) = reading.filter(|_| linked) {
@@ -601,10 +851,11 @@ fn channel(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, key: &str) {
             "warn" => c.warn,
             _ => c.acc,
         };
-        let line =
-            Rect::from_min_size(r.left_bottom() - vec2(0., 2.), vec2(r.width() * (v as f32 / 100.).clamp(0., 1.), 2.));
-        ui.painter().rect_filled(line, 0., color);
+        let text = gauge(ui.painter(), r, v as f32 / 100., color, c.line2);
+        left.max.y = text.bottom();
+        right.max.y = text.bottom();
     }
+    caption(ui, left, &tr(label), c.mute, 16.);
     caption(ui, right, if linked { &value } else { "—" }, color, 22.);
 }
 
@@ -614,7 +865,15 @@ fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
     let p = ui.painter_at(r);
     let mut header = r;
     header.max.y = header.top() + r.height().min(21.);
-    caption(ui, header, &tr(&it.def().name), c.mute, 15.);
+    let wide = r.width() > 185. && r.height() > 64. && it.t != "pwr";
+    if wide {
+        p.rect_filled(r, 4., c.hov);
+        header = r.shrink2(vec2(18., 8.));
+        header.max.y = header.top() + 26.;
+        p.text(header.left_center(), Align2::LEFT_CENTER, tr(&it.def().name), medium(16.), c.mute);
+    } else {
+        caption(ui, header, &tr(&it.def().name), c.mute, 16.);
+    }
     let mut body = r;
     body.min.y = header.bottom();
     if it.t == "pwr" {
@@ -631,22 +890,41 @@ fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
         .into_iter()
         .enumerate()
         {
-            let size = vec2(body.width() / 2., body.height() / 4.);
+            let size =
+                vec2(body.width() / 2., (body.height() / 4.).min((42. / ui.ctx().pixels_per_point()).clamp(29., 42.)));
             let row =
                 Rect::from_min_size(body.min + vec2(size.x * (i % 2) as f32, size.y * (i / 2) as f32), size).shrink(1.);
             let state = if linked { s.b(key).or_else(|| if cx.sim { s.b("power") } else { None }) } else { None };
             let (word, color) = match state {
-                Some(true) => ("Вкл.", c.acc),
+                Some(true) => ("Вкл.", c.good),
                 Some(false) => ("Выкл.", c.warn),
                 None => ("—", c.mute),
             };
-            p.rect_filled(row, 0., c.field);
-            p.line_segment([row.left_top(), row.left_bottom()], Stroke::new(2., color));
+            p.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1., c.line));
+            if row.width() > 166. {
+                let x = row.left() + 8.;
+                p.text(pos2(x, row.center().y), Align2::LEFT_CENTER, tr(name), semi(16.), c.text);
+                p.text(row.right_center() - vec2(8., 0.), Align2::RIGHT_CENTER, tr(word), semi(14.), color);
+                p.rect_filled(Rect::from_center_size(row.right_center() - vec2(56., 0.), vec2(6., 6.)), 0., color);
+                continue;
+            }
             let mut label = row;
             label.max.x -= row.width() * 0.34;
             let mut value = row;
             value.min.x = label.right();
-            caption(ui, label, &tr(name), c.text, 15.);
+            let spoken = format!("{} · {}", tr(name), tr(word));
+            ui.interact(row, ui.scope_id().with((&it.id, key)), Sense::hover())
+                .widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+            let name = if paint::wide(&p, &tr(name), semi(14.)) > label.width() - 4. {
+                match key {
+                    "pwCool" => "Охлажд.",
+                    "pwGrav" => "Гравит.",
+                    _ => name,
+                }
+            } else {
+                name
+            };
+            caption(ui, label, &tr(name), c.text, 16.);
             caption(ui, value, &tr(word), color, 14.);
         }
         return;
@@ -666,7 +944,9 @@ fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
             "—".into()
         }
     };
-    p.rect_filled(body, 0., c.field);
+    if !wide {
+        p.rect_filled(body, 0., c.field);
+    }
     if guns && linked && s.b("pwW") != Some(false) {
         let (n, total) = (s.n("guns"), s.n("gunsAll"));
         // A missing capacity permits a tally, never an inferred maximum.
@@ -683,5 +963,10 @@ fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
             body.max.y -= h;
         }
     }
-    caption(ui, body, &value, c.text, 22.);
+    if wide {
+        let line = paint::line(&p, &value, semi(24.), if guns { c.acc } else { c.text }, body.width() - 34.);
+        p.galley(body.left_center() + vec2(18., -line.size().y / 2.), line, if guns { c.acc } else { c.text });
+    } else {
+        caption(ui, body, &value, c.text, 22.);
+    }
 }

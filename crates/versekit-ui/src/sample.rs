@@ -5275,7 +5275,7 @@ impl SamplePage {
             if ui.button(t("s_ml_luecke_alle")).clicked() {
                 self.hidden_links.clear();
             }
-            let mut entries = vec![(TOP_PAGE.0, false)];
+            let mut entries: Vec<_> = TOP_PAGES.map(|(key, _)| (key, false)).into();
             for &g in &self.group_order {
                 let (group, pages) = NAV[g];
                 if group == SETTINGS_GROUP {
@@ -5476,7 +5476,8 @@ impl SamplePage {
         self.telemetry.desk.header = None;
         // Wide windows also offer shortcuts to the visible pinned pages.
         if self.hobosec && self.extension.is_none() {
-            let mut links = vec![("", "gauge", t("hf_telemetrie")), (TOP_PAGE.0, TOP_PAGE.1, t(TOP_PAGE.0))];
+            let mut links = vec![("", "gauge", t("hf_telemetrie"))];
+            links.extend(TOP_PAGES.map(|(page, icon)| (page, icon, t(page))));
             if self.telemetry_only() && left.available_width() >= 410.0 {
                 let mut room = left.available_rect_before_wrap();
                 room.min.y = rect.top();
@@ -5922,9 +5923,26 @@ impl SamplePage {
                     let number = |value: Option<f64>| value.map_or_else(|| "—".to_string(), |v| format!("{v:.0}"));
                     let fps = number(server);
                     let ping = t("ov_ping").replace("{0}", &number(ping));
-                    let full = format!("{} {fps}   ·   {ping}", t("tm_w_server_fps"));
-                    let compact = format!("{} {fps} · {ping}", t("tm_short_server_fps"));
-                    if let Some(label) = [&full, &compact].into_iter().find(|text| width(text) <= room) {
+                    let mut full = format!("{} {fps}   ·   {ping}", t("tm_w_server_fps"));
+                    let mut compact = format!("{} {fps} · {ping}", t("tm_short_server_fps"));
+                    let mut minimal = ping.clone();
+                    if self.telemetry_only()
+                        && let Some((sim, client, latency)) = self.telemetry.desk.panel_rates()
+                    {
+                        let client = format!("FPS {}", number(client));
+                        if sim {
+                            let latency = number(latency);
+                            let sim_ping = t("ov_ping").replace("{0}", &latency);
+                            full = format!("{} · {client} · {sim_ping}     {full}", t("hk_patrol_simulator"));
+                            compact = format!("SIM · {client} · {sim_ping}");
+                            minimal = format!("SIM {client} {latency}ms");
+                        } else {
+                            full = format!("{client} · {full}");
+                            compact = format!("{client} · {compact}");
+                            minimal = format!("{client} · {ping}");
+                        }
+                    }
+                    if let Some(label) = [&full, &compact, &minimal].into_iter().find(|text| width(text) <= room) {
                         bar.add(
                             egui::Label::new(RichText::new(label).small().color(color(scheme.fg))).selectable(false),
                         )
@@ -6030,13 +6048,19 @@ impl SamplePage {
                     self.overview_tiles = false;
                     self.usage_route = Some("seitenleiste");
                 }
-                let (top_page, top_icon) = TOP_PAGE;
-                let top_name = t(top_page);
-                if !self.link_hidden(top_page)
-                    && widgets::nav_entry(&mut nav, scheme, top_icon, &top_name, self.page == top_page, None).clicked()
-                {
-                    self.page = top_page.to_string();
-                    self.usage_route = Some("seitenleiste");
+                let mut top_hit = None;
+                for (page, icon) in TOP_PAGES {
+                    if self.link_hidden(page) {
+                        continue;
+                    }
+                    let name = t(page);
+                    if filtering && top_hit.is_none() && search_form(&name).contains(&search_form(filter.trim())) {
+                        top_hit = Some(page);
+                    }
+                    if widgets::nav_entry(&mut nav, scheme, icon, &name, self.page == page, None).clicked() {
+                        self.page = page.to_string();
+                        self.usage_route = Some("seitenleiste");
+                    }
                 }
                 let extension_found = self.extension_entry(&mut nav, scheme, &filter);
                 nav.add_space(4.0);
@@ -6105,7 +6129,14 @@ impl SamplePage {
                     egui::ScrollArea::vertical().id_salt("navigation").max_height(rest).auto_shrink([false, false]);
                 let real = self.real();
                 widgets::scroll_area(&mut nav, scheme, area, |nav| {
-                    let mut found = extension_found;
+                    if self.nav_enter
+                        && let Some(page) = top_hit
+                    {
+                        self.nav_enter = false;
+                        self.page = page.to_string();
+                        self.usage_route = Some(menu_route);
+                    }
+                    let mut found = extension_found || top_hit.is_some();
                     // Heads of the groups shown: (place in the order, rect).
                     let mut heads: Vec<(usize, egui::Rect)> = Vec::new();
                     for (place, &g) in self.group_order.clone().iter().enumerate() {
@@ -7548,26 +7579,6 @@ impl SamplePage {
                             shopping_page::show_page(page, scheme, &mut self.shopping, &mut self.crafting)
                         }
                         "hf_notizen" => notes_page::show_page(page, scheme, &mut self.memo_page),
-                        "s_atlas_title" => {
-                            {
-                                self.contested.prepare_chart(
-                                    self.store.as_ref().and_then(|s| s.paths.archive_file()),
-                                    self.streamer,
-                                );
-                            }
-                            self.contested.chart_place = if !self.streamer {
-                                self.store.as_ref().and_then(|store| {
-                                    self.place_look
-                                        .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
-                                        .flatten()
-                                        .filter(|place| !place.travelling)
-                                        .and_then(|place| place.key)
-                                })
-                            } else {
-                                None
-                            };
-                            self.contested.show_chart(page);
-                        }
                         "hf_contested" => contested_page::show_page(page, scheme, &mut self.contested),
                         "hf_serverstatus" => {
                             crate::serverstatus_page::show_page(page, scheme, &mut self.server_status);
@@ -7893,13 +7904,24 @@ impl SamplePage {
 
     /// The menu folded to its symbols: the pages on top and one symbol for each group.
     fn nav_rail(&mut self, nav: &mut egui::Ui, scheme: &Scheme, route: &'static str) {
-        let first = self.page.is_empty();
-        let mut rows: Vec<(&str, String, bool)> = vec![
-            ("menu", t("hf_menue_auf"), false),
-            ("gauge", t("hf_telemetrie"), first && !self.overview_tiles),
-            (TOP_PAGE.1, t(TOP_PAGE.0), self.page == TOP_PAGE.0),
-        ];
-        let mut groups = Vec::new();
+        if widgets::nav_symbol(nav, scheme, "menu", &t("hf_menue_auf"), false).clicked() {
+            self.telemetry.desk.fold_menu(false);
+        }
+        let telemetry = self.page.is_empty() && !self.overview_tiles;
+        if !self.link_hidden("hf_telemetrie")
+            && widgets::nav_symbol(nav, scheme, "gauge", &t("hf_telemetrie"), telemetry).clicked()
+        {
+            self.page.clear();
+            self.overview_tiles = false;
+            self.usage_route = Some("seitenleiste");
+        }
+        for (page, icon) in TOP_PAGES {
+            if !self.link_hidden(page) && widgets::nav_symbol(nav, scheme, icon, &t(page), self.page == page).clicked()
+            {
+                self.page = page.to_string();
+                self.usage_route = Some("seitenleiste");
+            }
+        }
         for &g in &self.group_order {
             let (group, pages) = NAV[g];
             let Some((_, icon)) = pages.iter().find(|(page, _)| !self.page_hidden(page) && !self.link_hidden(page))
@@ -7907,31 +7929,9 @@ impl SamplePage {
                 continue;
             };
             let holds = pages.iter().any(|(page, _)| *page == self.page);
-            rows.push((icon, t(group), holds));
-            groups.push(g);
-        }
-        for (at, (icon, name, open)) in rows.iter().enumerate() {
-            if (at == 1 && self.link_hidden("hf_telemetrie")) || (at == 2 && self.link_hidden(TOP_PAGE.0)) {
-                continue;
-            }
-            if !widgets::nav_symbol(nav, scheme, icon, name, *open).clicked() {
-                continue;
-            }
-            match at {
-                0 => self.telemetry.desk.fold_menu(false),
-                1 => {
-                    self.page.clear();
-                    self.overview_tiles = false;
-                    self.usage_route = Some("seitenleiste");
-                }
-                2 => {
-                    self.page = TOP_PAGE.0.to_string();
-                    self.usage_route = Some("seitenleiste");
-                }
-                _ => {
-                    let ctx = nav.ctx().clone();
-                    self.open_group_page(&ctx, groups[at - 3], route);
-                }
+            if widgets::nav_symbol(nav, scheme, icon, &t(group), holds).clicked() {
+                self.open_group_page(nav.ctx(), g, route);
+                break;
             }
         }
     }
@@ -8224,8 +8224,8 @@ impl SamplePage {
     }
 }
 
-/// The page under the overview at the top of the menu that belongs to no group, with its Lucide icon.
-const TOP_PAGE: (&str, &str) = ("hf_notizen", "sticky-note");
+/// Ungrouped links immediately below telemetry, in display order.
+const TOP_PAGES: [(&str, &str); 1] = [("hf_notizen", "sticky-note")];
 
 /// (group, [(page, Lucide icon)]), order and icons of 4.12.
 /// The setting that keeps each group of the menu folded, with the names of 4.12 (`gruppe_zu_<id>`).
@@ -8240,7 +8240,7 @@ fn hidden_links_from(stored: Option<&Value>) -> std::collections::BTreeSet<Strin
             .filter(|&key| key != "hf_telemetrie" && group_of(key) != Some(SETTINGS_GROUP))
             .map(str::to_owned)
             .collect(),
-        _ => [TOP_PAGE.0.to_owned()].into_iter().collect(),
+        _ => ["hf_notizen".to_owned()].into_iter().collect(),
     }
 }
 
@@ -8357,7 +8357,6 @@ const NAV: [(&str, &[(&str, &str)]); 9] = [
         "hf_gruppe_flotte",
         &[
             ("hf_hangar", "plane"),
-            ("s_atlas_title", "map"),
             ("hf_meinlager", "package"),
             ("hf_staffellager", "boxes"),
             (ORG_STOCK_PAGE, "warehouse"),
@@ -10234,8 +10233,6 @@ fn usage_page_id(key: &str) -> Option<&'static str> {
         "hf_tastaturkarte" | "hf_joystickkarte" => usage_page_id("hf_joysticks"),
         "hf_spieldaten" => Some("ordner"),
         "hf_verbindungen" | "hf_auftraege_bt" => Some("basetool"),
-        // The star map used to be a tab of Contested Zones. Keep its existing counter.
-        "s_atlas_title" => usage_page_id("hf_contested"),
         // Any other page by its name in the overview, where the receiver knows that name; otherwise none.
         _ => versekit_core::overview::page_name(key).filter(|id| versekit_core::usage::PAGES.contains(id)),
     }
@@ -10384,7 +10381,7 @@ pub fn group_of_page(page: &str) -> Option<&'static str> {
 }
 
 fn group_of(page: &str) -> Option<&'static str> {
-    if page == TOP_PAGE.0 {
+    if TOP_PAGES.iter().any(|(key, _)| page == *key) {
         return Some("");
     }
     NAV.iter().find(|(_, pages)| pages.iter().any(|(p, _)| *p == page)).map(|(g, _)| *g)
@@ -10404,7 +10401,7 @@ fn tile_of(key: &str) -> (&'static str, String, String) {
     if let Some(title) = versekit_core::overview::tile_title(key) {
         return (start_page::tile_icon(key), t(title), String::new());
     }
-    let icon = NAV.iter().flat_map(|(_, pages)| pages.iter()).chain([&TOP_PAGE]).find(|(p, _)| *p == key);
+    let icon = NAV.iter().flat_map(|(_, pages)| pages.iter()).chain(&TOP_PAGES).find(|(p, _)| *p == key);
     let mut name = versekit_core::language::t(key);
     // The pages of the folded part "Fortgeschritten" say so on their card (`cards.ADVANCED`).
     if versekit_core::overview::page_name(key) == Some("startprogramme") {
@@ -10811,7 +10808,9 @@ mod tests {
         for key in versekit_core::streamdeck::PAGES {
             assert!(group_of(key).is_some(), "{key}");
         }
-        let menu: Vec<&str> = std::iter::once(TOP_PAGE.0)
+        let menu: Vec<&str> = TOP_PAGES
+            .into_iter()
+            .map(|(key, _)| key)
             .chain(NAV.iter().flat_map(|(_, pages)| pages.iter().map(|(p, _)| *p)))
             .collect();
         assert_eq!(menu, versekit_core::streamdeck::PAGES, "the list of the Stream Deck is the menu");
@@ -11656,7 +11655,9 @@ mod tests {
         let data = versekit_core::testdir::Dir::new("hidden-menu-links");
         let paths = Paths::new(super::real_data::host_apart(data.path()));
         let mut page = SamplePage::hobosec_window(Some(paths.working_copy()));
-        assert!(page.link_hidden(TOP_PAGE.0));
+        assert!(page.link_hidden("hf_notizen"));
+        // A hidden link from an earlier preview must not make the chart available.
+        page.hidden_links.insert("s_atlas_title".into());
         assert!(!page.link_hidden("hf_telemetrie"));
         page.save_changes();
         page.hidden_links.extend(NAV.iter().flat_map(|(_, pages)| pages.iter().map(|(key, _)| key.to_string())));
@@ -11664,6 +11665,7 @@ mod tests {
         page.save_changes();
         let page = SamplePage::hobosec_window(Some(paths.working_copy()));
         assert!(page.link_hidden("hf_liste"));
+        assert!(page.link_hidden("s_atlas_title"));
         assert!(!page.link_hidden("hf_telemetrie") && !page.link_hidden("hf_allgemein"));
         let mut drill = Harness::builder()
             .with_size(egui::vec2(1280.0, 720.0))
@@ -11682,12 +11684,32 @@ mod tests {
         assert_eq!(drill.state().page, "hf_allgemein");
         drill.get_by_label(&t("s_ei_seitenleiste")).click();
         drill.run_steps(3);
+        assert!(drill.query_all_by_label(&t("s_atlas_title")).next().is_none());
+        drill.get_by_label(&t("hf_notizen"));
         drill.get_by_label(&t("s_ml_luecke_alle")).click();
         drill.run_steps(3);
         assert!(drill.state().hidden_links.is_empty());
+        let sidebar_y = |key| {
+            drill
+                .query_all_by_label(&t(key))
+                .map(|node| node.rect())
+                .find(|r| r.left() < 220. && r.top() > 40.)
+                .unwrap()
+                .top()
+        };
+        assert!(drill.query_all_by_label(&t("s_atlas_title")).next().is_none());
+        assert!(sidebar_y("hf_telemetrie") < sidebar_y("hf_notizen"));
+        drill
+            .query_all_by_label(&t("hf_notizen"))
+            .find(|node| node.rect().left() < 220. && node.rect().top() > 40.)
+            .unwrap()
+            .click();
+        drill.run_steps(3);
+        assert_eq!(drill.state().page, "hf_notizen");
         drill.state_mut().save_changes();
         let restored = SamplePage::hobosec_window(Some(paths));
-        assert!(!restored.link_hidden(TOP_PAGE.0) && !restored.link_hidden("hf_liste"));
+        assert!(!restored.link_hidden("s_atlas_title"));
+        assert!(!restored.link_hidden("hf_notizen") && !restored.link_hidden("hf_liste"));
     }
 
     #[test]
@@ -11741,7 +11763,7 @@ mod tests {
     }
 
     #[test]
-    fn hobokit_chart_is_a_separate_menu_destination_not_a_cz_header_shortcut() {
+    fn hobokit_chart_is_unavailable_in_navigation_and_cz_header() {
         let _language = crate::language_lock();
         let (ctx, mut page, _) = framed_page();
         page.hobosec = true;
@@ -11766,7 +11788,7 @@ mod tests {
             }
         }
         assert!(at.is_none());
-        assert_eq!(group_of("s_atlas_title"), Some("hf_gruppe_flotte"));
+        assert_eq!(group_of("s_atlas_title"), None);
         assert_eq!(contested_page::Tab::showing(&t("s_cz_karten")), Some(contested_page::Tab::Maps));
         assert_eq!(contested_page::Tab::showing(&t("s_atlas_title")), None);
     }
@@ -13251,7 +13273,8 @@ mod tests {
             return;
         }
         let (width, height) = font_size::BASE_MIN_SIZE;
-        let mut pages: Vec<&str> = vec!["", "hf_wasistneu", "hf_diagnose", ASOP_PAGE, TOP_PAGE.0];
+        let mut pages: Vec<&str> = vec!["", "hf_wasistneu", "hf_diagnose", ASOP_PAGE];
+        pages.extend(TOP_PAGES.map(|(key, _)| key));
         pages.extend(NAV.iter().flat_map(|(_, entries)| entries.iter().map(|(page, _)| *page)));
         let mut findings = Vec::new();
         for id in ["original", "krt"] {

@@ -289,10 +289,7 @@ fn the_menu_is_sorted_by_activity_and_every_page_stands_once() {
     let expected: [(&str, Vec<&str>); 9] = [
         ("hf_gruppe_industrie", vec!["hf_liste", "hf_auftragslog", "hf_herstellung", "hf_bergbau", "hf_bergung"]),
         ("hf_gruppe_handelgeld", vec!["hf_laeden", "hf_verkauf", "hf_finanzen", "hf_bank"]),
-        (
-            "hf_gruppe_flotte",
-            vec!["hf_hangar", "s_atlas_title", "hf_meinlager", "hf_staffellager", super::ORG_STOCK_PAGE],
-        ),
+        ("hf_gruppe_flotte", vec!["hf_hangar", "hf_meinlager", "hf_staffellager", super::ORG_STOCK_PAGE]),
         (
             "hf_gruppe_npcs",
             vec![
@@ -317,6 +314,8 @@ fn the_menu_is_sorted_by_activity_and_every_page_stands_once() {
         super::NAV.iter().map(|(group, pages)| (*group, pages.iter().map(|(page, _)| *page).collect())).collect();
     assert_eq!(actual, expected);
     let mut all: Vec<&str> = actual.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
+    assert_eq!(super::TOP_PAGES.map(|(key, _)| key), ["hf_notizen"]);
+    all.extend(super::TOP_PAGES.map(|(key, _)| key));
     let count = all.len();
     all.sort_unstable();
     all.dedup();
