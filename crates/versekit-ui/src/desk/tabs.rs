@@ -813,7 +813,7 @@ mod tests {
             ["partyRoster", "partyScene", "partyManage"]
         );
         let pack = super::super::share::packed(vec![party.clone()]);
-        assert_eq!(super::super::share::unpacked(&pack).unwrap(), [party.clone()]);
+        assert_eq!(super::super::share::unpacked(&pack).unwrap(), std::slice::from_ref(party));
         loaded.saved.tabs.pop();
         assert_eq!(Tabs::read(Some(&loaded.text()), true).saved, loaded.saved);
     }

@@ -516,6 +516,22 @@ impl Operations {
     }
 }
 
+pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)>, scheme: &str) {
+    let mut ops = Operations::default();
+    let focus_id = egui::Id::unique("party-screenshot-focus");
+    ops.patrol_focus = ui.ctx().data(|d| d.get_temp::<String>(focus_id)).unwrap_or_default();
+    ops.preview_frame(frame);
+    let room = if ops.data.is_null() { sample::snapshot()["room"].clone() } else { ops.data["room"].take() };
+    match panel {
+        "partyRoster" => {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| ops.roster(ui, &room, true));
+        }
+        "partyScene" => ops.fleet_map(ui, &room, scheme, true),
+        _ => {}
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(focus_id, ops.patrol_focus));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,20 +578,4 @@ mod tests {
         assert!(!std::fs::read_to_string(paths.settings_file()).unwrap().contains("first-member"));
         std::fs::remove_dir_all(dir).unwrap();
     }
-}
-
-pub(crate) fn preview_party(ui: &mut Ui, panel: &str, frame: Option<(usize, f64)>, scheme: &str) {
-    let mut ops = Operations::default();
-    let focus_id = egui::Id::unique("party-screenshot-focus");
-    ops.patrol_focus = ui.ctx().data(|d| d.get_temp::<String>(focus_id)).unwrap_or_default();
-    ops.preview_frame(frame);
-    let room = if ops.data.is_null() { sample::snapshot()["room"].clone() } else { ops.data["room"].take() };
-    match panel {
-        "partyRoster" => {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| ops.roster(ui, &room, true));
-        }
-        "partyScene" => ops.fleet_map(ui, &room, scheme, true),
-        _ => {}
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(focus_id, ops.patrol_focus));
 }
