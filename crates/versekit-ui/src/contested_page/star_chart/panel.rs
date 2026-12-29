@@ -183,7 +183,31 @@ fn step(ui: &mut Ui, n: usize, title: String, detail: String, active: bool) -> b
     response.clicked()
 }
 
+pub(super) fn endpoint_menu(response: &egui::Response, name: &str) -> Option<bool> {
+    let mut choice = None;
+    response.context_menu(|ui| {
+        ui.strong(name);
+        for (start, label) in [(true, "s_atlas_start"), (false, "s_atlas_finish")] {
+            if ui.add_sized([144., 44.], egui::Button::new(t(label))).clicked() {
+                choice = Some(start);
+                ui.close();
+            }
+        }
+    });
+    choice
+}
+
 impl Atlas {
+    pub(super) fn endpoint(&mut self, i: usize, start: bool) {
+        self.route = true;
+        if start {
+            self.start = Some(i);
+            self.manual = true;
+        } else {
+            self.finish = Some(i);
+        }
+    }
+
     pub(super) fn target_panel(&mut self, ui: &mut Ui, i: usize, now: f64) {
         let o = &self.objects[i];
         ui.horizontal_wrapped(|ui| {
@@ -209,6 +233,7 @@ impl Atlas {
         let mut kind = match o.kind.as_str() {
             "Planet" => t("s_atlas_planet"),
             "Manmade" => t("s_atlas_station"),
+            "Snapshot" => t("s_atlas_snapshot"),
             "Moon" => t("s_atlas_moon"),
             _ => o.kind.clone(),
         };
@@ -251,14 +276,7 @@ impl Atlas {
                 for &(key, label, active) in row {
                     if key_button(ui, key, t(label), active, w) {
                         match key {
-                            Key::Start => {
-                                self.route = true;
-                                self.start = Some(i);
-                            }
-                            Key::Finish => {
-                                self.route = true;
-                                self.finish = Some(i);
-                            }
+                            Key::Start | Key::Finish => self.endpoint(i, key == Key::Start),
                             Key::Focus => self.choose(i, true, now),
                             Key::Pin => {
                                 if !self.pins.remove(&i) {
@@ -284,6 +302,14 @@ impl Atlas {
 
     pub(super) fn route_panel(&mut self, ui: &mut Ui, now: f64) {
         ui.separator();
+        if self.manual {
+            if ui.button(t("s_atlas_restore_auto")).clicked() {
+                self.manual = false;
+                self.start = self.position;
+            }
+        } else if self.position.is_some() {
+            ui.colored_label(CYAN, t("s_atlas_auto_origin"));
+        }
         self.mission_controls(ui, now);
         let path = self.planned();
         self.sync_preview(&path);
@@ -299,6 +325,7 @@ impl Atlas {
                     ui.add_space(ui.available_size_before_wrap().x - 145.);
                 }
                 if key_button(ui, Key::Reverse, t("s_atlas_reverse"), false, 145_f32.min(width)) {
+                    self.manual = true;
                     std::mem::swap(&mut self.start, &mut self.finish);
                     self.stops.reverse();
                 }
@@ -419,6 +446,7 @@ impl Atlas {
         });
         if key_button(ui, Key::Clear, t("s_atlas_clear"), false, width) {
             self.stops.clear();
+            self.manual = false;
             self.start = None;
             self.finish = None;
         }

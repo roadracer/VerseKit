@@ -31,7 +31,7 @@ const NOT_READ: &[(&str, &str)] = &[
     ("ContractDetails.contract_id", "the id of a contract definition, nothing to show"),
     ("FrameHeader.sequence", "the counter of the frames, nothing to show"),
     ("FrameHeader.game_time_unix_ms", "the clock of the frame; the debug values hold the universe time"),
-    ("LocationName.id", "the record name of a place; its display name is shown"),
+    ("LocationName.id", "the chart reads the record ID directly, while the catalogue shows the display name"),
 ];
 
 fn table() -> Value {

@@ -688,6 +688,17 @@ pub struct Reader {
     stop: Arc<AtomicBool>,
 }
 
+/// Current chart inputs from one SDK frame. Names are never substituted for record IDs.
+#[derive(Default)]
+pub struct ChartLocation {
+    /// First record in the hierarchy, to validate the coordinate system.
+    pub root: Option<String>,
+    /// Deepest record, only when travel has been ruled out.
+    pub site: Option<String>,
+    /// Invalidate coordinate snapshots on quantum entry.
+    pub travelling: bool,
+}
+
 impl Reader {
     /// Starts reading. `allowed` is asked before each connection (the setting), `wake` is called when new values
     /// came, at most five times a second, `key` before each try for the passphrase ([`passphrase_of`]).
@@ -771,6 +782,36 @@ impl Reader {
         match self.shared.lock() {
             Ok(shared) => (shared.state.clone(), shared.link),
             Err(_) => (State::default(), Link::Waiting),
+        }
+    }
+
+    /// Only current ActorLocation records on an active connection can locate the player.
+    pub fn chart_location(&self) -> ChartLocation {
+        let Ok(shared) = self.shared.lock() else { return ChartLocation::default() };
+        if shared.link != Link::Reading {
+            return ChartLocation::default();
+        }
+        let state = &shared.state;
+        let now = Instant::now();
+        let status = state.read_key("quantum_status", now);
+        let travelling = matches!(status, Some(Reading::Choice("tm_c_q_reise")));
+        let safe = match status {
+            Some(Reading::Choice("tm_c_q_aus" | "tm_c_q_bereit" | "tm_c_q_ausrichten" | "tm_c_q_abkuehlen")) => true,
+            None => matches!(state.read_key("fortbewegung", now), Some(Reading::Choice("tm_c_zu_fuss" | "tm_c_eva"))),
+            _ => false,
+        };
+        let location = state.message(&[6, 2, 6], now).unwrap_or_default();
+        let hierarchy = wire::all(&location, 1);
+        let record = |raw: &Raw<'_>| {
+            let Raw::Bytes(entry) = raw else { return None };
+            let Raw::Bytes(id) = wire::last(&wire::fields(entry)?, 1)? else { return None };
+            let id = std::str::from_utf8(id).ok()?.trim();
+            (!id.is_empty()).then(|| id.to_owned())
+        };
+        ChartLocation {
+            root: hierarchy.first().and_then(record),
+            site: if safe { hierarchy.last().and_then(record) } else { None },
+            travelling,
         }
     }
 

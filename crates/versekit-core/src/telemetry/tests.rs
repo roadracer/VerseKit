@@ -186,6 +186,30 @@ fn what_the_game_does_not_send_is_none_and_not_zero() {
 }
 
 #[test]
+fn star_chart_location_requires_fresh_leaf_and_no_quantum_travel() {
+    let reader = Reader::sample();
+    assert!(reader.chart_location().travelling);
+    assert!(reader.chart_location().site.is_none());
+    let place = |id: &str| {
+        let path = Writer::new()
+            .message(1, Writer::new().text(1, "Stanton"))
+            .message(1, Writer::new().text(1, id).text(2, "Lorville"));
+        Writer::new().message(6, Writer::new().message(2, Writer::new().int(1, 1).message(6, path))).finish()
+    };
+    let set = |id, time| reader.shared.lock().unwrap().state = state_of(&[place(id)], time);
+    set("Stanton1_Lorville", Instant::now());
+    assert_eq!(reader.chart_location().site.as_deref(), Some("Stanton1_Lorville"));
+    set("", Instant::now());
+    assert_eq!(reader.chart_location().root.as_deref(), Some("Stanton"));
+    assert!(reader.chart_location().site.is_none());
+    set("Stanton1_Lorville", Instant::now() - FRESH - Duration::from_secs(1));
+    assert!(reader.chart_location().site.is_none());
+    set("Stanton1_Lorville", Instant::now());
+    reader.shared.lock().unwrap().link = Link::Waiting;
+    assert!(reader.chart_location().site.is_none());
+}
+
+#[test]
 fn star_chart_forgets_ship_immediately_on_foot() {
     let reader = Reader::sample();
     assert_eq!(reader.chart_ship().as_deref(), Some("anvl_lightning_f8c"));

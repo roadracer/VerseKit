@@ -21,6 +21,7 @@ mod flight;
 mod panel;
 mod places;
 mod planner;
+mod position;
 mod surface;
 mod visual;
 use crate::widgets::{Button, ButtonKind};
@@ -58,7 +59,7 @@ struct Object {
     system: String,
     name: String,
     key: String,
-
+    entity: Option<String>,
     kind: String,
     pos: [f64; 3],
     parent: Option<usize>,
@@ -213,6 +214,7 @@ fn index_catalog(raw: &Catalog) -> Option<CatalogData> {
             system,
             name,
             key: r.class_name.clone(),
+            entity: r.entity_name.clone(),
 
             kind: if medical(r) { "Clinic".into() } else { r.kind.clone().unwrap_or_default() },
             pos: r.position?,
@@ -275,6 +277,8 @@ const SLOW_READ: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Chart {
+    pub(super) location: versekit_core::telemetry::ChartLocation,
+    streamer: bool,
     ship: Option<String>,
     archive: Option<String>,
     jobs: Vec<ChartRead>,
@@ -305,7 +309,9 @@ impl Chart {
         if archive != self.archive {
             *self = Self { archive, readers: std::mem::take(&mut self.readers), ..Default::default() };
         }
+        self.streamer = streamer;
         if streamer && let Some(atlas) = &mut self.atlas {
+            atlas.clear_position();
             atlas.hide_logged_view();
         }
     }
@@ -407,6 +413,7 @@ impl Chart {
                     Err(TryRecvError::Empty) => {}
                 }
             }
+            atlas.position_input(ui, &self.location, self.streamer);
             atlas.show(ui, key);
             return;
         }
@@ -599,6 +606,11 @@ struct Atlas {
     outposts: bool,
     route: bool,
     player: bool,
+    position: Option<usize>,
+    manual: bool,
+    snapshot: Option<(usize, Instant)>,
+    paste_error: bool,
+    menu_target: Option<usize>,
     from_log: bool,
     return_system: Option<String>,
     overview_zoom: f32,
@@ -646,6 +658,11 @@ impl Atlas {
             outposts: true,
             route: true,
             player: true,
+            position: None,
+            manual: false,
+            snapshot: None,
+            paste_error: false,
+            menu_target: None,
             from_log: false,
             return_system: None,
             overview_zoom: 1.,
@@ -807,7 +824,7 @@ impl Atlas {
 
     fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
         let now = ui.input(|i| i.time);
-        let logged = key.and_then(|k| self.logged(k));
+        let logged = self.position.or_else(|| key.and_then(|k| self.logged(k)));
         ui.horizontal_wrapped(|ui| {
             panel::controls(ui);
             if ui
@@ -863,15 +880,24 @@ impl Atlas {
                 }
             }
         });
-        if let Some(k) = key {
+        if self.position.is_some() || key.is_some() {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.player, t("s_atlas_last"));
+                ui.checkbox(
+                    &mut self.player,
+                    t(if self.snapshot.is_some() {
+                        "s_atlas_snapshot"
+                    } else if self.position.is_some() {
+                        "s_atlas_live"
+                    } else {
+                        "s_atlas_last"
+                    }),
+                );
                 if let Some(i) = logged {
                     if ui.button(&self.objects[i].name).clicked() {
                         self.visit_logged(i, now)
                     }
                 } else {
-                    ui.label(k);
+                    ui.label(key.unwrap_or_default());
                 }
             });
         }
@@ -1269,6 +1295,10 @@ impl Atlas {
             } else {
                 1.7
             };
+            if player == Some(i) {
+                painter.circle_stroke(p, 14., (2., Color32::LIGHT_GREEN));
+                painter.line_segment([p - vec2(0., 20.), p - vec2(0., 11.)], (2., Color32::LIGHT_GREEN));
+            }
             if priority >= 3 {
                 painter.circle_stroke(p, 9., (1.5, tint));
             }
@@ -1347,6 +1377,17 @@ impl Atlas {
             TextStyle::Body.resolve(ui.style()),
             cyan,
         );
+        if response.secondary_clicked() {
+            self.menu_target = hit;
+        }
+        if let Some(i) = self.menu_target {
+            if let Some(start) = panel::endpoint_menu(&response, &self.objects[i].name) {
+                self.endpoint(i, start);
+            }
+            if !response.context_menu_opened() {
+                self.menu_target = None;
+            }
+        }
         if let Some(i) = hit {
             let double = response.double_clicked();
             let clicked = response.clicked();
@@ -1731,6 +1772,100 @@ mod tests {
             assert_eq!(a.leg, 0);
         });
         frame.textures_delta.clear();
+    }
+
+    #[test]
+    fn star_chart_position_respects_manual_start_and_snapshot_expiry() {
+        let mut a = atlas();
+        let ctx = egui::Context::default();
+        let site = a.logged("Nyx1_site").unwrap();
+        let port = a.logged("Port").unwrap();
+        let point = "Coordinates: x:-18930539540.39 y:-2610297698.26 z:1300.05";
+        let frame = |a: &mut Atlas, id: Option<&str>, paste: bool, streamer, travelling| {
+            let input = egui::RawInput {
+                events: if paste { vec![egui::Event::Paste(point.into())] } else { vec![] },
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let location = versekit_core::telemetry::ChartLocation {
+                    root: id.map(str::to_owned),
+                    site: id.map(str::to_owned),
+                    travelling,
+                };
+                a.position_input(ui, &location, streamer);
+                assert!(!ui.input(|input| input.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(&mut a, None, true, false, false);
+        assert!(a.snapshot.is_none());
+        for id in ["Landing", "PortAlias", "Nyx1", "Port", "unknown"] {
+            frame(&mut a, Some(id), false, false, false);
+            assert!(a.start.is_none());
+        }
+        frame(&mut a, Some("Nyx1_site"), false, false, false);
+        assert_eq!(a.start, Some(site));
+        a.endpoint(port, true);
+        a.navigate(Some("nyx".into()), None, 0.);
+        frame(&mut a, Some("Nyx1_site"), true, false, false);
+        assert_eq!(a.start, Some(port));
+        let snapshot = a.snapshot.unwrap().0;
+        assert_eq!(a.objects[snapshot].pos, [-18930539540.39, -2610297698.26, 1300.05]);
+        a.manual = false;
+        a.endpoint(site, false);
+        frame(&mut a, None, false, false, false);
+        assert_eq!(a.start, Some(snapshot));
+        assert_eq!(&*a.planned(), &[snapshot, site]);
+        a.snapshot.as_mut().unwrap().1 -= Duration::from_secs(61);
+        frame(&mut a, None, false, false, false);
+        assert!(a.start.is_none() && a.snapshot.is_none());
+        assert_eq!(a.finish, Some(site));
+        frame(&mut a, None, true, false, false);
+        let origin = a.start.unwrap();
+        a.navigate(None, None, 1.);
+        frame(&mut a, None, false, false, false);
+        a.choose(port, true, 2.);
+        a.endpoint(port, false);
+        frame(&mut a, Some("Nyx"), false, false, false);
+        assert_eq!((a.start, a.finish), (Some(origin), Some(port)));
+        assert_eq!(a.objects[origin].system, "nyx");
+        frame(&mut a, Some("Pyro"), false, false, false);
+        assert!(a.snapshot.is_none() && a.start.is_none());
+        frame(&mut a, Some("Nyx1_site"), true, false, false);
+        assert!(a.snapshot.is_none());
+        frame(&mut a, None, true, false, false);
+        frame(&mut a, Some("Nyx1_site"), true, true, false);
+        assert!(a.start.is_none() && a.snapshot.is_none());
+        frame(&mut a, Some("Nyx1_site"), true, false, true);
+        assert!(a.start.is_none() && a.snapshot.is_none());
+    }
+
+    #[test]
+    fn star_chart_right_drag_rotates_without_opening_endpoint_menu() {
+        let mut a = atlas();
+        let ctx = egui::Context::default();
+        let site = a.logged("Nyx1_site").unwrap();
+        a.choose(site, true, 0.);
+        let at = egui::pos2(400., 300.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Secondary,
+            modifiers: Default::default(),
+        };
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(at)]);
+        input_frame(&mut a, &ctx, vec![button(at, true)]);
+        let end = at + vec2(60., 0.);
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(end)]);
+        input_frame(&mut a, &ctx, vec![button(end, false)]);
+        assert!(a.camera.yaw.abs() > 0. && a.menu_target.is_none());
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(at)]);
+        input_frame(&mut a, &ctx, vec![button(at, true)]);
+        input_frame(&mut a, &ctx, vec![button(at, false)]);
+        assert_eq!(a.menu_target, Some(site));
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(a.menu_target, Some(site));
     }
 
     #[test]

@@ -210,6 +210,7 @@ impl Atlas {
             ui.label(t(if query || cluster { "s_atlas_empty" } else { "s_atlas_no_sites" }));
             return;
         }
+        let mut endpoint = None;
         let mut chosen = if query && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             rows.first().copied()
         } else {
@@ -295,6 +296,9 @@ impl Atlas {
                                 TextStyle::Body.resolve(ui.style()),
                                 if selected || hot { CYAN } else { SOFT },
                             );
+                            if let Some(start) = panel::endpoint_menu(&response, &o.name) {
+                                endpoint = Some((i, start));
+                            }
                             response.on_hover_text(format!("{} · {} · {}", o.name, o.system, o.key))
                         })
                         .inner
@@ -304,6 +308,9 @@ impl Atlas {
                     }
                 }
             });
+        if let Some((i, start)) = endpoint {
+            self.endpoint(i, start);
+        }
         if let Some(i) = chosen {
             let query = std::mem::take(&mut self.query);
             self.choose(i, true, now);

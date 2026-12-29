@@ -7639,12 +7639,24 @@ impl SamplePage {
                                     self.streamer,
                                 );
                             }
+                            self.contested.set_chart_location(if self.streamer {
+                                Default::default()
+                            } else {
+                                self.telemetry.chart_location(page.ctx())
+                            });
                             self.contested.chart_place = if !self.streamer {
                                 self.store.as_ref().and_then(|store| {
                                     self.place_look
                                         .poll(&store.paths, |paths| versekit_core::location::place(paths, None))
                                         .flatten()
-                                        .filter(|place| !place.travelling)
+                                        .filter(|place| {
+                                            let now =
+                                                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok();
+                                            !place.travelling
+                                                && place.since.zip(now).is_some_and(|(since, now)| {
+                                                    (0..=300).contains(&(now.as_secs() as i64).saturating_sub(since))
+                                                })
+                                        })
                                         .and_then(|place| place.key)
                                 })
                             } else {

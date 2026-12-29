@@ -115,6 +115,7 @@ pub(super) fn add_orbits(objects: &mut Vec<Object>) {
             objects.push(Object {
                 system: objects[i].system.clone(),
                 key: name.clone(),
+                entity: None,
                 search: name.to_lowercase(),
                 name,
                 kind: "OM".into(),
