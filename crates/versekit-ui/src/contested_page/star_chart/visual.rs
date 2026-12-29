@@ -151,3 +151,51 @@ impl Atlas {
         }
     }
 }
+
+// Schematic orbital habitat. Project the hub, spokes and segmented pressure
+// ring in the camera frame, behind labels and the actual navigation marker.
+pub(super) fn habitat(p: &egui::Painter, c: egui::Pos2, cam: &Camera, size: f32) {
+    let (a, b) = (cam.pitch as f32 + 0.6).sin_cos();
+    let (s, t) = (cam.yaw as f32).sin_cos();
+    let project = |x: f32, y: f32, z: f32| {
+        let v = x * s + y * t;
+        (c + vec2(x * t - y * s, -v * b - z * a) * size, z * b - v * a)
+    };
+    let mut faces = Vec::with_capacity(200);
+    let mut panel = |corners: [(egui::Pos2, f32); 4], color| {
+        let depth = corners.iter().map(|q| q.1).sum::<f32>();
+        faces.push((depth, corners.map(|q| q.0), color));
+    };
+    for i in 0..48 {
+        let edge = |j: f32, r: f32, h: f32| {
+            let (y, x) = ((i as f32 + j) * std::f32::consts::TAU / 48.).sin_cos();
+            project(x * r, y * r, h)
+        };
+        let plate = if i % 6 == 0 { Color32::from_rgb(212, 137, 68) } else { Color32::from_rgb(147, 175, 190) };
+        for (r, z, next, top, tint) in [
+            (0.77, -0.10, 0.77, 0.10, 0.44),
+            (0.77, 0.10, 1., 0.10, 1.),
+            (1., 0.10, 1., -0.10, 0.64),
+            (1., -0.10, 0.77, -0.10, 0.36),
+            (0.22, -0.48, 0.22, 0.48, 0.79),
+            (0.22, 0.48, 0., 0.48, 1.),
+            (0.22, -0.48, 0., -0.48, 0.5),
+        ] {
+            panel(
+                [edge(0., r, z), edge(1., r, z), edge(1., next, top), edge(0., next, top)],
+                plate.gamma_multiply(tint),
+            );
+        }
+        if i % 8 == 0 {
+            panel([edge(-1., 0.2, 0.), edge(1., 0.2, 0.), edge(0.35, 0.8, 0.), edge(-0.35, 0.8, 0.)], plate);
+        }
+        panel(
+            [edge(0.15, 1.01, 0.05), edge(0.85, 1.01, 0.05), edge(0.85, 1.01, 0.), edge(0.15, 1.01, 0.)],
+            Color32::from_rgb(120, 232, 255),
+        );
+    }
+    faces.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, corners, color) in faces {
+        p.add(egui::Shape::convex_polygon(corners.to_vec(), color, (0.6, Color32::from_rgb(18, 36, 55))));
+    }
+}

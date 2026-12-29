@@ -89,7 +89,15 @@ pub(super) fn dimensions(o: &Object) -> (f64, f64) {
 // Use a schematic globe only for framing and painting, never for navigation.
 pub(super) fn display_radius(o: &Object) -> f64 {
     let radius = dimensions(o).0;
-    if o.system == "nyx" && o.kind == "Planet" && radius == 0. { 1_000_000. } else { radius }
+    if radius > 0. {
+        return radius;
+    }
+    match o.kind.as_str() {
+        "Star" => 570_000_000.,
+        "Planet" => 1_000_000.,
+        "Moon" => 100_000.,
+        _ => 0.,
+    }
 }
 
 pub(super) fn add_orbits(objects: &mut Vec<Object>) {
@@ -286,7 +294,7 @@ impl Camera {
             _ if o.kind == "Star" => Color32::from_rgb(255, 200, 100),
             _ => Color32::from_rgb(85, 171, 221),
         };
-        let textured = surfaces.is_some_and(|cache| cache.paint(p, &o.name, self, c, px));
+        let textured = surfaces.is_some_and(|cache| cache.paint(p, &o.name, &o.key, self, c, px));
         if !textured {
             visual::disk(p, c, px, tint);
         }

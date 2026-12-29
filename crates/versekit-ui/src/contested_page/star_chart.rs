@@ -355,7 +355,11 @@ impl Chart {
                     Ok(ReadEvent::Parsing) => job.stage = "s_atlas_parsing",
                     Err(TryRecvError::Empty) => return true,
                     Ok(ReadEvent::Done(Some(data))) => {
-                        self.atlas.get_or_insert_with(|| Atlas::new(data));
+                        self.atlas.get_or_insert_with(|| {
+                            let mut atlas = Atlas::new(data);
+                            atlas.surfaces.archive.clone_from(&self.archive);
+                            atlas
+                        });
                         return false;
                     }
                     _ => {
@@ -427,6 +431,9 @@ impl Chart {
                     if !data.drives.is_empty() {
                         let _ = send.send(ReadEvent::Done(Some(data)));
                         ctx.request_repaint();
+                        surface::live::prepare(file, &catalog, None, || {
+                            lifetime.upgrade().is_some() && archive_stamp(file) == stamp
+                        });
                         return;
                     }
                     Some((None, catalog, data, stamp))
@@ -479,7 +486,7 @@ impl Chart {
                     ctx.request_repaint();
                     return;
                 }
-                let drives = game.and_then(|game| game.chart_drives().ok()).unwrap_or_default();
+                let drives = game.as_ref().and_then(|game| game.chart_drives().ok()).unwrap_or_default();
                 let valid = before == archive_stamp(file);
                 let delivered = tx.send(valid.then(|| drives.clone())).is_ok();
                 ctx.request_repaint();
@@ -490,6 +497,12 @@ impl Chart {
                 {
                     chart.drives = drives;
                     chart.save(&cache, unchanged);
+                }
+                if delivered
+                    && valid
+                    && let Some(chart) = snapshot
+                {
+                    surface::live::prepare(file, &chart.catalog, game, unchanged);
                 }
             });
             if let Ok(reader) = started {
@@ -683,7 +696,7 @@ impl Atlas {
         let origin = focus.map_or([0.; 3], |i| self.objects[i].pos);
         let radius = if let Some(i) = focus {
             let radius = flight::display_radius(&self.objects[i]);
-            if radius > 0. && self.objects[i].kind != "Star" {
+            if radius > 0. {
                 radius * if self.objects[i].system == "stanton" { 1.45 } else { 1.15 }
             } else if let Some(parent) = self.objects[i].parent.filter(|&j| {
                 matches!(self.objects[j].kind.as_str(), "Planet" | "Moon")
@@ -1106,11 +1119,13 @@ impl Atlas {
             .copied()
             .filter(|&i| {
                 let o = &self.objects[i];
-                if Some(&o.system) != self.system.as_ref() || o.kind == "Star" || self.surfaces.missing(&o.name) {
+                if Some(&o.system) != self.system.as_ref() || self.surfaces.missing(&o.name) {
                     return false;
                 }
                 let radius = (flight::display_radius(o) / cam.extent) as f32 * side;
-                radius >= 28. && rect.distance_to_pos(center + cam.project(o.pos, side)) <= radius
+                radius >= 28.
+                    && (o.kind != "Star" || radius <= side * 4.)
+                    && rect.distance_to_pos(center + cam.project(o.pos, side)) <= radius
             })
             .max_by_key(|&i| (Some(i) == self.focus, flight::display_radius(&self.objects[i]) as u64));
         let mut globe_hit = None;
@@ -1129,6 +1144,13 @@ impl Atlas {
         }
         let project = |i: usize| center + cam.project(self.objects[i].pos, side);
         let here = |i: usize| Some(&self.objects[i].system) == self.system.as_ref();
+        if let Some(i) = self.focus
+            && self.objects[i].kind == "Manmade"
+            && here(i)
+            && cam.extent < 100_000.
+        {
+            visual::habitat(&painter, project(i), cam, side * (1200. / cam.extent as f32).min(0.4));
+        }
         for (index, leg) in path.windows(2).enumerate() {
             if here(leg[0]) && here(leg[1]) {
                 let color =
@@ -1906,9 +1928,20 @@ mod tests {
             let data = game.catalog_of("records/starmap/pu/").unwrap();
             let mut a = Atlas::new(parse(&data).unwrap());
             let render = |a: &mut Atlas, name: &str| {
+                a.turn(0.);
+                a.surfaces = surface::Cache::default();
+                a.surfaces.archive = Some(game.archive_path().to_string_lossy().into_owned());
                 let ctx = egui::Context::default();
                 crate::install(&ctx);
-                let image = crate::test_picture::frame(&ctx, current(), vec2(3440., 1440.), 1., |ui| a.show(ui, None));
+                let image = crate::test_picture::frame(&ctx, current(), vec2(3440., 1440.), 1., |ui| {
+                    a.show(ui, None);
+                    a.surfaces.wait_for_upload();
+                });
+                if let Some(i) = a.focus
+                    && a.is_centre(i)
+                {
+                    assert!(a.surfaces.loaded(&a.objects[i].name), "{name}");
+                }
                 crate::test_picture::keep(&image, name).unwrap();
             };
             render(&mut a, "overview-wide.png");
@@ -1917,6 +1950,13 @@ mod tests {
             let nyx = a.logged("Nyx1").unwrap();
             a.choose(nyx, true, 0.);
             render(&mut a, "nyx-wide.png");
+            for (id, name) in
+                [("Stanton1", "hurston-wide.png"), ("RR_HUR_LEO", "station-wide.png"), ("StantonStar", "star-wide.png")]
+            {
+                let target = a.logged(id).unwrap();
+                a.choose(target, true, 0.);
+                render(&mut a, name);
+            }
             // Reproduce the stock Cutlass Black example without a live telemetry connection.
             a.ship = Some("drak_cutlass_black".into());
             a.drives.insert("drak_cutlass_black".into(), (4.6, 0.0109));
@@ -1932,6 +1972,84 @@ mod tests {
                 render(&mut a, "route-focused-wide.png");
             }
         });
+    }
+
+    #[test]
+    #[ignore = "local LIVE CPU frame timing, without GPU or presentation"]
+    fn star_chart_live_performance() {
+        let file = std::env::var("HOBOKIT_ATLAS_P4K").unwrap();
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let frame = |a: &mut Atlas| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(3440., 1440.))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| a.show(ui, None));
+            std::hint::black_box(ctx.tessellate(out.shapes, 1.));
+            let freed = out.textures_delta.free.len();
+            out.textures_delta.clear();
+            freed
+        };
+        let path =
+            std::env::temp_dir().join(format!("versekit-atlas-bench-{}.json", versekit_core::testdir::run_tag()));
+        let cache = path.to_str().unwrap();
+        let stamp = versekit_gamedata::quality_goods::archive_stamp(std::path::Path::new(&file)).unwrap();
+        let start = Instant::now();
+        let game = versekit_gamedata::GameData::open_file(&file).unwrap();
+        let catalog: Catalog = serde_json::from_slice(&game.catalog_of("records/starmap/pu/").unwrap()).unwrap();
+        let mut cold = Atlas::new(index_catalog(&catalog).unwrap());
+        frame(&mut cold);
+        println!("cold_overview_ms={:.2}", start.elapsed().as_secs_f64() * 1000.);
+        drop(cold);
+        let drives = game.chart_drives().unwrap();
+        let snapshot = CachedChart { stamp: stamp.clone(), catalog, drives };
+        snapshot.save(cache, || true);
+        println!(
+            "cold_with_profiles_cache_ms={:.2} cache_bytes={}",
+            start.elapsed().as_secs_f64() * 1000.,
+            path.metadata().unwrap().len()
+        );
+        drop(snapshot);
+        drop(game);
+        let start = Instant::now();
+        let mut a = Atlas::new(CachedChart::load(cache, &stamp).unwrap().0);
+        frame(&mut a);
+        println!("warm_overview_ms={:.2}", start.elapsed().as_secs_f64() * 1000.);
+        std::fs::remove_file(path).unwrap();
+        a.surfaces.archive = Some(file);
+        for id in ["Stanton1", "Nyx1", "Stanton1"] {
+            let i = a.logged(id).unwrap();
+            let start = Instant::now();
+            a.choose(i, true, 0.);
+            a.turn(0.);
+            frame(&mut a);
+            a.surfaces.wait_for_upload();
+            let freed = frame(&mut a);
+            assert!(a.surfaces.loaded(&a.objects[i].name));
+            println!("target={id} load_ms={:.2} freed={freed}", start.elapsed().as_secs_f64() * 1000.);
+            for mode in ["idle", "rotate", "zoom"] {
+                let mut times = Vec::new();
+                for n in 0..60 {
+                    let start = Instant::now();
+                    match mode {
+                        "rotate" => a.turn(0.012),
+                        "zoom" => a.camera.zoom(Vec2::ZERO, if n < 30 { 2. } else { -2. }),
+                        _ => {}
+                    }
+                    frame(&mut a);
+                    times.push(start.elapsed().as_micros());
+                }
+                times.sort_unstable();
+                println!("{id} {mode} p50_us={} p95_us={} max_us={}", times[30], times[56], times[59]);
+            }
+        }
+        let start = Instant::now();
+        drop(a);
+        let mut delta = ctx.run_ui(Default::default(), |_| {}).textures_delta;
+        assert!(!delta.free.is_empty());
+        println!("cleanup_us={} freed={}", start.elapsed().as_micros(), delta.free.len());
+        delta.clear();
     }
 
     #[test]

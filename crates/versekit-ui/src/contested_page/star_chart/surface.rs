@@ -18,6 +18,8 @@
 use super::*;
 use std::{io::Read, sync::Arc};
 
+pub(super) mod live;
+
 const RGB: usize = 2048 * 1024 * 3;
 const HEIGHT: usize = 256 * 128;
 
@@ -50,6 +52,7 @@ fn read(name: &str) -> Option<Surface> {
 
 #[derive(Default)]
 pub(super) struct Cache {
+    pub(super) archive: Option<String>,
     pending: Option<(String, Receiver<Option<Surface>>)>,
     absent: BTreeSet<String>,
     ready: Option<(String, Globe)>,
@@ -64,6 +67,22 @@ struct Globe {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(super) fn wait_for_upload(&mut self) {
+        if let Some((name, rx)) = self.pending.take() {
+            let result = rx.recv_timeout(Duration::from_secs(90)).unwrap();
+            assert!(result.is_some(), "no surface for {name}");
+            let (send, recv) = mpsc::channel();
+            send.send(result).unwrap();
+            self.pending = Some((name, recv));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn loaded(&self, name: &str) -> bool {
+        self.ready.as_ref().is_some_and(|(key, _)| key == name)
+    }
+
     pub(super) fn missing(&self, name: &str) -> bool {
         self.absent.contains(name)
     }
@@ -72,6 +91,7 @@ impl Cache {
         &mut self,
         p: &egui::Painter,
         name: &str,
+        class: &str,
         cam: &Camera,
         center: egui::Pos2,
         radius: f32,
@@ -107,10 +127,12 @@ impl Cache {
             let (tx, rx) = mpsc::channel();
             let ctx = p.ctx().clone();
             let key = name.to_owned();
+            let class = class.to_owned();
+            let archive = self.archive.clone();
             if std::thread::Builder::new()
                 .name("chart-surface".into())
                 .spawn_with_language(move || {
-                    let _ = tx.send(read(&key));
+                    let _ = tx.send(live::load(&class, archive.as_deref()).or_else(|| read(&key)));
                     ctx.request_repaint();
                 })
                 .is_ok()
@@ -154,7 +176,7 @@ impl Globe {
                     let ix = (u * 256.) as usize % 256;
                     let iy = ((v * 128.) as usize).min(127);
                     // Relative relief only. Keep the navigational radius unchanged.
-                    let h = 1. + 0.004 * f32::from(self.heights[iy * 256 + ix]) / 255.;
+                    let h = 1. + 0.006 * f32::from(self.heights[iy * 256 + ix]) / 255.;
                     self.grid.push(([x * r * h, y * r * h, z * h], egui::pos2(u, v)));
                 }
             }
@@ -175,7 +197,12 @@ impl Globe {
             let n = vec2(x * c - y * s, -(t * b + z * a));
             let depth = z * b - t * a;
             let light = (0.68 * depth - 0.48 * n.x - 0.49 * n.y).clamp(0., 1.);
-            let color = Color32::from_gray((115. + 140. * light) as u8);
+            let ix = (uv.x * 256.) as usize % 256;
+            let iy = ((uv.y * 128.) as usize).min(127);
+            let height = |x: usize, y: usize| f32::from(self.heights[y * 256 + x]);
+            let slope = height((ix + 255) % 256, iy) - height((ix + 1) % 256, iy) + height(ix, iy.saturating_sub(1))
+                - height(ix, (iy + 1).min(127));
+            let color = Color32::from_gray((115. + 140. * light + (slope * 0.48).clamp(-40., 40.)) as u8);
             mesh.vertices.push(egui::epaint::Vertex { pos: center + n * radius, uv, color });
         }
         // Orthographic front faces only. Duplicate UV seam, shared grid everywhere else.
@@ -244,7 +271,7 @@ fn star_chart_surface_rejects_late_uploads_and_remembers_misses() {
             }))
             .unwrap();
             cache.pending = Some((key.into(), rx));
-            assert!(cache.paint(ui.painter(), "A", &Camera::default(), egui::pos2(50., 50.), 80.));
+            assert!(cache.paint(ui.painter(), "A", "A", &Camera::default(), egui::pos2(50., 50.), 80.));
             cache.ready.as_ref().unwrap().1.texture.id()
         };
         let id = receive("A", true);
