@@ -26,7 +26,7 @@ use versekit_core::{browser, edition, hobosec};
 use crate::widgets::{self, Button, ButtonKind};
 
 enum ResultOf {
-    Check(Result<Option<Release>, ReleaseError>),
+    Check(Result<Option<Box<Release>>, ReleaseError>),
     Prepare(Result<(), ReleaseError>),
 }
 
@@ -65,7 +65,7 @@ impl State {
             self.enabled = true;
             self.startup_notice = self.notice.take();
             if let Some(check) = check {
-                self.start(ctx, move || ResultOf::Check(check()));
+                self.start(ctx, move || ResultOf::Check(check().map(|offer| offer.map(Box::new))));
             }
         }
     }
@@ -86,7 +86,7 @@ impl State {
         let error = match result {
             ResultOf::Check(Ok(offer)) => {
                 self.notice = offer.is_none().then(|| "h_update_current".to_owned());
-                self.offer = offer;
+                self.offer = offer.map(|release| *release);
                 return;
             }
             ResultOf::Prepare(Ok(())) => {
@@ -130,7 +130,7 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
         ui.add_enabled_ui(state.pending.is_none(), |ui| {
             if ui.add(Button::new(&t("h_update_check"), ButtonKind::Normal, scheme)).clicked() {
                 state.offer = None;
-                state.start(ui.ctx(), || ResultOf::Check(releases::check()));
+                state.start(ui.ctx(), || ResultOf::Check(releases::check().map(|offer| offer.map(Box::new))));
             }
             if let Some(release) = &state.offer {
                 ui.label(tf("h_update_available", &[("version", Arg::from(release.version()))]));

@@ -43,7 +43,7 @@ impl std::fmt::Debug for Channel {
 #[serde(deny_unknown_fields)]
 struct Metrics {
     #[serde(skip_serializing_if = "Option::is_none")]
-    armor: Option<[Option<String>; 6]>,
+    armor: Option<Box<[Option<String>; 6]>>,
     character: Option<String>,
     health: Option<u8>,
     seat: Option<String>,
