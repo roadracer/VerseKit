@@ -64,6 +64,13 @@ pub enum Slot {
 
 const SLOTS: usize = 10;
 
+/// Party armor v1 wire order. No weapons, item numbers or belt hook.
+pub const ARMOR: [Slot; 6] = [Slot::Suit, Slot::Torso, Slot::Arms, Slot::Legs, Slot::Helmet, Slot::Backpack];
+
+pub fn armor_class(class: &str) -> bool {
+    (1..=96).contains(&class.len()) && class.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
 impl Slot {
     fn of(port: &str) -> Option<Slot> {
         Some(match port {
@@ -102,6 +109,11 @@ impl Outfit {
 
     pub fn class(&self, slot: Slot) -> Option<&str> {
         self.0[slot as usize].as_ref().map(|(class, _)| class.as_str())
+    }
+
+    /// A snapshot replaces all six slots, including those just emptied.
+    pub fn party_armor(&self) -> [Option<&str>; 6] {
+        ARMOR.map(|slot| self.class(slot).filter(|class| armor_class(class)))
     }
 
     /// Does the log tell of nothing worn?
@@ -266,6 +278,19 @@ impl Kit {
             .filter(|(same, ..)| *same >= 2)
             .max()
             .map(|(.., model)| model.as_str())
+    }
+
+    /// Never substitute a similar class or an item from another slot for a party member.
+    pub fn fleet_outfit(&self, reported: &Outfit) -> Outfit {
+        let mut worn = Outfit::default();
+        for slot in ARMOR {
+            if let Some(class) = reported.class(slot)
+                && self.worn.get(class).is_some_and(|(kind, _)| kind == kind_of(slot))
+            {
+                worn.0[slot as usize] = Some((class.to_owned(), String::new()));
+            }
+        }
+        worn
     }
 
     /// Exact class or unique model name without the manufacturer's prefix.
@@ -439,6 +464,33 @@ mod tests {
             }"#,
         )
         .expect("a table")
+    }
+
+    #[test]
+    fn party_armor_excludes_weapons_item_numbers_and_removed_gear() {
+        let mut worn = after(&[
+            ("Armor_Helmet_01", 123, "Armor_Helmet"),
+            ("rifle", 456, "wep_stocked_2"),
+            ("pack", 789, "backpack"),
+        ]);
+        assert_eq!(worn.party_armor(), [None, None, None, None, Some("armor_helmet_01"), Some("pack")]);
+        worn.take_line(&line("Armor_Helmet_01", 123, "helmethook_attach"));
+        assert_eq!(worn.party_armor(), [None, None, None, None, None, Some("pack")]);
+        worn.clear();
+        assert_eq!(worn.party_armor(), [None; 6]);
+        assert_eq!(Outfit::of(&[(Slot::Torso, "../log")]).party_armor(), [None; 6]);
+        assert_eq!(kit().fleet_ship("AEGS_Gladius_Collector_New"), None);
+    }
+
+    #[test]
+    fn fleet_outfit_only_uses_exact_armor_for_each_slot() {
+        let worn = kit().fleet_outfit(&Outfit::of(&[
+            (Slot::Torso, "cds_armor_heavy_core_01_01_01"),
+            (Slot::Legs, "cds_armor_heavy_legs_99"),
+            (Slot::Arms, "behr_rifle_01"),
+            (Slot::BackRight, "behr_rifle_01"),
+        ]));
+        assert_eq!(worn, Outfit::of(&[(Slot::Torso, "cds_armor_heavy_core_01_01_01")]));
     }
 
     #[test]

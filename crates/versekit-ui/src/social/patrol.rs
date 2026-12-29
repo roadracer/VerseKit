@@ -270,7 +270,15 @@ impl Operations {
             } else {
                 None
             };
-            crate::desk::fleet_picture(ui, Rect::from_center_size(c, dim), id, class, theme, damage);
+            crate::desk::fleet_picture(
+                ui,
+                Rect::from_center_size(c, dim),
+                id,
+                class,
+                &super::fleet::member_outfit(Some(m)),
+                theme,
+                damage,
+            );
             let text = ui.visuals().strong_text_color();
             label(ui, pos2(c.x, r.top() + 10.0), txt(seat, "name"), text, 14.0);
             let status = if !flag(seat, "online") && (!training || m.is_null()) {

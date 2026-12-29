@@ -58,12 +58,16 @@ pub(crate) fn fleet_picture(
     rect: egui::Rect,
     object: &str,
     name: Option<&str>,
+    outfit: &versekit_core::outfit::Outfit,
     theme: &str,
     damage: Option<FleetDamage>,
 ) {
     let size = rect.size();
     let ctx = ui.ctx();
-    let key = format!("fleet:{}", name.unwrap_or("fps"));
+    let key = match name {
+        Some(class) => format!("fleet:ship:{class}"),
+        None => format!("fleet:fps:{outfit:?}"),
+    };
     let pixels = (size * ctx.pixels_per_point()).ceil();
     let pixels = [pixels.x as u32, pixels.y as u32];
     let texture_key = format!(
@@ -107,7 +111,7 @@ pub(crate) fn fleet_picture(
     let pilot = name.is_none();
     let model = match name {
         Some(name) => solid::fleet_ship(ctx, &key, name),
-        None => solid::pilot(ctx, &Default::default()),
+        None => solid::fleet_pilot(ctx, &key, outfit),
     };
     if let draw::Model::Ready(half) = model {
         let rot = if pilot {

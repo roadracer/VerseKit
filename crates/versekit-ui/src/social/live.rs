@@ -65,6 +65,7 @@ pub(super) struct Live {
     trace: std::cell::RefCell<Trace>,
     grant: Option<String>,
     granted_location: bool,
+    armor_v1: bool,
     server_clock: Option<(u64, Instant)>,
     alerts_since: Option<Instant>,
     pending: Option<(Instant, Receiver<Result<Value, OrgError>>)>,
@@ -95,6 +96,7 @@ impl Live {
     }
 
     pub(super) fn receive(&mut self, reply: &Value, sent: Instant, instant: Instant) {
+        self.armor_v1 = reply["armor_v1"] == true;
         let trace = self.trace.get_mut();
         let absent = reply["absent"].as_object();
         for id in self.members.keys() {
@@ -181,7 +183,7 @@ impl Live {
             (Some(location), Some(grant)) if self.granted_location == location => {
                 let sampled = self.sampled(instant);
                 let since = self.alerts_since.get_or_insert(instant);
-                let metrics = board.party_metrics(ctx, location, since);
+                let metrics = board.party_metrics(ctx, location, self.armor_v1, since);
                 record(Event::Sender((!metrics.is_null()).then(|| fields(&metrics))));
                 json!({"op":"publish","grant":grant,"sampled":sampled,"metrics":metrics})
             }
@@ -201,6 +203,17 @@ impl Live {
 mod tests {
     use super::*;
     use crate::telemetry_board::TelemetryBoard;
+
+    #[test]
+    fn party_armor_requires_current_server_support() {
+        let mut live = Live::default();
+        let now = Instant::now();
+        assert!(!live.armor_v1);
+        live.receive(&json!({"armor_v1":true}), now, now);
+        assert!(live.armor_v1);
+        live.receive(&json!({"members":{}}), now, now);
+        assert!(!live.armor_v1);
+    }
 
     #[test]
     fn party_row_uses_the_sample_selected_before_expiry() {
@@ -250,7 +263,7 @@ mod tests {
     fn sample_readers_never_supply_group_metrics_even_when_location_is_requested() {
         let ctx = egui::Context::default();
         for mut board in [TelemetryBoard::sample(), TelemetryBoard::sample_waiting()] {
-            assert!(board.party_metrics(&ctx, true, &mut Instant::now()).is_null());
+            assert!(board.party_metrics(&ctx, true, true, &mut Instant::now()).is_null());
         }
         assert_eq!(crate::social::Operations::default().permission(true), Some(true));
     }

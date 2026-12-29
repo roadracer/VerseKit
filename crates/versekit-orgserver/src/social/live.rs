@@ -42,6 +42,8 @@ impl std::fmt::Debug for Channel {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Metrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    armor: Option<[Option<String>; 6]>,
     character: Option<String>,
     health: Option<u8>,
     seat: Option<String>,
@@ -64,6 +66,13 @@ impl Metrics {
     fn valid(&self) -> bool {
         let vehicle_alarm = [self.hit, self.missile, self.radar].contains(&Some(true));
         (!vehicle_alarm || matches!(self.seat.as_deref(), Some("ship" | "vehicle" | "turret")))
+            && self.armor.as_ref().is_none_or(|slots| {
+                self.seat.as_deref() == Some("foot")
+                    && slots.iter().flatten().all(|class| {
+                        (1..=96).contains(&class.len())
+                            && class.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                    })
+            })
             && (self.injured != Some(true) || self.health.is_some())
             && self
                 .ship
@@ -178,7 +187,10 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
         .collect();
     let absent: BTreeMap<_, _> =
         room.members.iter().filter_map(|(id, seat)| seat.live.absence.map(|(_, reason)| (id, reason))).collect();
-    Response::json(200, &json!({"grant":grant,"location":location,"members":members,"server_time":now,"absent":absent}))
+    Response::json(
+        200,
+        &json!({"armor_v1":true,"grant":grant,"location":location,"members":members,"server_time":now,"absent":absent}),
+    )
 }
 
 #[cfg(test)]
@@ -191,7 +203,13 @@ mod tests {
         assert!(valid(json!({"ship":"Cutter","hull":0})));
         assert!(valid(json!({"seat":"ship","health":84,"hit":true,"missile":true,"radar":true,"injured":true})));
         assert!(valid(json!({"seat":"foot","health":90,"injured":true})));
+        assert!(valid(json!({"seat":"foot","armor":[null,"cds_core_01",null,null,null,null]})));
         for data in [
+            json!({"seat":"foot","armor":[null]}),
+            json!({"seat":"ship","armor":[null,"core",null,null,null,null]}),
+            json!({"seat":"foot","armor":[null,"../log",null,null,null,null]}),
+            json!({"seat":"foot","armor":[null,"a".repeat(97),null,null,null,null]}),
+            json!({"seat":"foot","armor":{"unknown":"class"}}),
             json!({"seat":"foot","missile":true}),
             json!({"seat":"foot","radar":true}),
             json!({"hit":true}),

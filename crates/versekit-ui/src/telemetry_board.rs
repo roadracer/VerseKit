@@ -296,7 +296,13 @@ impl TelemetryBoard {
     }
 
     /// Only the real SDK reader can supply values for a voluntary group share.
-    pub(crate) fn party_metrics(&mut self, ctx: &egui::Context, place: bool, since: &mut Instant) -> serde_json::Value {
+    pub(crate) fn party_metrics(
+        &mut self,
+        ctx: &egui::Context,
+        place: bool,
+        armor_v1: bool,
+        since: &mut Instant,
+    ) -> serde_json::Value {
         use serde_json::{Value as Json, json};
         if !self.saves || !self.desk.party_live_allowed() {
             return Json::Null;
@@ -333,6 +339,14 @@ impl TelemetryBoard {
             "shields":aboard.then(||percent("schilde")).flatten(),
             "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
             "place":if place {text("ort")} else {None}});
+        if foot && armor_v1 && self.body_read {
+            self.outfit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
+            let outfit = self.outfit.lock().unwrap_or_else(PoisonError::into_inner);
+            let slots = outfit.party_armor();
+            if slots.iter().any(Option::is_some) {
+                metrics["armor"] = json!(slots);
+            }
+        }
         let alerts = state.take_party_vehicle_alerts(since, now);
         if aboard {
             for (key, active) in ["hit", "missile", "radar"].into_iter().zip(alerts) {
@@ -920,11 +934,13 @@ fn read_injuries(
             let (Some(body), Some(outfit)) = (body.upgrade(), outfit.upgrade()) else { return };
             let Some(log) = paths.game_log(None) else {
                 tail = None;
+                outfit.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 *log_shard.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 continue;
             };
             // Another game folder chosen: its log is followed from its end.
             if tail.as_ref().is_none_or(|(path, _)| *path != log) {
+                outfit.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 let mut from_now = Tail::new(&log);
                 from_now.lines();
                 // Joining may predate opening HoboKit. Scan once off the UI thread, then reuse the existing tail.
@@ -940,8 +956,7 @@ fn read_injuries(
                 body.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 tail = Some((log.clone(), from_now));
             }
-            // The party only tails new injury notifications. Loading the
-            // outfit from earlier lines belongs to the local biometrics UI.
+            // Load once when local biometrics or an enabled party share needs the outfit.
             if !outfit_loaded && outfit_requested.load(std::sync::atomic::Ordering::Relaxed) {
                 let mut worn = Outfit::default();
                 worn.take_log(std::path::Path::new(&log));

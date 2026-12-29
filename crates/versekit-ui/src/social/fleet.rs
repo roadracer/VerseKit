@@ -18,6 +18,8 @@
 use super::{Operations, Ui, Value, flag, list, live::Live, metrics_line, model_name, readings, role, txt};
 use versekit_core::language::{Arg, t, tf};
 
+use versekit_core::outfit::{ARMOR, Outfit, armor_class};
+
 struct Vessel<'a> {
     key: String,
     class: &'a str,
@@ -39,20 +41,34 @@ fn vessels<'a>(room: &'a Value, live: &'a Live, demo: bool) -> Vec<Vessel<'a>> {
     let metrics = |s: &Value| member_reading(live, room, s, demo);
     let mut result = Vec::new();
     for (id, model) in room["ships"].as_object().into_iter().flatten() {
-        let crew: Vec<_> = members
+        let mut crew: Vec<_> = members
             .iter()
             .filter(|s| s["ship"].as_str() == Some(id.as_str()) && metrics(s).is_none_or(|m| m["seat"] != "foot"))
             .collect();
         let pilot = crew.iter().copied().filter_map(metrics).find(|m| m["role"] == "pilot").or_else(|| {
             crew.iter().copied().find_map(|s| metrics(s).filter(|m| m["role"].is_null() && txt(s, "role") == "pilot"))
         });
-        let class = pilot.and_then(|m| m["ship"].as_str()).or_else(|| model.as_str()).unwrap_or_default();
-        result.push(Vessel { key: format!("room:{id}"), class, crew, pilot });
+        let mut reports = crew.iter().copied().filter_map(metrics).filter_map(|m| m["ship"].as_str());
+        let consensus = reports.next().filter(|first| reports.all(|other| other.eq_ignore_ascii_case(first)));
+        let class = pilot.and_then(|m| m["ship"].as_str()).or(consensus).or_else(|| model.as_str()).unwrap_or_default();
+        // A manual assignment can outlive a transfer to another ship.
+        let original = crew.len();
+        crew.retain(|member| {
+            metrics(member).and_then(|m| m["ship"].as_str()).is_none_or(|s| s.eq_ignore_ascii_case(class))
+        });
+        if original == 0 || !crew.is_empty() {
+            result.push(Vessel { key: format!("room:{id}"), class, crew, pilot });
+        }
     }
-    for member in members.iter().filter(|m| !m["ship"].is_string()) {
+    for member in members {
+        if result.iter().any(|v| v.crew.iter().any(|s| s["id"] == member["id"])) {
+            continue;
+        }
         if let Some(pilot) = metrics(member)
             && pilot["seat"] != "foot"
-            && pilot["role"] == "pilot"
+            && (pilot["role"] == "pilot"
+                || member["ship"].is_string()
+                || matches!(pilot["seat"].as_str(), Some("ship" | "vehicle" | "turret")))
             && let Some(class) = pilot["ship"].as_str()
         {
             result.push(Vessel {
@@ -75,7 +91,23 @@ fn live_place(metrics: Option<&Value>) -> Option<&str> {
     metrics?.get("place")?.as_str().filter(|p| !p.is_empty())
 }
 
+pub(super) fn member_outfit(metrics: Option<&Value>) -> Outfit {
+    let Some(slots) = metrics.filter(|m| m["seat"] == "foot").and_then(|m| m["armor"].as_array()) else {
+        return Outfit::default();
+    };
+    if slots.len() != ARMOR.len() {
+        return Outfit::default();
+    }
+    let classes: Vec<_> = ARMOR
+        .into_iter()
+        .zip(slots)
+        .filter_map(|(slot, class)| Some((slot, class.as_str().filter(|s| armor_class(s))?)))
+        .collect();
+    Outfit::of(&classes)
+}
+
 struct Object<'a> {
+    outfit: Outfit,
     key: String,
     class: Option<&'a str>,
     title: String,
@@ -109,6 +141,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
             }
             Object {
                 key: v.key.clone(),
+                outfit: Outfit::default(),
                 class: Some(v.class),
                 title: model_name(v.class),
                 crew: crew.join(", "),
@@ -127,6 +160,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
         alerts.include(reading);
         objects.push(Object {
             key: format!("member:{}", txt(m, "id")),
+            outfit: member_outfit(reading),
             class: None,
             title: name(m, reading).to_owned(),
             crew: member_status(m, reading, None),
@@ -636,7 +670,7 @@ impl Operations {
                     );
                 }
             }
-            for (i, Object { key, class, title, crew, place, alerts, note }) in objects.iter().enumerate() {
+            for (i, Object { key, class, title, crew, place, alerts, note, outfit }) in objects.iter().enumerate() {
                 let mut slot = layout.slot(i, area.min);
                 let mut scale = 1.0;
                 let mut picture = layout.picture_size();
@@ -688,7 +722,7 @@ impl Operations {
                 } else {
                     None
                 };
-                crate::desk::fleet_picture(ui, pic, key, *class, theme, damage);
+                crate::desk::fleet_picture(ui, pic, key, *class, outfit, theme, damage);
                 if alerts.count() > 0 {
                     if !reduced && self.scene_frame.is_none() {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
@@ -923,6 +957,52 @@ mod tests {
         );
         assert!(ships.iter().all(|v| v.crew.is_empty()));
         set_thread_language(Choice::Auto);
+    }
+
+    #[test]
+    fn fleet_live_classes_override_assignments_and_follow_transfers() {
+        let mut room = json!({"ships":{"s":"Old"},"members":[
+            {"id":"a","ship":"s"},{"id":"b","ship":"s"},{"id":"c"}],"preview_metrics":{
+            "a":{"seat":"turret","ship":"AEGS_Gladius"},
+            "c":{"seat":"vehicle","ship":"TMBL_Cyclone"}}});
+        let live = Live::default();
+        let ships = vessels(&room, &live, true);
+        assert_eq!(ships[0].class, "AEGS_Gladius");
+        assert_eq!(ships[0].crew.len(), 2);
+        assert_eq!(ships[1].class, "TMBL_Cyclone");
+        room["preview_metrics"]["b"] = json!({"role":"pilot","seat":"ship","ship":"DRAK_Cutter"});
+        let ships = vessels(&room, &live, true);
+        assert_eq!(ships[0].class, "DRAK_Cutter");
+        assert_eq!(ships[0].crew.len(), 1);
+        assert_eq!(ships[1].class, "AEGS_Gladius");
+        assert_eq!(ships[1].crew[0]["id"], "a");
+    }
+
+    #[test]
+    fn fleet_armor_follows_each_member_until_removed_or_expired() {
+        use versekit_core::outfit::Slot;
+        let mut live = Live::default();
+        let now = std::time::Instant::now();
+        let room = json!({"members":[{"id":"a"},{"id":"b"},{"id":"old"}]});
+        for (helmet, ttl) in [(Some("visor_a"), 8), (Some("visor_b"), 8), (None, 8), (Some("visor_c"), 0)] {
+            let mut a = json!({"seat":"foot"});
+            if helmet.is_some() {
+                a["armor"] = json!([null, null, null, null, helmet, null]);
+            }
+            live.receive(
+                &json!({"members":{
+                    "a":{"remaining":ttl,"metrics":a},
+                    "b":{"remaining":8,"metrics":{"seat":"foot","armor":[null,"core",null,null,null,null]}},
+                    "old":{"remaining":8,"metrics":{"seat":"foot"}}
+                }}),
+                now,
+                now,
+            );
+            let scene = scene_objects(&[], &room, &live, false);
+            assert_eq!(scene[0].outfit.class(Slot::Helmet), helmet.filter(|_| ttl > 0));
+            assert_eq!(scene[1].outfit.class(Slot::Torso), Some("core"));
+            assert!(scene[2].outfit.is_empty());
+        }
     }
 
     #[test]

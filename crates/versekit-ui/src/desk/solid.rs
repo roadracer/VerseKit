@@ -484,7 +484,10 @@ fn coming(model: Model) -> Model {
 
 /// The model of the ship `class`; read when it is asked for the first time.
 pub fn ship(ctx: &Context, class: &str) -> Model {
-    load_ship(ctx, class, None)
+    load_model(ctx, class, false, || {
+        let class = class.to_owned();
+        reading(ctx, move || Read::ship(Kit::load()?.ship(&class)?))
+    })
 }
 
 pub(super) enum FleetTexture {
@@ -538,13 +541,26 @@ pub(super) fn fleet_missing(key: &str) {
 }
 
 pub(super) fn fleet_ship(ctx: &Context, key: &str, name: &str) -> Model {
-    load_ship(ctx, key, Some(name))
+    load_model(ctx, key, true, || {
+        let name = name.to_owned();
+        reading(ctx, move || Read::ship(Kit::load()?.fleet_ship(&name)?))
+    })
 }
 
-fn load_ship(ctx: &Context, class: &str, exact: Option<&str>) -> Model {
+pub(super) fn fleet_pilot(ctx: &Context, key: &str, outfit: &Outfit) -> Model {
+    load_model(ctx, key, true, || {
+        let outfit = outfit.clone();
+        reading(ctx, move || {
+            let kit = Kit::load()?;
+            Read::pilot(&kit.models(&kit.fleet_outfit(&outfit)))
+        })
+    })
+}
+
+fn load_model(ctx: &Context, class: &str, fleet: bool, load: impl FnOnce() -> Option<Receiver<Option<Read>>>) -> Model {
     STAGE.with_borrow_mut(|stage| {
         let Some(stage) = stage else { return Model::Missing };
-        if exact.is_some() {
+        if fleet {
             stage.refresh_models();
         } else {
             stage.look_for_models(ctx);
@@ -556,12 +572,7 @@ fn load_ship(ctx: &Context, class: &str, exact: Option<&str>) -> Model {
             {
                 stage.ships.remove(&old);
             }
-            let wanted = exact.unwrap_or(class).to_owned();
-            let fleet = exact.is_some();
-            let coming = reading(ctx, move || {
-                let kit = Kit::load()?;
-                Read::ship(if fleet { kit.fleet_ship(&wanted)? } else { kit.ship(&wanted)? })
-            });
+            let coming = load();
             let place = coming.map_or(Place::Missing, Place::Reading);
             stage.ships.insert(class.into(), Kept { place, used: now });
         }
@@ -821,7 +832,11 @@ impl Stage {
         if pixels.iter().any(|side| *side == 0 || *side > limit) {
             return None;
         }
-        let place = if solid.pilot { self.pilot.as_ref() } else { self.ships.get(class).map(|kept| &kept.place) };
+        let place = if solid.pilot && !class.starts_with("fleet:fps:") {
+            self.pilot.as_ref()
+        } else {
+            self.ships.get(class).map(|kept| &kept.place)
+        };
         let Some(Place::Ready(thing)) = place else { return None };
         // What the shader reads, for a part lifted by `lift`, and its lines or its faces.
         let scene = |lift: f64, lines: bool, warn: bool| -> Vec<f32> {
