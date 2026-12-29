@@ -30,6 +30,9 @@ use versekit_core::window_signal::{self, Role};
 use versekit_core::{font_size, screen, theme, writeguard};
 use versekit_ui::sample::{MainSignals, SamplePage};
 
+#[cfg(unix)]
+static CLOSED_BY_PLAYER: AtomicBool = AtomicBool::new(false);
+
 /// The options of a window of the program, centered, with the icon of the program, drawn by
 /// [`versekit_ui::renderer`] (DX12 on Windows), on the window system [`screen::backend`] chooses: winit takes
 /// Wayland wherever it is there, X11 is asked for by name, as for the overlay.
@@ -278,6 +281,8 @@ impl eframe::App for MainWindow {
                         .any(|other| other != self.hwnd && window_signal::is_shown(other))
             },
             || {
+                #[cfg(unix)]
+                CLOSED_BY_PLAYER.store(true, Ordering::Relaxed);
                 if let Some(hwnd) = window_signal::find(Role::Overlay) {
                     window_signal::close_window(hwnd);
                 }
@@ -709,6 +714,14 @@ pub fn run(args: &[String], ready: impl FnOnce() -> bool) -> eframe::Result {
     versekit_core::late_write::finish(versekit_core::late_write::FINISH_WAIT);
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     crate::updates::appimage::finish();
+    // The parent can still follow a normal close if its socket was lost.
+    #[cfg(unix)]
+    if ended.is_ok()
+        && CLOSED_BY_PLAYER.load(Ordering::Relaxed)
+        && args.iter().any(|arg| arg == versekit_overlay::SUPERVISED_MAIN)
+    {
+        std::process::exit(versekit_overlay::MAIN_CLOSED);
+    }
     ended
 }
 

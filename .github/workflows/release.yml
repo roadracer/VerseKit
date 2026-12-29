@@ -286,6 +286,12 @@ jobs:
             *)         bash packaging/appimage.sh --pack ;;
           esac
 
+      - name: Закрытие окна AppImage с доступным и потерянным сокетом оверлея
+        timeout-minutes: 4
+        run: |
+          apt-get install -y -qq --no-install-recommends python3-xlib
+          xvfb-run -a /usr/bin/python3 .github/scripts/appimage_close.py dist/VerseKit-x86_64.AppImage
+
       - name: Проверка подписи, отката и перезапуска AppImage HoboKit
         if: startsWith(env.TAG, 'hobokit-')
         shell: bash

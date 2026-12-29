@@ -100,6 +100,12 @@ use versekit_core::paths::{Host, Paths};
 use versekit_core::window_signal::{self, Role, Signal};
 use versekit_core::{font_size, language, theme, trail, writeguard};
 
+/// Private exit status of an overlay-owned main window closed by the player.
+#[cfg(unix)]
+pub const MAIN_CLOSED: i32 = 42;
+#[cfg(unix)]
+pub const SUPERVISED_MAIN: &str = "--overlay-child";
+
 /// Set by [`ask_to_quit`]; the overlay ends at its next frame.
 static QUIT_ASKED: AtomicBool = AtomicBool::new(false);
 /// Set when the player ended the overlay (its button, „Quit“ at the icon), not the program itself (an update handed

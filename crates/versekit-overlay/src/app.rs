@@ -1920,13 +1920,16 @@ impl OverlayApp {
                 }
             }
         }
-        // An update was handed over: the program ends as the player would end it, so that its file can be replaced.
+        self.take_quit(ctx);
+        self.take_told();
+        self.deliver_notices();
+    }
+
+    fn take_quit(&mut self, ctx: &egui::Context) {
         if crate::QUIT_ASKED.swap(false, Ordering::Relaxed) && self.args.probe.is_none() {
             self.ended_by_program = true;
             self.act(ctx, Action::Quit);
         }
-        self.take_told();
-        self.deliver_notices();
     }
 
     /// Takes over what the thread of the updates told: the version on offer and sentences for the status line.
@@ -2508,6 +2511,11 @@ impl OverlayApp {
         self.pending_page =
             (page && self.counter.as_deref() != Some("seite_vergessen")).then(|| (signal, Instant::now()));
         // Started a moment ago, still running and not yet marked: a second click starts no second one.
+        #[cfg(unix)]
+        if self.supervised_main() && self.main_child.is_some() {
+            // Keep the handle until logic has consumed its exit status.
+            return;
+        }
         let running = self.main_child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         if running && (cfg!(windows) || self.started_main.is_some_and(|t| t.elapsed() < MAIN_STARTING)) {
             return;
@@ -4003,7 +4011,36 @@ fn to_points(r: Rect, ppp: f32) -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(r.x as f32, r.y as f32) / ppp, egui::vec2(r.w as f32, r.h as f32) / ppp)
 }
 
+#[cfg(unix)]
+impl OverlayApp {
+    fn supervised_main(&self) -> bool {
+        self.args.main_args.iter().any(|arg| arg == crate::SUPERVISED_MAIN)
+    }
+}
+
 impl eframe::App for OverlayApp {
+    // Hidden overlays may receive no UI frames. Handle shutdown and reap
+    // the child here even when there is nothing to paint.
+    #[cfg(unix)]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(child) = self.main_child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => ctx.request_repaint_after(Duration::from_millis(500)),
+                Ok(Some(status)) => {
+                    self.main_child = None;
+                    if status.code() == Some(crate::MAIN_CLOSED) && self.supervised_main() {
+                        crate::ask_to_quit();
+                    }
+                }
+                Err(error) => {
+                    self.main_child = None;
+                    versekit_core::errors::record("overlay.hauptfenster", &error);
+                }
+            }
+        }
+        self.take_quit(ctx);
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }

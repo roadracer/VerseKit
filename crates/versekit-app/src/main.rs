@@ -405,6 +405,8 @@ fn main() -> eframe::Result {
     {
         overlay.main_program = Some(own);
         overlay.main_args = main_window_args(overlay.data.as_deref());
+        #[cfg(unix)]
+        overlay.main_args.push(versekit_overlay::SUPERVISED_MAIN.into());
     }
     // The overlay owns the single check even when no main window is wanted.
     let _release = if own_run && !upstream_updates && startup_release::supported() {
