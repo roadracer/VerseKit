@@ -38,6 +38,7 @@ p4kx-archive = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 p4kx-cryxml = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 p4kx-dataforge = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 p4kx-export = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
+p4kx-extraction = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 p4kx-localization = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 p4kx-testkit = { git = "https://github.com/p4kx-org/p4kx.git", tag = "v0.4.2" }
 raw-window-handle = "0.6"

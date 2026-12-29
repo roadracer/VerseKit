@@ -487,15 +487,25 @@ impl GameData {
     /// # Errors
     /// Returns an error if the ship catalog or DataForge cannot be read.
     pub fn chart_drives(&self) -> Result<std::collections::HashMap<String, (f64, f64)>, Error> {
-        let bytes = self.catalog_of("entities/spaceships")?;
-        let catalog = serde_json::from_slice(&bytes).map_err(|source| Error::Slots { source: Box::new(source) })?;
-        let mut slots = ship_slots::Catalogs::default();
-        slots.add(&catalog);
-        let ships = slots.fitted();
-        drop((slots, catalog, bytes));
-        let data = self.dataforge_bytes()?;
-        let forge = DataForge::open(&data)
-            .map_err(|source| Error::DataForge { entry: DATAFORGE_ENTRIES[0].to_owned(), source: Box::new(source) })?;
+        if let Some(entry) = p4kx_extraction::DataForgeEntry::locate(&self.archive)
+            && entry.is_encrypted()
+        {
+            return Err(Error::Encrypted { entry: entry.path().to_owned() });
+        }
+        let failure = |source| Error::Contracts { source: Box::new(source) };
+        let entry = p4kx_extraction::DataForgeEntry::read(&self.archive)
+            .map_err(|source| failure(p4kx_export::CatalogError::Load(source)))?;
+        let filter = p4kx_export::Filter::new("entities/spaceships");
+        let options = p4kx_export::CatalogOptions {
+            filter: Some(&filter),
+            ..p4kx_export::CatalogOptions::new(std::time::SystemTime::UNIX_EPOCH)
+        };
+        let catalog = p4kx_export::build_catalog_from(&self.archive, &entry, &options).map_err(failure)?;
+        let ships = ship_slots::chart_ships(&catalog.into_parts().0)
+            .map_err(|source| Error::Slots { source: Box::new(source) })?;
+        let forge = entry
+            .open()
+            .map_err(|source| Error::DataForge { entry: entry.path().to_owned(), source: Box::new(source) })?;
         Ok(tech_values::chart_drives(&forge, &ships))
     }
 

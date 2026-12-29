@@ -168,6 +168,57 @@ const KIND_BY_NAME: [(&str, &str); 18] = [
     ("turret", "Turret"),
 ];
 
+/// Keep only factory part IDs while the chart still holds the DataForge in memory.
+pub(crate) fn chart_ships(bytes: &[u8]) -> Result<Vec<crate::tech_values::Ship>, serde_json::Error> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Catalog {
+        ships: Vec<Hull>,
+        loadouts: Vec<Loadout>,
+    }
+    #[derive(Deserialize)]
+    struct Hull {
+        guid: String,
+        playability: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Loadout {
+        entity_guid: String,
+        ports: Vec<Port>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Port {
+        item_guid: Option<String>,
+        docked_vehicle: Option<bool>,
+        ports: Option<Vec<Port>>,
+    }
+    fn collect(ports: Vec<Port>, parts: &mut Vec<String>) {
+        for port in ports {
+            if port.docked_vehicle == Some(true) {
+                continue;
+            }
+            parts.extend(port.item_guid);
+            collect(port.ports.unwrap_or_default(), parts);
+        }
+    }
+
+    let catalog: Catalog = serde_json::from_slice(bytes)?;
+    let mut loadouts: HashMap<_, _> = catalog.loadouts.into_iter().map(|l| (l.entity_guid, l.ports)).collect();
+    Ok(catalog
+        .ships
+        .into_iter()
+        .filter(|ship| ship.playability == "player")
+        .map(|ship| {
+            let mut parts = Vec::new();
+            collect(loadouts.remove(&ship.guid).unwrap_or_default(), &mut parts);
+            crate::tech_values::Ship { guid: ship.guid, parts }
+        })
+        .collect())
+}
+
 /// What one catalog of p4kx holds that is needed here; several catalogs (one per filter) go into one.
 #[derive(Default)]
 pub struct Catalogs {
@@ -852,6 +903,24 @@ mod tests {
     use super::*;
     use versekit_core::erkul_slots::{ErkulParts, hardpoints};
     use versekit_core::ships::{ErkulShips, ShipId};
+
+    #[test]
+    fn chart_counts_nested_tanks_but_excludes_the_docked_ships_drive() {
+        let ships = chart_ships(
+            br#"{
+                "ships":[{"guid":"carrier","playability":"player"},{"guid":"npc","playability":"npc"}],
+                "loadouts":[{"entityGuid":"carrier","ports":[
+                    {"itemGuid":"drive"},
+                    {"ports":[{"itemGuid":"tank"},{"itemGuid":"tank"}]},
+                    {"dockedVehicle":true,"itemGuid":"snub","ports":[{"itemGuid":"other-drive"}]}
+                ]}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(ships.len(), 1);
+        assert_eq!(ships[0].guid, "carrier");
+        assert_eq!(ships[0].parts, ["drive", "tank", "tank"]);
+    }
 
     #[test]
     fn a_part_without_an_english_text_is_named_by_its_german_one_else_by_its_class_as_words() {

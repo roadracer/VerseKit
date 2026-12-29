@@ -4947,6 +4947,7 @@ dependencies = [
  "p4kx-cryxml",
  "p4kx-dataforge",
  "p4kx-export",
+ "p4kx-extraction",
  "p4kx-localization",
  "p4kx-testkit",
  "serde",
