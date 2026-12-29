@@ -155,6 +155,8 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
     ui.heading(t("h_update_history"));
     ui.strong(edition::HOBOKIT_PRODUCT_VERSION);
     ui.label(t("h_update_changes"));
+    ui.strong("1.0.0");
+    ui.label(t("h_update_1_0_0"));
     for (revision, key) in [
         (13, "h_update_r13"),
         (12, "h_update_r12"),

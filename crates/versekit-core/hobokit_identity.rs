@@ -16,11 +16,11 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 pub const HOBOKIT_NAME: &str = "HoboKit";
-pub const HOBOKIT_PRODUCT_VERSION: &str = "1.0.0";
+pub const HOBOKIT_PRODUCT_VERSION: &str = "1.0.1";
 
 pub fn hobokit_version() -> String {
     if cfg!(feature = "test-build") { format!("{HOBOKIT_PRODUCT_VERSION}-dev") } else { HOBOKIT_PRODUCT_VERSION.into() }
 }
 
 // Together with the workspace version, orders signed updates and Windows installations.
-pub const HOBOKIT_REVISION: u32 = 14;
+pub const HOBOKIT_REVISION: u32 = 15;

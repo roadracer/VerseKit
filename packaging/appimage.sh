@@ -10,7 +10,7 @@
 #   --tools   install the build tools and Rust (fixed version) into the container
 #   --build   build the program (cargo build --release --locked)
 #   --pack    pack target/release/versekit into dist/VerseKit-x86_64.AppImage
-#   --pack-hobokit    use the HoboKit desktop entry with the same installed paths
+#   --pack-hobokit    use the HoboKit desktop entry and process name
 #   --all     the three in this order
 #
 # AppImageTool and its runtime are fetched in fixed versions and checked against the checksums below before
@@ -96,15 +96,17 @@ pack() {
     work="$(mktemp -d)"
     appdir="$work/VerseKit.AppDir"
     mkdir -p "$appdir/usr/bin" "$(dirname "$OUT")"
-    install -m 755 "$binary" "$appdir/usr/bin/versekit"
+    local program="${2:-versekit}"
+    install -m 755 "$binary" "$appdir/usr/bin/$program"
     # The release profile writes file and line tables for the Windows symbol file; in the ELF they would only double
     # the download. The function names stay, so a backtrace still names them.
-    strip --strip-debug "$appdir/usr/bin/versekit"
-    ls -l "$binary" "$appdir/usr/bin/versekit"
+    strip --strip-debug "$appdir/usr/bin/$program"
+    ls -l "$binary" "$appdir/usr/bin/$program"
     bundle_libraries "$appdir/usr/lib"
     install -m 644 assets/icon.png "$appdir/versekit.png"
     install -m 644 "$desktop_file" "$appdir/versekit.desktop"
-    install -m 755 packaging/AppRun "$appdir/AppRun"
+    sed "s|usr/bin/versekit|usr/bin/$program|" packaging/AppRun > "$appdir/AppRun"
+    chmod 755 "$appdir/AppRun"
     (
         cd "$work"
         fetch_checked "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage" \
@@ -124,7 +126,7 @@ case "${1:-}" in
     --tools) tools ;;
     --build) build ;;
     --pack) pack ;;
-    --pack-hobokit) pack packaging/hobokit.desktop ;;
+    --pack-hobokit) pack packaging/hobokit.desktop HoboKit ;;
     --all) tools && build && pack ;;
     *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

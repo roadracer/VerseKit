@@ -26,8 +26,8 @@ use serde::Deserialize;
 use crate::{edition, hobosec, paths::Host, zip};
 
 const KEY: &[u8; 65] = include_bytes!("../hobokit-release-p256.pub");
-const MANIFEST: &str = "hobokit-update.json";
-const LINUX_MANIFEST: &str = "hobokit-update-linux.json";
+const MANIFEST: &str = "hobokit-product.json";
+const LINUX_MANIFEST: &str = "hobokit-product-linux.json";
 const WINDOWS: &str = "windows-x64.zip";
 const LINUX: &str = "linux-x86_64.AppImage";
 const LATEST: &str = "https://github.com/roadracer/VerseKit/releases/latest/download";
@@ -60,13 +60,14 @@ struct Manifest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     manifest: Manifest,
+    product: Option<String>,
     encoded: Vec<u8>,
     signature: [u8; 64],
 }
 
 impl Release {
     pub fn version(&self) -> String {
-        format!("{} r{}", self.manifest.version, self.manifest.revision)
+        self.product.clone().unwrap_or_else(edition::hobokit_version)
     }
 
     fn number(&self) -> Result<([u16; 3], u32), ReleaseError> {
@@ -108,14 +109,22 @@ pub fn verify(encoded: Vec<u8>, sig: &[u8]) -> Result<Option<Release>, ReleaseEr
 fn verify_with_key(encoded: Vec<u8>, sig: &[u8], key: &[u8], platform: &str) -> Result<Option<Release>, ReleaseError> {
     let release = signed(encoded, sig, key, platform)?;
     let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
-    Ok((release.number()? > (current, edition::HOBOKIT_REVISION)).then_some(release))
+    let product = release.product.as_deref().and_then(version).ok_or(ReleaseError::Invalid)?;
+    let installed = version(edition::HOBOKIT_PRODUCT_VERSION).ok_or(ReleaseError::Invalid)?;
+    Ok((release.number()? > (current, edition::HOBOKIT_REVISION) && product > installed).then_some(release))
 }
 
 /// The release this running program came from, by the signed bytes its update left; any other one is refused.
 fn verify_running(encoded: Vec<u8>, sig: &[u8], key: &[u8]) -> Result<Release, ReleaseError> {
     let release = signed(encoded, sig, key, WINDOWS)?;
     let current = version(edition::VERSION).ok_or(ReleaseError::Invalid)?;
-    if release.number()? == (current, edition::HOBOKIT_REVISION) { Ok(release) } else { Err(ReleaseError::Invalid) }
+    // Older launchers leave the original technical manifest beside the staged ZIP.
+    if release.number()? != (current, edition::HOBOKIT_REVISION)
+        || release.product.as_deref().is_some_and(|value| value != edition::HOBOKIT_PRODUCT_VERSION)
+    {
+        return Err(ReleaseError::Invalid);
+    }
+    Ok(release)
 }
 
 fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8], platform: &str) -> Result<Release, ReleaseError> {
@@ -128,14 +137,24 @@ fn signed(encoded: Vec<u8>, sig: &[u8], key: &[u8], platform: &str) -> Result<Re
     let manifest: Manifest = serde_json::from_slice(&encoded).map_err(|_| ReleaseError::Invalid)?;
     if version(&manifest.version).is_none()
         || tag_parts(&manifest.tag) != Some((&manifest.version, manifest.revision))
-        || manifest.asset != format!("HoboKit-{}-r{}-{platform}", manifest.version, manifest.revision)
         || !(1..=ARCHIVE_LIMIT).contains(&manifest.size)
         || manifest.sha256.len() != 64
         || !manifest.sha256.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
     {
         return Err(ReleaseError::Invalid);
     }
-    Ok(Release { manifest, encoded, signature: sig.try_into().expect("checked signature length") })
+    let product = if manifest.asset == format!("HoboKit-{}-r{}-{platform}", manifest.version, manifest.revision) {
+        None
+    } else {
+        let value = manifest
+            .asset
+            .strip_prefix("HoboKit-")
+            .and_then(|name| name.strip_suffix(&format!("-{platform}")))
+            .filter(|value| version(value).is_some())
+            .ok_or(ReleaseError::Invalid)?;
+        Some(value.to_owned())
+    };
+    Ok(Release { manifest, product, encoded, signature: sig.try_into().expect("checked signature length") })
 }
 
 /// The place a release of the fork sends to for `file`: the release `known` accepts, or the store behind it.
@@ -213,7 +232,8 @@ pub fn check() -> Result<Option<Release>, ReleaseError> {
     }
     let agent = hobosec::webpki_agent(Duration::from_secs(20), true);
     let file = if cfg!(target_os = "linux") { LINUX_MANIFEST } else { MANIFEST };
-    let Some(encoded) = get(&agent, LATEST, file, MANIFEST_LIMIT, file == MANIFEST)? else { return Ok(None) };
+    // Earlier releases have no product manifest on either platform.
+    let Some(encoded) = get(&agent, LATEST, file, MANIFEST_LIMIT, true)? else { return Ok(None) };
     let sig = get(&agent, LATEST, &format!("{file}.sig"), 64, false)?.ok_or(ReleaseError::Network)?;
     verify(encoded, &sig)
 }
@@ -338,10 +358,51 @@ mod tests {
             "tag": format!("hobokit-{version}-r{revision}"),
             "version": version,
             "revision": revision,
-            "asset": format!("HoboKit-{version}-r{revision}-windows-x64.zip"),
+            "asset": "HoboKit-65535.0.0-windows-x64.zip",
             "size": zip.len(),
             "sha256": sha256(zip),
         })
+    }
+
+    #[test]
+    fn windows_handover_accepts_both_signed_names_for_the_running_build() {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let bytes = archive("HoboKit/licenses/example.txt");
+        let mut data = manifest(&bytes);
+        let base = edition::VERSION;
+        let revision = edition::HOBOKIT_REVISION;
+        data["tag"] = json!(format!("hobokit-{base}-r{revision}"));
+        data["revision"] = json!(revision);
+        for (stem, valid) in [
+            (format!("{base}-r{revision}"), true),
+            (edition::HOBOKIT_PRODUCT_VERSION.to_owned(), true),
+            ("0.1.0".to_owned(), false),
+        ] {
+            data["asset"] = json!(format!("HoboKit-{stem}-{WINDOWS}"));
+            let encoded = data.to_string().into_bytes();
+            let sig = pair.sign(&rng, &encoded).unwrap();
+            let result = companions_with_key(encoded, sig.as_ref(), &bytes, pair.public_key().as_ref());
+            assert_eq!(result.is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn product_and_technical_versions_must_both_advance() {
+        let mut data = manifest(b"package");
+        let revision = edition::HOBOKIT_REVISION + 5;
+        let base = edition::VERSION;
+        data["revision"] = json!(revision);
+        data["tag"] = json!(format!("hobokit-{base}-r{revision}"));
+        let release = signed_manifest(data.to_string().into_bytes()).unwrap().unwrap();
+        assert_eq!(release.version(), "65535.0.0");
+        for product in [edition::HOBOKIT_PRODUCT_VERSION, "0.9.9"] {
+            data["asset"] = json!(format!("HoboKit-{product}-{WINDOWS}"));
+            assert_eq!(signed_manifest(data.to_string().into_bytes()).unwrap(), None);
+        }
+        data["asset"] = json!(format!("HoboKit-{base}-r{revision}-{WINDOWS}"));
+        assert_eq!(signed_manifest(data.to_string().into_bytes()), Err(ReleaseError::Invalid));
     }
 
     #[test]
@@ -410,7 +471,6 @@ mod tests {
         let revision = edition::HOBOKIT_REVISION;
         current["tag"] = json!(format!("hobokit-{version}-r{revision}"));
         current["revision"] = json!(revision);
-        current["asset"] = json!(format!("HoboKit-{version}-r{revision}-windows-x64.zip"));
         assert_eq!(signed_manifest(current.to_string().into_bytes()).unwrap(), None);
     }
 

@@ -1,6 +1,7 @@
 # HoboKit release metadata. Run on the maintainer's Windows account, after packaging.
 param(
     [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][string]$ProductVersion,
     [Parameter(Mandatory)][string]$PublicKey
 )
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,8 @@ if ($file.Name -cnotmatch '^HoboKit-([0-9]+\.[0-9]+\.[0-9]+)-r([1-9][0-9]*)-wind
 }
 $version = $Matches[1]
 $revision = [int]$Matches[2]
+$tag = "hobokit-$version-r$revision"
+& "$PSScriptRoot/verify.ps1" -Unsigned -Tag $tag -Directory $file.DirectoryName -ProductVersion $ProductVersion
 $keyName = 'HoboKit.Release.P256.v1'
 $store = [System.Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
 $key = [System.Security.Cryptography.CngKey]::Open($keyName, $store)
@@ -21,7 +24,14 @@ try {
         throw 'Public key mismatch'
     }
     $linux = Get-Item -LiteralPath (Join-Path $file.DirectoryName "HoboKit-$version-r$revision-linux-x86_64.AppImage")
-    foreach ($asset in @($file, $linux)) {
+    $targets = [ordered]@{
+        'hobokit-update.json' = $file
+        'hobokit-update-linux.json' = $linux
+        'hobokit-product.json' = Get-Item -LiteralPath (Join-Path $file.DirectoryName "HoboKit-$ProductVersion-windows-x64.zip")
+        'hobokit-product-linux.json' = Get-Item -LiteralPath (Join-Path $file.DirectoryName "HoboKit-$ProductVersion-linux-x86_64.AppImage")
+    }
+    foreach ($name in $targets.Keys) {
+        $asset = $targets[$name]
         $digest = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $manifest = [ordered]@{
             tag = "hobokit-$version-r$revision"
@@ -35,7 +45,7 @@ try {
         $hash = [System.Security.Cryptography.HashAlgorithmName]::SHA256
         $sig = $signer.SignData($bytes, $hash)
         if ($sig.Length -ne 64 -or !$signer.VerifyData($bytes, $sig, $hash)) { throw 'Signature verification failed' }
-        $path = Join-Path $asset.DirectoryName $(if ($asset.Name -ceq $linux.Name) { 'hobokit-update-linux.json' } else { 'hobokit-update.json' })
+        $path = Join-Path $asset.DirectoryName $name
         [IO.File]::WriteAllBytes($path, $bytes)
         [IO.File]::WriteAllBytes("$path.sig", $sig)
         $manifest

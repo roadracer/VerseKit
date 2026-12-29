@@ -190,9 +190,11 @@ def verify(tag, commit, notes, binaries, assets, directory, *, signed):
         else:
             gh(*args)
     verification = Path(__file__).with_name("verify.ps1")
-    unsigned = [] if signed else ["-Unsigned"]
+    options = [] if signed else ["-Unsigned"]
+    if uses_product_packages(tag):
+        options += ["-ProductVersion", notes.partition("\n")[0].removeprefix("# HoboKit ")]
     subprocess.run(["pwsh", "-NoProfile", "-File", str(verification), "-Tag", tag,
-                    "-Directory", str(directory), *unsigned], check=True)
+                    "-Directory", str(directory), *options], check=True)
     check_remote_tag(tag, commit)
     if snapshot(tag, notes, assets) != before:
         raise ValueError("Draft changed during verification")
@@ -201,6 +203,22 @@ def verify(tag, commit, notes, binaries, assets, directory, *, signed):
         for name, invocations in attestations.items():
             if not isinstance(invocations, list) or invocation not in invocations:
                 raise ValueError(f"No verified attestation from the successful draft job attempt for {name}")
+
+
+def uses_product_packages(tag):
+    return not re.fullmatch(r"hobokit-5[.]13[.]3-r(?:[1-9]|1[0-4])", tag)
+
+
+def packages(slug, notes):
+    technical = f"HoboKit-{slug}"
+    if not uses_product_packages(f"hobokit-{slug}"):
+        return (f"{technical}-windows-x64.zip", f"{technical}-Setup.exe", f"{technical}-linux-x86_64.AppImage")
+    match = re.fullmatch(r"# HoboKit ([0-9]+\.[0-9]+\.[0-9]+)", notes.partition("\n")[0])
+    if not match:
+        raise ValueError("Missing product version")
+    public = f"HoboKit-{match[1]}"
+    return (f"{public}-windows-x64.zip", f"{public}-Setup.exe", f"{public}-linux-x86_64.AppImage",
+            f"{technical}-windows-x64.zip", f"{technical}-linux-x86_64.AppImage")
 
 
 def main():
@@ -227,10 +245,12 @@ def main():
         print(json.dumps(notes))
         return
     check_remote_tag(args.tag, args.commit)
-    stem = f"HoboKit-{slug}"
-    binaries = (f"{stem}-windows-x64.zip", f"{stem}-Setup.exe", f"{stem}-linux-x86_64.AppImage")
+    binaries = packages(slug, notes)
     legacy = (LEGACY_FILE,) if args.tag in LEGACY_TAGS else ()
     assets = (*binaries, *legacy, "SHA256SUMS.txt")
+    if args.tag == "hobokit-5.13.3-r14" and args.mode == "verify-final":
+        assets += ("HoboKit-1.0.0-windows-x64.zip", "HoboKit-1.0.0-Setup.exe",
+                   "HoboKit-1.0.0-linux-x86_64.AppImage", "SHA256SUMS-1.0.0.txt")
     if args.mode == "stage":
         stage(args.tag, args.directory, notes, assets)
     else:
@@ -238,6 +258,9 @@ def main():
         metadata = SIGNED_FILES
         if not re.fullmatch(r"5\.13\.3-r(?:[1-9]|1[0-3])", slug):
             metadata += ("hobokit-update-linux.json", "hobokit-update-linux.json.sig")
+        if uses_product_packages(args.tag):
+            metadata += ("hobokit-product.json", "hobokit-product.json.sig",
+                         "hobokit-product-linux.json", "hobokit-product-linux.json.sig")
         verify(args.tag, args.commit, notes, binaries, (*assets, *metadata) if signed else assets,
                args.directory, signed=signed)
     print(f"HoboKit draft {args.mode} succeeded for {args.tag} at {args.commit}")

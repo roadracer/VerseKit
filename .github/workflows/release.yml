@@ -309,20 +309,21 @@ jobs:
           [binary] = [v["executable"] for v in map(json.loads, sys.stdin)
                       if v.get("executable") and v["target"]["name"] == "versekit" and v["profile"]["test"]]
           print(binary)' < "$smoke/build.jsonl")"
-          install -D -m 755 "$binary" "$smoke/usr/bin/versekit"
+          install -D -m 755 "$binary" "$smoke/usr/bin/HoboKit"
           chown nobody "$smoke" "$smoke/tmp" "$smoke/verified"
           cd "$smoke"
           runuser -u nobody -- env -i PATH=/usr/bin:/bin HOME="$smoke" TMPDIR="$TMPDIR" \
             XDG_RUNTIME_DIR="$smoke" VERSEKIT_HOME="$smoke/profile" VERSEKIT_TESTUMGEBUNG="$smoke/machine" \
             HOBOKIT_SMOKE="$smoke" VERSEKIT_NO_NET=1 APPIMAGE_EXTRACT_AND_RUN=1 \
             APPIMAGE="$smoke/HoboKit.AppImage" APPDIR="$smoke" \
-            xvfb-run -a ./usr/bin/versekit install_verified_appimage_and_recover_after_timeout --ignored
+            xvfb-run -a ./usr/bin/HoboKit install_verified_appimage_and_recover_after_timeout --ignored
           cmp "$HOBOKIT_CANDIDATE" "$smoke/HoboKit.AppImage"
           test -x "$smoke"/HoboKit.AppImage.*.previous
 
       # The packed AppImage has to start where the keyboard libraries of the system are missing (the check of the
       # AppImage catalog runs so): they are removed here, after the build, and the AppImage brings its own.
       - name: Проверка запуска AppImage без системных библиотек клавиатуры
+        shell: bash
         run: |
           apt-get remove -y -qq libxkbcommon-x11-0 libxkbcommon0 libxcb-xkb1 > /dev/null
           if ldconfig -p | grep -E 'libxkbcommon(-x11)?\.so\.0|libxcb-xkb\.so\.1'; then
@@ -338,6 +339,17 @@ jobs:
             echo "the AppImage ended within ten seconds of its start" >&2
             exit 1
           fi
+          if [[ "$TAG" == hobokit-* ]]; then
+            found=false
+            for proc in /proc/[0-9]*; do
+              [[ "$(readlink "$proc/exe" || true)" == */usr/bin/HoboKit ]] || continue
+              [[ "$(cat "$proc/comm")" == HoboKit ]] || continue
+              grep -zFxq -- "$data" "$proc/cmdline" || continue
+              found=true
+              break
+            done
+            "$found" || { echo "HoboKit process not found" >&2; exit 1; }
+          fi
           kill "$started"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
@@ -349,7 +361,10 @@ jobs:
 
       - name: Переименование проверенного AppImage HoboKit
         if: startsWith(env.TAG, 'hobokit-')
-        run: mv -- dist/VerseKit-x86_64.AppImage "dist/HoboKit-${TAG#hobokit-}-linux-x86_64.AppImage"
+        run: |
+          product="$(python3 .github/scripts/version_pruefen.py "$TAG")"
+          mv -- dist/VerseKit-x86_64.AppImage "dist/HoboKit-$product-linux-x86_64.AppImage"
+          cp -- "dist/HoboKit-$product-linux-x86_64.AppImage" "dist/HoboKit-${TAG#hobokit-}-linux-x86_64.AppImage"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         if: startsWith(env.TAG, 'hobokit-')

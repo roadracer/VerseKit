@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory)][string]$Directory,
+    [string]$ProductVersion,
     [switch]$Unsigned,
     [switch]$WithoutLegacyR4
 )
@@ -14,6 +15,12 @@ $version = $Matches[1]
 $revision = [int]$Matches[2]
 $stem = "HoboKit-$version-r$revision"
 $files = @("$stem-windows-x64.zip", "$stem-Setup.exe", "$stem-linux-x86_64.AppImage")
+$modern = $Tag -cnotmatch '^hobokit-5\.13\.3-r(?:[1-9]|1[0-4])$'
+if ($modern) {
+    if ($ProductVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected product version required' }
+    $publicStem = "HoboKit-$ProductVersion"
+    $files = @("$publicStem-windows-x64.zip", "$publicStem-Setup.exe", "$publicStem-linux-x86_64.AppImage", $files[0], $files[2])
+}
 $directoryPath = (Resolve-Path -LiteralPath $Directory).Path
 if (!$WithoutLegacyR4 -and $Tag -cin @('hobokit-5.13.3-r2', 'hobokit-5.13.3-r3', 'hobokit-5.13.3-r4')) {
     $files += 'VerseKit-x86_64.AppImage'
@@ -28,6 +35,19 @@ $digests = foreach ($name in $files) {
 }
 $sums = (Get-Content -LiteralPath (Join-Path $directoryPath 'SHA256SUMS.txt')) -creplace '^([a-f0-9]{64}) \*', '$1  '
 if (($sums -join "`n") -cne ($digests -join "`n")) { throw 'Release checksum list differs' }
+if ($modern) {
+    if ($digests[0].Split(' ')[0] -cne $digests[3].Split(' ')[0] -or
+        $digests[2].Split(' ')[0] -cne $digests[4].Split(' ')[0]) { throw 'Compatibility copies differ' }
+} elseif (!$Unsigned -and $Tag -ceq 'hobokit-5.13.3-r14') {
+    $copies = foreach ($index in 0..2) {
+        $copyName = $files[$index].Replace($stem, 'HoboKit-1.0.0')
+        $hash = (Get-FileHash -LiteralPath (Join-Path $directoryPath $copyName)).Hash.ToLowerInvariant()
+        if ($hash -cne $digests[$index].Split(' ')[0]) { throw "Different release copy: $copyName" }
+        "$hash  $copyName"
+    }
+    $publicSums = Get-Content -LiteralPath (Join-Path $directoryPath 'SHA256SUMS-1.0.0.txt')
+    if (($publicSums -join "`n") -cne ($copies -join "`n")) { throw 'Product checksum list differs' }
+}
 if ($Unsigned) { $digests; return }
 
 $publicFile = Join-Path $directoryPath 'hobokit-release-p256.pub'
@@ -38,6 +58,10 @@ if ($public.Length -ne 65 -or $public[0] -ne 4 -or (Get-FileHash -LiteralPath $p
 }
 $platforms = @{ 'hobokit-update.json' = 0 }
 if ($version -cne '5.13.3' -or $revision -ge 14) { $platforms['hobokit-update-linux.json'] = 2 }
+if ($modern) {
+    $platforms = @{ 'hobokit-update.json' = 3; 'hobokit-update-linux.json' = 4
+                    'hobokit-product.json' = 0; 'hobokit-product-linux.json' = 2 }
+}
 foreach ($name in $platforms.Keys) {
     $index = $platforms[$name]
     $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $directoryPath $name))

@@ -7,6 +7,7 @@ gehört zur Version `5.0.0-rc1`.
 Aufruf:  python3 .github/scripts/version_pruefen.py v5.0.0
          python3 .github/scripts/version_pruefen.py --nur-version
 """
+from pathlib import Path
 import re
 import sys
 
@@ -37,6 +38,27 @@ def main():
             with open(f'hobokit/releases/{tag[8:]}.md', encoding='utf-8') as notes:
                 if not product or notes.readline().rstrip('\n') != f'# HoboKit {product.group(1)}':
                     print('::error::HoboKit release heading must match HOBOKIT_PRODUCT_VERSION.')
+                    return 1
+            fields = product.group(1).split('.')
+            if any(len(x) > 5 or int(x) > 65535 or str(int(x)) != x for x in fields):
+                print('::error::Invalid HoboKit product version for the updater.')
+                return 1
+            if int(revision.group(1)) > 65535:
+                print('::error::HoboKit revision exceeds the Windows file version limit.')
+                return 1
+            current = tuple(map(int, fields))
+            technical = (*map(int, code.split('.')), int(revision.group(1)))
+            for path in Path('hobokit/releases').glob('*.md'):
+                if path.stem == tag[8:]:
+                    continue
+                previous = re.fullmatch(r'([0-9]+[.][0-9]+[.][0-9]+)-r([0-9]+)', path.stem)
+                if not previous:
+                    continue
+                with path.open(encoding='utf-8') as stream:
+                    heading = re.fullmatch(r'# HoboKit ([0-9]+[.][0-9]+[.][0-9]+)', stream.readline().strip())
+                if heading and (current <= tuple(map(int, heading[1].split('.')))
+                                or technical <= (*map(int, previous[1].split('.')), int(previous[2]))):
+                    print(f'::error::Product and technical versions must both advance beyond {path.name}.')
                     return 1
             print(product.group(1))
             return 0

@@ -45,7 +45,7 @@ fn target() -> Option<std::path::PathBuf> {
         && path.canonicalize().ok()? == path
         && name.starts_with("HoboKit")
         && name.ends_with(".AppImage")
-        && std::env::current_exe().ok()? == mount.join("usr/bin/versekit").canonicalize().ok()?)
+        && std::env::current_exe().ok()? == mount.join("usr/bin/HoboKit").canonicalize().ok()?)
     .then_some(path)
 }
 

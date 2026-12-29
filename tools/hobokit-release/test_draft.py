@@ -352,5 +352,27 @@ class DraftTests(unittest.TestCase):
         self.assertFalse(self.directory.exists())
 
 
+class ProductPackages(unittest.TestCase):
+    def test_product_and_compatibility_copies_must_match_even_with_updated_sums(self):
+        names = draft.packages("5.13.3-r17", "# HoboKit 1.2.0\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name, content in zip(names, (b"zip", b"setup", b"linux", b"zip", b"linux")):
+                (directory / name).write_bytes(content)
+            for altered in (False, True):
+                if altered:
+                    (directory / "HoboKit-5.13.3-r17-linux-x86_64.AppImage").write_bytes(b"other")
+                sums = "".join(f"{draft.sha256(directory / name)}  {name}\n" for name in names)
+                (directory / "SHA256SUMS.txt").write_bytes(sums.encode())
+                result = subprocess.run(["pwsh", "-NoProfile", "-File", str(Path(draft.__file__).with_name("verify.ps1")),
+                                         "-Unsigned", "-Tag", "hobokit-5.13.3-r17", "-ProductVersion", "1.2.0",
+                                         "-Directory", tmp], capture_output=True)
+                if altered:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Compatibility copies differ", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

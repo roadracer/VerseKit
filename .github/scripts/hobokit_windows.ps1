@@ -5,9 +5,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 if ($Tag -cnotmatch '^hobokit-(\d+\.\d+\.\d+)-r([1-9]\d*)$') { throw 'Invalid HoboKit tag' }
 $version = $Matches[1]
 $revision = $Matches[2]
-$stem = "HoboKit-$version-r$revision"
 $fileVersion = "$version.$revision"
 $displayVersion = python .github/scripts/version_pruefen.py $Tag
+$stem = "HoboKit-$displayVersion"
 
 $bin = (Resolve-Path -LiteralPath 'target/release').Path
 $exe = Get-Item -LiteralPath (Join-Path $bin 'versekit.exe')
@@ -77,3 +77,5 @@ try {
     $env:TEMP = $testWindowsTemp
     $env:TMP = $testWindowsTmp
 }
+
+Copy-Item -LiteralPath $archive -Destination "$dist/HoboKit-$version-r$revision-windows-x64.zip"
