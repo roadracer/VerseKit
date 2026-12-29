@@ -385,3 +385,8 @@ ov_ga_mfd_ifcs_k
 tm_seite_max
 tm_preset_kabine
 ov_ga_mobiglas_k
+# German and English use the same object names and SCU notation.
+s_atlas_planet
+s_atlas_station
+s_atlas_scu
+s_atlas_scu_small
