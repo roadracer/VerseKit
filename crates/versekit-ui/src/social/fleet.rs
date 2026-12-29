@@ -107,6 +107,7 @@ pub(super) fn member_outfit(metrics: Option<&Value>) -> Outfit {
 }
 
 struct Object<'a> {
+    quantum: bool,
     outfit: Outfit,
     key: String,
     class: Option<&'a str>,
@@ -125,9 +126,11 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
             let mut places = Vec::new();
             let mut alerts = Alerts::default();
             let mut notes = Vec::new();
+            let mut quantum = false;
             for s in &v.crew {
                 let m = member_reading(live, room, s, demo);
                 let who = name(s, m);
+                quantum |= in_quantum(m);
                 crew.push(who);
                 if let Some(place) = live_place(m) {
                     places.push(if v.crew.len() == 1 { place.to_owned() } else { format!("{who} · {place}") });
@@ -140,6 +143,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
                 }
             }
             Object {
+                quantum,
                 key: v.key.clone(),
                 outfit: Outfit::default(),
                 class: Some(v.class),
@@ -160,6 +164,7 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
         alerts.include(reading);
         objects.push(Object {
             key: format!("member:{}", txt(m, "id")),
+            quantum: in_quantum(reading),
             outfit: member_outfit(reading),
             class: None,
             title: name(m, reading).to_owned(),
@@ -176,6 +181,10 @@ fn scene_objects<'a>(ships: &[Vessel<'a>], room: &'a Value, live: &'a Live, demo
     objects
 }
 
+fn in_quantum(m: Option<&Value>) -> bool {
+    m.is_some_and(|m| m["quantum"] == true && matches!(m["seat"].as_str(), Some("ship" | "turret")))
+}
+
 fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> String {
     if m.is_none() && !flag(member, "online") {
         return t("hk_party_no_contact");
@@ -187,6 +196,8 @@ fn member_status(member: &Value, m: Option<&Value>, class: Option<&str>) -> Stri
     let foot = seat == Some("foot");
     if foot {
         "FPS".into()
+    } else if in_quantum(m) {
+        t("hk_party_quantum")
     } else if seat == Some("turret") || m.is_some_and(|m| m["role"] == "gunner") {
         t("hk_party_turret")
     } else if let Some(class) = m.and_then(|m| m["ship"].as_str()).or(class) {
@@ -372,7 +383,7 @@ impl Formation {
     }
 }
 
-fn caption(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
+pub(super) fn caption(ui: &Ui, rect: egui::Rect, text: &str, color: egui::Color32) {
     let mut job =
         egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::TextStyle::Small.resolve(ui.style()), color);
     job.wrap.max_width = rect.width().max(1.0);
@@ -599,6 +610,7 @@ impl Operations {
                 if let Some(class) = obj.class {
                     m["ship"] = serde_json::json!(class);
                 }
+                m["quantum"] = serde_json::json!(obj.quantum);
                 m["place"] = serde_json::json!(obj.place);
                 for ((key, _, _), active) in ALARMS.iter().zip(obj.alerts.0) {
                     m[*key] = serde_json::json!(active);
@@ -670,7 +682,9 @@ impl Operations {
                     );
                 }
             }
-            for (i, Object { key, class, title, crew, place, alerts, note, outfit }) in objects.iter().enumerate() {
+            for (i, Object { key, class, title, crew, place, alerts, note, outfit, quantum }) in
+                objects.iter().enumerate()
+            {
                 let mut slot = layout.slot(i, area.min);
                 let mut scale = 1.0;
                 let mut picture = layout.picture_size();
@@ -736,7 +750,11 @@ impl Operations {
                     )
                 };
                 let color = if *key == self.fleet_ship { tint } else { ui.visuals().strong_text_color() };
-                caption(ui, label(0.0), title, color);
+                if *quantum && class.is_some() {
+                    caption(ui, label(0.0), &format!("{} · {title}", t("hk_party_quantum")), color);
+                } else {
+                    caption(ui, label(0.0), title, color);
+                }
                 caption(ui, label(15.0), crew, ui.visuals().weak_text_color());
                 if !place.is_empty() {
                     caption(ui, label(30.0), place, ui.visuals().text_color());
@@ -785,6 +803,28 @@ impl Operations {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn fleet_quantum_follows_crew_reports_and_expires_with_the_snapshot() {
+        let now = std::time::Instant::now();
+        let mut live = Live::default();
+        let room = json!({"ships":{"s":"DRAK_Cutter"},"members":[
+            {"id":"p","ship":"s","role":"pilot"},{"id":"g","ship":"s","role":"gunner"}]});
+        for (remaining, travel, expected) in [(8, true, true), (8, false, false), (0, true, false)] {
+            let mut m = json!({"seat":"turret","missile":true});
+            if travel {
+                m["quantum"] = json!(true);
+            }
+            live.receive(&json!({"members":{"g":{"remaining":remaining,"metrics":m}}}), now, now);
+            let ships = vessels(&room, &live, false);
+            let objects = scene_objects(&ships, &room, &live, false);
+            assert_eq!(objects[0].quantum, expected);
+            assert_eq!(objects[0].alerts.count(), usize::from(remaining > 0));
+            let status = member_status(&room["members"][1], live.metrics("g"), None);
+            assert_eq!(status == t("hk_party_quantum"), expected);
+        }
+        assert!(!in_quantum(Some(&json!({"seat":"foot","quantum":true}))));
+    }
+
     #[test]
     fn live_poll_overrides_old_presence_without_restoring_hidden_fields() {
         let now = std::time::Instant::now();

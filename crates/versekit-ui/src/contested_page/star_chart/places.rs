@@ -103,7 +103,7 @@ impl Atlas {
         self.update_results();
         let rows = if cluster { &self.nearby } else { &self.results };
         if rows.is_empty() {
-            ui.label(t("s_atlas_empty"));
+            ui.label(t(if query || cluster { "s_atlas_empty" } else { "s_atlas_no_sites" }));
             return;
         }
         let mut chosen = if query && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -111,7 +111,8 @@ impl Atlas {
         } else {
             None
         };
-        let row_height = (ui.text_style_height(&TextStyle::Body) * 2. + 10.).max(44.);
+        let row_height =
+            (ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Small) + 10.).max(44.);
         egui::ScrollArea::vertical()
             .id_salt(("atlas-places", &self.search_key, cluster))
             .max_height(max_height)
@@ -120,12 +121,37 @@ impl Atlas {
                     let i = rows[n];
                     let o = &self.objects[i];
                     let parent = o.parent.map_or(o.system.as_str(), |j| self.objects[j].name.as_str());
-                    let label = format!("{}\n{} · {}", o.name, parent, o.kind);
-                    let button = egui::Button::selectable(Some(i) == self.selected, label).truncate();
+                    let detail = format!("{} · {}", o.kind, parent);
+                    let selected = Some(i) == self.selected;
                     if ui
                         .push_id(i, |ui| {
-                            ui.add_sized([ui.available_width(), row_height], button)
-                                .on_hover_text(format!("{} · {} · {}", o.name, o.system, o.key))
+                            let button = egui::Button::selectable(selected, "");
+                            let response = ui.add_sized([ui.available_width(), row_height], button);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selected,
+                                    format!("{} · {}", o.name, detail),
+                                )
+                            });
+                            let line = |text: &str, style| {
+                                egui::WidgetText::from(text).into_galley(
+                                    ui,
+                                    Some(egui::TextWrapMode::Truncate),
+                                    (response.rect.width() - 16.).max(1.),
+                                    style,
+                                )
+                            };
+                            let name = line(&o.name, TextStyle::Body);
+                            let context = line(&detail, TextStyle::Small);
+                            let pos =
+                                response.rect.left_center() + vec2(8., -(name.size().y + context.size().y + 2.) / 2.);
+                            let second = pos + vec2(0., name.size().y + 2.);
+                            let painter = ui.painter_at(response.rect);
+                            painter.galley(pos, name, ui.visuals().text_color());
+                            painter.galley(second, context, ui.visuals().weak_text_color());
+                            response.on_hover_text(format!("{} · {} · {}", o.name, o.system, o.key))
                         })
                         .inner
                         .clicked()

@@ -301,6 +301,7 @@ impl TelemetryBoard {
         ctx: &egui::Context,
         place: bool,
         armor_v1: bool,
+        quantum_v1: bool,
         since: &mut Instant,
     ) -> serde_json::Value {
         use serde_json::{Value as Json, json};
@@ -339,6 +340,9 @@ impl TelemetryBoard {
             "shields":aboard.then(||percent("schilde")).flatten(),
             "hull":aboard.then(||percent("zustand")).flatten(),"speed":aboard.then(||number("tempo")).flatten().filter(|n| (0.0..=u32::MAX as f64).contains(n)).map(|n| n.round() as u32),
             "place":if place {text("ort")} else {None}});
+        if quantum_v1 && party_quantum(seat, state.read_key("quantum_status", now)) {
+            metrics["quantum"] = Json::Bool(true);
+        }
         if foot && armor_v1 && self.body_read {
             self.outfit_requested.store(true, std::sync::atomic::Ordering::Relaxed);
             let outfit = self.outfit.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1095,6 +1099,10 @@ pub(crate) fn ring(ui: &Ui, scheme: &Scheme, center: egui::Pos2, radius: f32, ga
             }
         }
     }
+}
+
+fn party_quantum(seat: Option<&str>, status: Option<Reading>) -> bool {
+    matches!(seat, Some("ship" | "turret")) && matches!(status, Some(Reading::Choice("tm_c_q_reise")))
 }
 
 fn party_text(key: &str, reading: Reading) -> Option<String> {

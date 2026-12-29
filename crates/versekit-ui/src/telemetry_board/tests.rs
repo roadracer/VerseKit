@@ -23,6 +23,20 @@ use versekit_core::pypath::Flavor;
 use super::*;
 
 #[test]
+fn party_quantum_only_reports_an_active_ship_trip() {
+    let travel = || Some(Reading::Choice("tm_c_q_reise"));
+    assert!(party_quantum(Some("ship"), travel()));
+    assert!(party_quantum(Some("turret"), travel()));
+    for seat in [None, Some("vehicle"), Some("foot")] {
+        assert!(!party_quantum(seat, travel()));
+    }
+    for key in ["tm_c_q_aus", "tm_c_q_bereit", "tm_c_q_ausrichten", "tm_c_q_abkuehlen"] {
+        assert!(!party_quantum(Some("ship"), Some(Reading::Choice(key))));
+    }
+    assert!(!party_quantum(Some("ship"), None));
+}
+
+#[test]
 fn party_location_checks_only_the_last_name() {
     let destination = "Lorville";
     let path = ["private parent ".repeat(20).as_str(), "Hurston", destination].join(" › ");

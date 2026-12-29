@@ -54,6 +54,8 @@ struct Metrics {
     speed: Option<u32>,
     place: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    quantum: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hit: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     missile: Option<bool>,
@@ -66,6 +68,7 @@ impl Metrics {
     fn valid(&self) -> bool {
         let vehicle_alarm = [self.hit, self.missile, self.radar].contains(&Some(true));
         (!vehicle_alarm || matches!(self.seat.as_deref(), Some("ship" | "vehicle" | "turret")))
+            && (self.quantum.is_none() || matches!(self.seat.as_deref(), Some("ship" | "turret")))
             && self.armor.as_ref().is_none_or(|slots| {
                 self.seat.as_deref() == Some("foot")
                     && slots.iter().flatten().all(|class| {
@@ -189,7 +192,8 @@ pub(crate) fn handle(server: &Server, state: &mut State, caller: &Caller, reques
         room.members.iter().filter_map(|(id, seat)| seat.live.absence.map(|(_, reason)| (id, reason))).collect();
     Response::json(
         200,
-        &json!({"armor_v1":true,"grant":grant,"location":location,"members":members,"server_time":now,"absent":absent}),
+        &json!({"armor_v1":true,"quantum_v1":true,"grant":grant,"location":location,
+            "members":members,"server_time":now,"absent":absent}),
     )
 }
 
@@ -204,7 +208,13 @@ mod tests {
         assert!(valid(json!({"seat":"ship","health":84,"hit":true,"missile":true,"radar":true,"injured":true})));
         assert!(valid(json!({"seat":"foot","health":90,"injured":true})));
         assert!(valid(json!({"seat":"foot","armor":[null,"cds_core_01",null,null,null,null]})));
+        assert!(valid(json!({"seat":"ship","quantum":true,"missile":true})));
+        assert!(valid(json!({"seat":"turret","quantum":true})));
         for data in [
+            json!({"quantum":true}),
+            json!({"seat":"foot","quantum":true}),
+            json!({"seat":"vehicle","quantum":true}),
+            json!({"seat":"ship","quantum":"destination"}),
             json!({"seat":"foot","armor":[null]}),
             json!({"seat":"ship","armor":[null,"core",null,null,null,null]}),
             json!({"seat":"foot","armor":[null,"../log",null,null,null,null]}),

@@ -81,14 +81,14 @@ struct CachedChart {
 const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
 
 impl CachedChart {
-    fn load(path: &str, stamp: &str) -> Option<CatalogData> {
+    fn load(path: &str, stamp: &str) -> Option<(CatalogData, Catalog)> {
         if std::fs::metadata(path).ok()?.len() > CACHE_LIMIT {
             return None;
         }
         Self::decode(&std::fs::read(path).ok()?, stamp)
     }
 
-    fn decode(bytes: &[u8], stamp: &str) -> Option<CatalogData> {
+    fn decode(bytes: &[u8], stamp: &str) -> Option<(CatalogData, Catalog)> {
         let saved: Self = serde_json::from_slice(bytes).ok()?;
         if saved.stamp != stamp {
             return None;
@@ -96,7 +96,7 @@ impl CachedChart {
         let mut data = index_catalog(&saved.catalog)?;
         data.stamp = Some(saved.stamp);
         data.drives = saved.drives;
-        Some(data)
+        Some((data, saved.catalog))
     }
 }
 
@@ -405,64 +405,29 @@ impl Chart {
                 use versekit_gamedata::quality_goods::archive_stamp;
                 let cache = paths.app_file("star-chart-v1.json");
                 let stamp = archive_stamp(file);
-                if let Some(mut data) = stamp.as_deref().and_then(|id| CachedChart::load(&cache, id)) {
+                let cached = stamp.as_deref().and_then(|id| CachedChart::load(&cache, id));
+                let loaded = if let Some((data, catalog)) = cached {
                     if !data.drives.is_empty() {
                         let _ = send.send(ReadEvent::Done(Some(data)));
                         ctx.request_repaint();
                         return;
                     }
-                    let (tx, rx) = mpsc::channel();
-                    data.pending = Some(rx);
-                    if send.send(ReadEvent::Done(Some(data))).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
-                    let ready = || {
-                        lifetime.upgrade()?;
-                        Some(archive_lock::archive_wait_reason(paths, file).is_none())
-                    };
-                    let game = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
+                    Some((None, catalog, data, stamp))
+                } else {
+                    let ready = || report_access(&send, archive_lock::archive_wait_reason(paths, file));
+                    versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
                         .ok()
-                        .flatten();
-                    if stamp != archive_stamp(file) {
-                        let _ = tx.send(None);
-                    } else if let Some(game) = game {
-                        let drives = game.chart_drives().unwrap_or_default();
-                        drop(game);
-                        let valid = stamp == archive_stamp(file);
-                        let _ = tx.send(valid.then(|| drives.clone()));
-                        if valid
-                            && !drives.is_empty()
-                            && let Ok(bytes) = std::fs::read(&cache)
-                            && bytes.len() as u64 <= CACHE_LIMIT
-                            && let Ok(mut saved) = serde_json::from_slice::<CachedChart>(&bytes)
-                            && Some(&saved.stamp) == stamp.as_ref()
-                        {
-                            saved.drives = drives;
-                            if let Ok(json) = serde_json::to_string(&saved)
-                                && json.len() as u64 <= CACHE_LIMIT
-                            {
-                                let _ = write_text_atomic(&cache, &json, Newline::Keep);
-                            }
-                        }
-                    }
-                    drop(tx);
-                    ctx.request_repaint();
-                    return;
-                }
-                let ready = || report_access(&send, archive_lock::archive_wait_reason(paths, file));
-                let loaded = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
-                    .ok()
-                    .flatten()
-                    .and_then(|game| {
-                        send.send(ReadEvent::Catalog).ok()?;
-                        let before = archive_stamp(file);
-                        let bytes = game.catalog_of("records/starmap/pu/").ok()?;
-                        send.send(ReadEvent::Parsing).ok()?;
-                        let catalog = serde_json::from_slice(&bytes).ok()?;
-                        let data = index_catalog(&catalog)?;
-                        Some((game, catalog, data, before))
-                    });
+                        .flatten()
+                        .and_then(|game| {
+                            send.send(ReadEvent::Catalog).ok()?;
+                            let before = archive_stamp(file);
+                            let bytes = game.catalog_of("records/starmap/pu/").ok()?;
+                            send.send(ReadEvent::Parsing).ok()?;
+                            let catalog = serde_json::from_slice(&bytes).ok()?;
+                            let data = index_catalog(&catalog)?;
+                            Some((Some(game), catalog, data, before))
+                        })
+                };
                 let Some((game, catalog, mut data, before)) = loaded else {
                     let _ = send.send(ReadEvent::Done(None));
                     ctx.request_repaint();
@@ -475,21 +440,36 @@ impl Chart {
                     return;
                 }
                 ctx.request_repaint();
-                let drives = if archive_lock::archive_wait_reason(paths, file).is_none() {
-                    game.chart_drives().unwrap_or_default()
-                } else {
-                    Drives::new()
+                // A game launch can block access between catalog and profile reads.
+                let ready = || {
+                    lifetime.upgrade()?;
+                    Some(archive_lock::archive_wait_reason(paths, file).is_none())
                 };
-                drop(game);
+                let game = game.filter(|_| ready() == Some(true)).or_else(|| {
+                    versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
+                        .ok()
+                        .flatten()
+                });
                 if before != archive_stamp(file) {
                     let _ = tx.send(None);
                     ctx.request_repaint();
-                } else {
-                    let _ = tx.send(Some(drives.clone()));
-                    ctx.request_repaint();
-                    if let Some(stamp) = before
-                        && let Ok(json) = serde_json::to_string(&CachedChart { stamp, catalog, drives })
-                        && json.len() as u64 <= CACHE_LIMIT
+                    return;
+                }
+                let drives = game.and_then(|game| game.chart_drives().ok()).unwrap_or_default();
+                let valid = before == archive_stamp(file);
+                let delivered = tx.send(valid.then(|| drives.clone())).is_ok();
+                ctx.request_repaint();
+                if delivered
+                    && valid
+                    && let Some(stamp) = before.clone()
+                    && let Ok(json) = serde_json::to_string(&CachedChart { stamp, catalog, drives })
+                    && json.len() as u64 <= CACHE_LIMIT
+                {
+                    // Serialize commits so an obsolete reader cannot finish after a newer write.
+                    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                    if let Ok(_guard) = WRITER.lock()
+                        && lifetime.upgrade().is_some()
+                        && archive_stamp(file) == before
                     {
                         let _ = write_text_atomic(&cache, &json, Newline::Keep);
                     }
@@ -544,6 +524,8 @@ struct Plan {
     missing: Option<(usize, usize)>,
 }
 
+type SearchKey = (String, Option<String>, Option<usize>, bool, bool);
+
 struct Atlas {
     range_gm: String,
     ship: Option<String>,
@@ -552,7 +534,7 @@ struct Atlas {
     pending: Option<Receiver<Option<Drives>>>,
     plan: Plan,
     nearby: Vec<usize>,
-    search_key: Option<(String, Option<String>, Option<usize>, bool, bool)>,
+    search_key: Option<SearchKey>,
     results: Vec<usize>,
     surfaces: surface::Cache,
     objects: Vec<Object>,
@@ -787,8 +769,8 @@ impl Atlas {
                 ui.checkbox(&mut self.route, t("s_atlas_route"));
             });
             if self.focus.is_some() {
-                for (caption, angle) in [("↶ 15°", -15_f64), ("↷ 15°", 15.)] {
-                    if ui.add_sized([78., 44.], egui::Button::new(caption)).clicked() {
+                for (caption, angle) in [("← 15°", -15_f64), ("15° →", 15.)] {
+                    if ui.add_sized([78., 44.], Button::new(caption, ButtonKind::Normal, current())).clicked() {
                         self.turn(angle.to_radians());
                     }
                 }
@@ -1464,7 +1446,7 @@ mod tests {
         let encoded = serde_json::to_vec(&CachedChart { stamp: "123:456".into(), catalog, drives }).unwrap();
         assert!(CachedChart::decode(&encoded, "123:457").is_none());
         assert!(CachedChart::decode(&encoded[..8], "123:456").is_none());
-        let data = CachedChart::decode(&encoded, "123:456").unwrap();
+        let (data, _) = CachedChart::decode(&encoded, "123:456").unwrap();
         assert_eq!(data.drives["ship"], (1., 0.02));
         assert_eq!(data.objects[0].pos, [1., 2., 3.]);
     }
@@ -1510,6 +1492,31 @@ mod tests {
         a.avoid.insert(path[1]);
         assert!(a.planned().is_empty());
         assert!(a.plan.qt_gm.is_none());
+    }
+
+    #[test]
+    fn star_chart_search_shows_name_and_parent_on_separate_lines() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut a = atlas();
+        a.query = "landing nyx".into();
+        let out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(240.);
+            a.places(ui, 300., 0.);
+        });
+        let position = |name: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(label) if label.galley.text() == name => Some(label.pos),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let name = position("Landing");
+        let detail = position(&format!("{} · Nyx I", a.objects[a.results[0]].kind));
+        assert_eq!(name.x, detail.x);
+        assert!(name.y < detail.y);
     }
 
     #[test]
@@ -1868,6 +1875,9 @@ mod tests {
             let nyx = a.logged("Nyx1").unwrap();
             a.choose(nyx, true, 0.);
             render(&mut a, "nyx-wide.png");
+            // Reproduce the stock Cutlass Black example without a live telemetry connection.
+            a.ship = Some("drak_cutlass_black".into());
+            a.drives.insert("drak_cutlass_black".into(), (4.6, 0.0109));
             a.start = Some(nyx);
             a.finish = a.objects.iter().position(|o| o.system == "stanton" && o.kind == "Planet");
             a.route = true;

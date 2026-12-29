@@ -290,7 +290,13 @@ impl Operations {
             } else {
                 class.map(model_name).unwrap_or_else(|| if m["seat"] == "foot" { "FPS".into() } else { "—".into() })
             };
-            label(ui, pos2(c.x, r.bottom() - 21.0), &status, text, 12.0);
+            let at = pos2(c.x, r.bottom() - 21.0);
+            if flag(m, "quantum") {
+                let line = Rect::from_center_size(at, vec2(body.width(), 14.0));
+                super::fleet::caption(ui, line, &format!("{} · {status}", t("hk_party_quantum")), cyan);
+            } else {
+                label(ui, at, &status, text, 12.0);
+            }
             label(ui, pos2(c.x, r.bottom() - 8.0), txt(m, "place"), ui.visuals().text_color(), 10.0);
             if let Some(key) = alert {
                 let rr = body.shrink2(vec2(body.width() * 0.06, body.height() * 0.1));

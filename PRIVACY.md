@@ -20,6 +20,8 @@ HoboKit prüft über die GitHub Releases des Forks, ob ein Update verfügbar ist
 
 Die optionale Verbindung zu Hobo Security nutzt den HTTPS-Server der Organisation. Der Server stellt den Zugang aus, nachdem du die Verbindung bestätigt hast. Wenn du eine Organisationsfunktion nutzt, kann HoboKit geteilte Lagerbestände, Baupläne und Aufträge abrufen. Beim Teilen deines Lagerbestands oder deiner Baupläne gehen die dafür angezeigten Daten an die Organisation. Die Zugangsdaten liegen in deinem Benutzerprofil und sind von Sicherungen und Fehlerberichten ausgeschlossen.
 
+Bei aktiver Gruppentelemetrie wird ein laufender Quantumflug ohne Ziel oder Koordinaten gemeldet. Die Freigabe des aktuellen Ortsnamens ist separat einstellbar.
+
 In einer Gruppe sendet HoboKit die Klassen der getragenen Ausrüstung aus Game.log nur zu Fuß, bei aktiver Telemetrieübertragung und mit gesonderter Zustimmung an den Gruppenserver. Die Zustimmung gilt nur für die aktuelle Sitzung. Protokollzeilen und Gegenstandsnummern werden dabei nicht übertragen.
 
 ## Öffentliche Fehlerberichte
