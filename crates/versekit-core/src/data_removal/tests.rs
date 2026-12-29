@@ -428,11 +428,15 @@ fn the_known_files_are_the_names_of_the_program_and_the_copies_it_makes_beside_t
         "update-helfer.1.txt",
         "injektion-urtext@PTU.json", // privacy-ok: file name with a channel after the @, not an e-mail
         "absturz-overlay.txt",
+        "chart-map-v1-stanton1.bin",
+        "chart-map-v1-pyro5f.bin",
     ] {
         assert!(known_file(name), "{name}");
     }
     for name in [
         "bestandsliste.json",
+        "chart-map-v1-private.bin",
+        "chart-map-v1-stanton1.personal.bin",
         "fehler-alt.json",
         "einstellungen.ini",
         "Hausplan.pdf",
