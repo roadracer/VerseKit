@@ -53,7 +53,11 @@ fn read(name: &str) -> Option<Surface> {
 #[derive(Default)]
 pub(super) struct Cache {
     pub(super) archive: Option<String>,
-    pending: Option<(String, Receiver<Option<Surface>>)>,
+    stamp: Option<String>,
+    lifetime: Arc<()>,
+    pub(super) preparing: bool,
+    retry: Option<(String, Instant)>,
+    pending: Option<(String, Receiver<live::Load>)>,
     absent: BTreeSet<String>,
     ready: Option<(String, Globe)>,
 }
@@ -67,11 +71,15 @@ struct Globe {
 }
 
 impl Cache {
+    pub(super) fn new(stamp: Option<String>) -> Self {
+        Self { stamp, ..Self::default() }
+    }
+
     #[cfg(test)]
     pub(super) fn wait_for_upload(&mut self) {
         if let Some((name, rx)) = self.pending.take() {
             let result = rx.recv_timeout(Duration::from_secs(90)).unwrap();
-            assert!(result.is_some(), "no surface for {name}");
+            assert!(matches!(result, Ok(Some(_))), "no surface for {name}");
             let (send, recv) = mpsc::channel();
             send.send(result).unwrap();
             self.pending = Some((name, recv));
@@ -100,7 +108,10 @@ impl Cache {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 result => {
-                    if let Ok(Some(data)) = result {
+                    if let Ok(Err(live::Deferred)) = result {
+                        self.retry = Some((key.clone(), Instant::now() + archive_lock::POLL));
+                        p.ctx().request_repaint_after(archive_lock::POLL);
+                    } else if let Ok(Ok(Some(data))) = result {
                         // A late B must never evict A after returning to A.
                         if key == name {
                             let texture = p.ctx().load_texture(key.clone(), data.image, egui::TextureOptions::LINEAR);
@@ -123,16 +134,32 @@ impl Cache {
             return true;
         }
         if self.pending.is_none() && !self.absent.contains(name) {
+            if let Some((key, until)) = &self.retry
+                && key == name
+                && *until > Instant::now()
+            {
+                p.ctx().request_repaint_after(until.saturating_duration_since(Instant::now()));
+                return false;
+            }
+            self.retry = None;
             // One reader at a time, with an optional local surface for schematic bodies.
             let (tx, rx) = mpsc::channel();
             let ctx = p.ctx().clone();
             let key = name.to_owned();
             let class = class.to_owned();
             let archive = self.archive.clone();
+            let stamp = self.stamp.clone();
+            let lifetime = Arc::downgrade(&self.lifetime);
+            let preparing = self.preparing;
             if std::thread::Builder::new()
                 .name("chart-surface".into())
                 .spawn_with_language(move || {
-                    let _ = tx.send(live::load(&class, archive.as_deref()).or_else(|| read(&key)));
+                    let _ = tx.send(
+                        live::load(&class, archive.as_deref().zip(stamp.as_deref()), preparing, || {
+                            lifetime.upgrade().is_some()
+                        })
+                        .map(|data| data.or_else(|| read(&key))),
+                    );
                     ctx.request_repaint();
                 })
                 .is_ok()
@@ -259,16 +286,39 @@ fn star_chart_surface_culls_far_side_and_reuses_stationary_view() {
 }
 
 #[test]
+fn star_chart_surface_retries_after_temporary_lock_without_spinning() {
+    let ctx = egui::Context::default();
+    let mut cache = Cache::default();
+    ctx.run_ui(Default::default(), |ui| {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err(live::Deferred)).unwrap();
+        cache.pending = Some(("Hurston".into(), rx));
+        let paint = |cache: &mut Cache| {
+            cache.paint(ui.painter(), "Hurston", "Stanton1", &Camera::default(), egui::pos2(50., 50.), 80.)
+        };
+        assert!(!paint(&mut cache));
+        assert!(!cache.missing("Hurston"));
+        assert!(!paint(&mut cache));
+        assert!(cache.pending.is_none());
+        cache.retry.as_mut().unwrap().1 = Instant::now();
+        assert!(!paint(&mut cache));
+        assert!(cache.pending.is_some());
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
 fn star_chart_surface_rejects_late_uploads_and_remembers_misses() {
     let ctx = egui::Context::default();
     let mut cache = Cache::default();
     let mut output = ctx.run_ui(Default::default(), |ui| {
         let mut receive = |key: &str, found: bool| {
             let (tx, rx) = mpsc::channel();
-            tx.send(found.then(|| Surface {
+            tx.send(Ok(found.then(|| Surface {
                 image: egui::ColorImage::filled([2, 1], Color32::WHITE),
                 heights: vec![0; HEIGHT],
-            }))
+            })))
             .unwrap();
             cache.pending = Some((key.into(), rx));
             assert!(cache.paint(ui.painter(), "A", "A", &Camera::default(), egui::pos2(50., 50.), 80.));

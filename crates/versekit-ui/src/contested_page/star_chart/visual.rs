@@ -64,24 +64,63 @@ pub(super) fn disk(p: &egui::Painter, c: egui::Pos2, r: f32, tint: Color32) {
     p.add(mesh);
 }
 
+pub(super) fn camera_input(ui: &Ui, response: &egui::Response) -> (Vec2, f32, Option<Vec2>) {
+    let rect = response.rect;
+    if let Some(touch) = ui.input(|i| i.multi_touch()).filter(|t| rect.contains(t.start_pos)) {
+        let scale = touch.zoom_delta.clamp(0.1, 10.);
+        return (
+            touch.center_pos - rect.center() - touch.translation_delta,
+            scale.ln() * 250.,
+            Some(touch.translation_delta),
+        );
+    }
+    let keyboard = response.has_focus() || ui.memory(|m| m.focused().is_none());
+    if keyboard && ui.is_enabled() {
+        let zoom = ui.input(|i| {
+            if i.modifiers.command || i.modifiers.alt {
+                0.
+            } else if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                90.
+            } else if i.key_pressed(egui::Key::Minus) {
+                -90.
+            } else {
+                0.
+            }
+        });
+        if zoom != 0. {
+            return (Vec2::ZERO, zoom, None);
+        }
+    }
+    if let Some(cursor) = ui.input(|i| i.pointer.hover_pos())
+        && ui.rect_contains_pointer(rect)
+    {
+        let scroll = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
+        return (cursor - rect.center(), scroll, None);
+    }
+    (Vec2::ZERO, 0., None)
+}
+
+pub(super) fn focus_outline(ui: &Ui, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(response.rect, 0., ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+}
+
 impl Atlas {
     pub(super) fn overview(&mut self, ui: &mut Ui, size: Vec2, now: f64, player: Option<usize>) {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        if let Some(cursor) = ui.input(|i| i.pointer.hover_pos())
-            && ui.rect_contains_pointer(rect)
-        {
-            let scroll = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
-            if scroll != 0. {
-                let anchor = cursor - rect.center();
-                let old = self.overview_zoom;
-                self.overview_zoom = (old * (scroll * 0.004).exp()).clamp(1., 4.);
-                let limit = size * ((self.overview_zoom - 1.) * 0.5);
-                self.overview_pan =
-                    (anchor + (self.overview_pan - anchor) * (self.overview_zoom / old)).clamp(-limit, limit);
-            }
+        let (rect, response) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
+        let (anchor, scroll, pan) = camera_input(ui, &response);
+        if scroll != 0. || pan.is_some() {
+            let old = self.overview_zoom;
+            self.overview_zoom = (old * (scroll * 0.004).exp()).clamp(1., 4.);
+            let limit = size * ((self.overview_zoom - 1.) * 0.5);
+            self.overview_pan =
+                (anchor + (self.overview_pan - anchor) * (self.overview_zoom / old) + pan.unwrap_or_default())
+                    .clamp(-limit, limit);
         }
         let p = ui.painter_at(rect);
         sky(&p, rect);
+        focus_outline(ui, &response);
         let systems: Vec<_> = self.systems.iter().cloned().collect();
         let wide = size.x > 420.;
         let step = (if wide { size.x } else { size.y - 32. }) / systems.len().max(1) as f32;

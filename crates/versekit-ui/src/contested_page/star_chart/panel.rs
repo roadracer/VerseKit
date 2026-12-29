@@ -208,6 +208,7 @@ impl Atlas {
             .clicked();
         let mut kind = match o.kind.as_str() {
             "Planet" => t("s_atlas_planet"),
+            "Manmade" => t("s_atlas_station"),
             "Moon" => t("s_atlas_moon"),
             _ => o.kind.clone(),
         };
@@ -308,17 +309,7 @@ impl Atlas {
         if !self.plan.chain.is_empty() {
             ui.heading(&self.plan.chain);
         }
-        if let Some(i) = self.start
-            && step(ui, 0, self.objects[i].name.clone(), t("s_atlas_depart"), false)
-        {
-            self.choose(i, true, now);
-        }
-        if let Some(&first) = path.first()
-            && Some(first) != self.start
-            && ui.button(&self.objects[first].name).clicked()
-        {
-            self.choose(first, true, now);
-        }
+        let mut steps = Vec::new();
         let mut total = 0.;
         let mut warnings = Vec::new();
         for (index, pair) in path.windows(2).enumerate() {
@@ -359,16 +350,10 @@ impl Atlas {
                 title = format!("{} · {}", t("s_atlas_jump"), to.system.to_uppercase());
                 format!("{} → {}", from.name, to.name)
             };
-            if step(ui, index + 1, title, detail, self.leg == index) {
-                self.leg = index;
-                self.choose(b, true, now);
-            }
+            steps.push((b, title, detail));
         }
-        if let Some(i) = self.finish
-            && path.last().copied() != Some(i)
-            && ui.button(format!("{} · {}", t("s_atlas_finish"), self.objects[i].name)).clicked()
-        {
-            self.choose(i, true, now);
+        if path.len() > 1 {
+            self.fuel_panel(ui);
         }
         if !self.plan.excluded.is_empty() {
             warnings.push(format!("{} {}", t("s_atlas_excluded"), self.plan.excluded));
@@ -388,10 +373,30 @@ impl Atlas {
                 .rect;
             ui.painter().line_segment([warning.left_top(), warning.left_bottom()], (3., AMBER));
         }
-        self.route_preview(ui, now, &path);
-        if path.len() > 1 {
-            self.fuel_panel(ui);
+        if let Some(i) = self.start
+            && step(ui, 0, self.objects[i].name.clone(), t("s_atlas_depart"), false)
+        {
+            self.choose(i, true, now);
         }
+        if let Some(&first) = path.first()
+            && Some(first) != self.start
+            && ui.button(&self.objects[first].name).clicked()
+        {
+            self.choose(first, true, now);
+        }
+        for (index, (b, title, detail)) in steps.into_iter().enumerate() {
+            if step(ui, index + 1, title, detail, self.leg == index) {
+                self.leg = index;
+                self.choose(b, true, now);
+            }
+        }
+        if let Some(i) = self.finish
+            && path.last().copied() != Some(i)
+            && ui.button(format!("{} · {}", t("s_atlas_finish"), self.objects[i].name)).clicked()
+        {
+            self.choose(i, true, now);
+        }
+        self.route_preview(ui, now, &path);
         ui.collapsing(t("s_atlas_settings"), |ui| {
             if self.plan.qt_gm.is_some() {
                 ui.label(t("s_atlas_range"));

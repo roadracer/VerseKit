@@ -182,62 +182,78 @@ fn save(path: &str, stamp: &str, bytes: &[u8]) {
 // Populate compact split levels while the archive is available. The next
 // flight can use these even when the game owns Data.p4k. Never decode a
 // full colour image here, and release the archive when the chart closes.
-pub(in super::super) fn prepare(file: &Path, catalog: &Catalog, mut game: Option<GameData>, alive: impl Fn() -> bool) {
-    let Some(stamp) = archive_stamp(file) else { return };
+pub(in super::super) fn prepare(
+    file: &Path,
+    catalog: &Catalog,
+    mut game: Option<GameData>,
+    stamp: &str,
+    alive: impl Fn() -> bool,
+) {
     for record in &catalog.objects {
         let id = record.class_name.to_ascii_lowercase();
         let Some(map) = map(&id) else { continue };
         let path = cache_path(&id);
-        if cached(&path, &stamp, map.len()).is_some() {
+        if cached(&path, stamp, map.len()).is_some() {
             continue;
         }
-        if !alive()
-            || !archive_lock::may_read_archive(versekit_core::paths::global(), file)
-            || archive_stamp(file).as_ref() != Some(&stamp)
-        {
-            break;
-        }
+        let access = || {
+            (alive() && archive_stamp(file).as_deref() == Some(stamp))
+                .then(|| archive_lock::may_read_archive(versekit_core::paths::global(), file))
+        };
         if game.is_none() {
-            game = GameData::open_file(file).ok()
+            game = GameData::open_file_until_cancelled(file, &access, archive_lock::POLL).ok().flatten();
+        } else if access() != Some(true) {
+            break;
         }
         let Some(game) = game.as_ref() else { break };
         if let Some(bytes) = map.extract(game)
             && alive()
-            && archive_stamp(file).as_ref() == Some(&stamp)
+            && archive_stamp(file).as_deref() == Some(stamp)
         {
-            save(&path, &stamp, &bytes);
+            save(&path, stamp, &bytes);
         }
     }
 }
 
-pub(super) fn load(class: &str, archive: Option<&str>) -> Option<Surface> {
+#[derive(Debug)]
+pub(super) struct Deferred;
+pub(super) type Load = Result<Option<Surface>, Deferred>;
+
+pub(super) fn load(class: &str, source: Option<(&str, &str)>, preparing: bool, alive: impl Fn() -> bool) -> Load {
     let id = class.to_ascii_lowercase();
     if matches!(id.as_str(), "pyrostar" | "nyxstar" | "stantonstar") {
-        return Some(star(&id));
+        return Ok(Some(star(&id)));
     }
-    let map = map(&id)?;
-    let file = Path::new(archive?);
-    let stamp = archive_stamp(file)?;
+    let (Some(map), Some((file, stamp))) = (map(&id), source) else { return Ok(None) };
+    let file = Path::new(file);
+    let valid = || alive() && archive_stamp(file).as_deref() == Some(stamp);
+    if !valid() {
+        return Err(Deferred);
+    }
     let path = cache_path(&id);
-    if let Some(mut f) = cached(&path, &stamp, map.len()) {
+    if let Some(mut f) = cached(&path, stamp, map.len()) {
         let mut bytes = vec![0; map.len()];
         if f.read_exact(&mut bytes).is_ok()
             && let Some(data) = map.decode(&bytes)
         {
-            return Some(data);
+            return Ok(Some(data));
         }
     }
-    if !archive_lock::may_read_archive(versekit_core::paths::global(), file) {
-        return None;
-    }
-    let game = GameData::open_file(file).ok()?;
-    let bytes = map.extract(&game)?;
+    // Leave the worker free for another body's cached map during a flight.
+    let access = || {
+        (!preparing && valid() && archive_lock::may_read_archive(versekit_core::paths::global(), file)).then_some(true)
+    };
+    let Some(game) = GameData::open_file_until_cancelled(file, &access, archive_lock::POLL).ok().flatten() else {
+        return Err(Deferred);
+    };
+    let bytes = map.extract(&game);
     drop(game);
-    if archive_stamp(file)? != stamp {
-        return None;
+    if !valid() {
+        return Err(Deferred);
     }
-    save(&path, &stamp, &bytes);
-    map.decode(&bytes)
+    let Some(bytes) = bytes else { return Ok(None) };
+    save(&path, stamp, &bytes);
+    Ok(map.decode(&bytes))
 }
 
 fn star(id: &str) -> Surface {

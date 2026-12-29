@@ -283,6 +283,7 @@ pub(super) struct Chart {
     atlas: Option<Atlas>,
     last_frame: Option<u64>,
     check: Option<Receiver<bool>>,
+    checked: Option<Instant>,
     lifetime: std::sync::Arc<()>,
 }
 
@@ -312,10 +313,10 @@ impl Chart {
     pub(super) fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
         // A blocked P4K read cannot be interrupted. Allow one replacement, even across archive changes.
         self.readers.retain(|reader| !reader.is_finished());
-        // Revalidate on re-entry, never stat the archive from a paint pass.
+        // Revalidate on re-entry and during a long visit, always off the UI thread.
         let frame = ui.ctx().cumulative_frame_nr();
         let reopened = self.last_frame.replace(frame).is_some_and(|last| frame > last + 1);
-        if reopened
+        if (reopened || self.checked.is_some_and(|at| at.elapsed() >= archive_lock::POLL))
             && self.check.is_none()
             && let Some(atlas) = &self.atlas
             && let Some(file) = self.archive.clone()
@@ -323,6 +324,7 @@ impl Chart {
             let stamp = atlas.stamp.clone();
             let ctx = ui.ctx().clone();
             let (tx, rx) = mpsc::channel();
+            self.checked = Some(Instant::now());
             self.check = Some(rx);
             std::thread::spawn(move || {
                 let current = versekit_gamedata::quality_goods::archive_stamp(std::path::Path::new(&file));
@@ -358,6 +360,7 @@ impl Chart {
                         self.atlas.get_or_insert_with(|| {
                             let mut atlas = Atlas::new(data);
                             atlas.surfaces.archive.clone_from(&self.archive);
+                            self.checked = Some(Instant::now());
                             atlas
                         });
                         return false;
@@ -385,11 +388,14 @@ impl Chart {
             }
         }
         if let Some(atlas) = &mut self.atlas {
+            ui.ctx().request_repaint_after(archive_lock::POLL);
+            atlas.surfaces.preparing = !self.readers.is_empty();
             atlas.ship.clone_from(&self.ship);
             if let Some(rx) = &atlas.pending {
                 match rx.try_recv() {
                     Ok(None) => {
                         self.atlas = None;
+                        self.lifetime = Default::default();
                         ui.ctx().request_repaint();
                         return;
                     }
@@ -428,12 +434,12 @@ impl Chart {
                 let stamp = archive_stamp(file);
                 let cached = stamp.as_deref().and_then(|id| CachedChart::load(&cache, id));
                 let loaded = if let Some((data, catalog)) = cached {
-                    if !data.drives.is_empty() {
+                    if !data.drives.is_empty()
+                        && let Some(data_stamp) = stamp.as_deref()
+                    {
                         let _ = send.send(ReadEvent::Done(Some(data)));
                         ctx.request_repaint();
-                        surface::live::prepare(file, &catalog, None, || {
-                            lifetime.upgrade().is_some() && archive_stamp(file) == stamp
-                        });
+                        surface::live::prepare(file, &catalog, None, data_stamp, || lifetime.upgrade().is_some());
                         return;
                     }
                     Some((None, catalog, data, stamp))
@@ -473,7 +479,7 @@ impl Chart {
                 }
                 // A game launch can block access between catalog and profile reads.
                 let ready = || {
-                    lifetime.upgrade()?;
+                    unchanged().then_some(())?;
                     Some(archive_lock::archive_wait_reason(paths, file).is_none())
                 };
                 let game = game.filter(|_| ready() == Some(true)).or_else(|| {
@@ -502,7 +508,7 @@ impl Chart {
                     && valid
                     && let Some(chart) = snapshot
                 {
-                    surface::live::prepare(file, &chart.catalog, game, unchanged);
+                    surface::live::prepare(file, &chart.catalog, game, &chart.stamp, || lifetime.upgrade().is_some());
                 }
             });
             if let Ok(reader) = started {
@@ -605,7 +611,7 @@ impl Atlas {
         let systems = objects.iter().map(|o| o.system.clone()).collect();
         Self {
             range_gm: String::new(),
-            surfaces: surface::Cache::default(),
+            surfaces: surface::Cache::new(stamp.clone()),
             drives,
             stamp,
             pending,
@@ -1064,9 +1070,8 @@ impl Atlas {
         let center = rect.center();
         let pointer = response.hover_pos();
         let side = size.min_elem();
-        let delta = response.drag_delta();
-        let scroll =
-            if pointer.is_some() { ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y)) } else { 0. };
+        let (anchor, scroll, pan) = visual::camera_input(ui, &response);
+        let delta = pan.unwrap_or_else(|| response.drag_delta());
         if scroll != 0. || delta != Vec2::ZERO {
             self.transition = None
         }
@@ -1087,15 +1092,14 @@ impl Atlas {
             cam.pitch = from.pitch * (1. - k) + to.pitch * k;
             if u >= 1. { self.transition = None } else { ui.ctx().request_repaint() }
         }
-        if let Some(p) = pointer
-            && scroll != 0.
-            && self.zoom_scene(p - center, side, scroll)
-        {
+        if scroll != 0. && self.zoom_scene(anchor, side, scroll) {
             ui.ctx().request_repaint();
             return;
         }
         let cam = &mut self.camera;
-        if response.dragged_by(PointerButton::Secondary)
+        if pan.is_some() {
+            cam.pan += delta;
+        } else if response.dragged_by(PointerButton::Secondary)
             || (response.dragged_by(PointerButton::Primary) && self.focus.is_some() && !ui.input(|i| i.modifiers.shift))
         {
             cam.yaw += f64::from(delta.x) * 0.008;
@@ -1106,6 +1110,7 @@ impl Atlas {
         let cyan = Color32::from_rgb(99, 216, 248);
         let amber = Color32::from_rgb(255, 195, 94);
         visual::sky(&painter, rect);
+        visual::focus_outline(ui, &response);
         for ring in self.orbit_guides(center, side) {
             painter.add(egui::Shape::closed_line(ring, (1.6, Color32::from_rgba_unmultiplied(105, 198, 234, 205))));
         }
@@ -1225,6 +1230,7 @@ impl Atlas {
             points.iter().map(|(_, _, p)| egui::Rect::from_center_size(*p, Vec2::splat(9.))).collect();
         let mut dots = vec![];
         let mut labels = vec![];
+        let mut names = BTreeSet::new();
         let mut hit = pointer.and(globe_hit);
         let mut nearest = 12.;
         let mut nearby = Vec::new();
@@ -1290,10 +1296,13 @@ impl Atlas {
                 } else {
                     o.name.clone()
                 };
+                if names.contains(&label) {
+                    continue;
+                }
                 let style = if priority >= 3 || o.kind == "Planet" { TextStyle::Heading } else { TextStyle::Body };
                 let mut font = style.resolve(ui.style());
                 font.size = font.size.max(if side > 800. { 18. } else { 14. });
-                let galley = painter.layout_no_wrap(label, font, color);
+                let galley = painter.layout_no_wrap(label.clone(), font, color);
                 let extent = galley.size();
                 for offset in [
                     vec2(12., -extent.y / 2.),
@@ -1308,6 +1317,7 @@ impl Atlas {
                     {
                         continue;
                     }
+                    names.insert(label);
                     labels.push((area, p + offset, galley, color));
 
                     if pointer.is_some_and(|m| area.contains(m)) {
@@ -1580,6 +1590,67 @@ mod tests {
         input_frame(&mut a, &ctx, vec![button(end, true)]);
         input_frame(&mut a, &ctx, vec![button(end, false)]);
         assert_eq!(a.selected, None);
+    }
+
+    #[test]
+    fn star_chart_search_keeps_zoom_keys() {
+        let ctx = egui::Context::default();
+        let mut a = atlas();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Minus,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        a.overview_zoom = 2.;
+        ctx.run_ui(input, |ui| {
+            ui.text_edit_singleline(&mut a.query).request_focus();
+            a.overview(ui, vec2(800., 600.), 0., None);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(a.overview_zoom, 2.);
+    }
+
+    #[test]
+    fn star_chart_keyboard_zoom_and_two_finger_pan_keep_focus() {
+        let mut a = atlas();
+        let ctx = egui::Context::default();
+        let key = egui::Event::Key {
+            key: egui::Key::Plus,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        input_frame(&mut a, &ctx, vec![key.clone()]);
+        assert!(a.overview_zoom > 1.);
+        let i = a.logged("Nyx1").unwrap();
+        a.choose(i, true, 0.);
+        let old = a.camera.extent;
+        input_frame(&mut a, &ctx, vec![key]);
+        assert!(a.camera.extent < old);
+        let old = a.camera.extent;
+        let touch = |id, x, phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos: egui::pos2(x, 300.),
+            force: None,
+        };
+        use egui::TouchPhase::{Move, Start};
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(egui::pos2(300., 300.)), touch(1, 300., Start)]);
+        input_frame(&mut a, &ctx, vec![touch(2, 500., Start)]);
+        let yaw = a.camera.yaw;
+        input_frame(&mut a, &ctx, vec![touch(1, 280., Move), touch(2, 560., Move)]);
+        assert!(a.camera.extent < old);
+        assert!(a.camera.pan.x > 0.);
+        assert_eq!(a.camera.yaw, yaw);
+        assert_eq!(a.focus, Some(i));
     }
 
     #[test]
@@ -1929,7 +2000,7 @@ mod tests {
             let mut a = Atlas::new(parse(&data).unwrap());
             let render = |a: &mut Atlas, name: &str| {
                 a.turn(0.);
-                a.surfaces = surface::Cache::default();
+                a.surfaces = surface::Cache::new(versekit_gamedata::quality_goods::archive_stamp(game.archive_path()));
                 a.surfaces.archive = Some(game.archive_path().to_string_lossy().into_owned());
                 let ctx = egui::Context::default();
                 crate::install(&ctx);
