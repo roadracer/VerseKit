@@ -1895,7 +1895,7 @@ impl SamplePage {
             overlay_events: versekit_core::overlay::Events::default(),
             overlay_sections: versekit_core::overlay::Sections::default(),
             overlay_tabs: versekit_core::overlay_tabs::TABS_FROM_THE_START,
-            overlay_enabled: true,
+            overlay_enabled: versekit_core::overlay::DEFAULT_ENABLED,
             overlay_main_visible: true,
             overlay_action_panel: true,
             overlay_sticky: false,
@@ -4511,7 +4511,8 @@ impl SamplePage {
         self.overlay_sections = versekit_core::overlay::Sections::read(paths);
         self.overlay_tabs = paths
             .setting_bool(versekit_core::overlay_tabs::keys::TABS, versekit_core::overlay_tabs::TABS_FROM_THE_START);
-        self.overlay_enabled = paths.setting_bool(versekit_core::overlay::keys::ENABLED, true);
+        self.overlay_enabled =
+            paths.setting_bool(versekit_core::overlay::keys::ENABLED, versekit_core::overlay::DEFAULT_ENABLED);
         self.overlay_action_panel = paths.setting_bool(versekit_core::overlay::keys::ACTION_PANEL, true);
         self.overlay_main_visible = paths.setting_bool(versekit_core::overlay::keys::MAIN_VISIBLE, true);
         self.overlay_sticky = versekit_core::overlay::sticky_shown(paths);

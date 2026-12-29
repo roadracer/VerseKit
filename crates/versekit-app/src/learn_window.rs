@@ -57,7 +57,7 @@ impl eframe::App for LearnWindow {
 }
 
 fn teaching_enabled(paths: &Paths) -> bool {
-    paths.setting_bool(versekit_core::overlay::keys::ENABLED, true)
+    paths.setting_bool(versekit_core::overlay::keys::ENABLED, versekit_core::overlay::DEFAULT_ENABLED)
         && paths.setting_bool(versekit_core::signature_watch::SETTING, false)
 }
 
@@ -155,6 +155,8 @@ mod tests {
         let paths = Paths::new(Host::current().contained(root).with_drives(&[]));
         let scanner = versekit_core::signature_watch::SETTING;
         assert!(paths.set_setting(scanner, Value::Bool(true)));
+        assert!(!teaching_enabled(&paths));
+        assert!(paths.set_setting(versekit_core::overlay::keys::ENABLED, Value::Bool(true)));
         assert!(teaching_enabled(&paths));
         assert!(paths.set_setting(scanner, Value::Bool(false)));
         assert!(!teaching_enabled(&paths));

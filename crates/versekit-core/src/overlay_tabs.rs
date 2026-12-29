@@ -326,6 +326,7 @@ mod tests {
         assert!(files.set_setting(key, position));
         assert!(files.set_setting(keys::CHOSEN, Value::str(Pane::Logs.saved())));
         assert!(files.set_setting(Panes::STANDARD_KEYS[1], Value::Bool(false)));
+        assert!(!Settings::read(&files.working_copy()).enabled);
         assert!(files.set_setting(overlay::ENABLED, Value::Bool(false)));
         let read = || Settings::read(&files.working_copy());
         let off = read();

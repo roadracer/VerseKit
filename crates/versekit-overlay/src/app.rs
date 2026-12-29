@@ -6090,7 +6090,7 @@ mod tests {
         let (blueprint_key, blueprint_rx) = mpsc::channel();
         let (stock_own_key, stock_own_rx) = mpsc::channel();
         let (stock_unit_key, stock_unit_rx) = mpsc::channel();
-        let file_settings = Settings::default();
+        let file_settings = Settings { enabled: true, ..Settings::default() };
         let forced_game = Arc::new(ForcedGame::new(args.game.then_some(true)));
         let app = OverlayApp::new(Parts {
             hwnd: 0,

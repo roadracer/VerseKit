@@ -137,6 +137,9 @@ pub const MAIN_AT_START_DEFAULT: bool = true;
 /// while the process list says the game is gone.
 pub const EXIT_QUIET_SECONDS: f64 = 30.0;
 
+/// Show the overlay only after the player opts in.
+pub const DEFAULT_ENABLED: bool = false;
+
 /// The settings the overlay reads and writes, as 4.12 names them.
 pub mod keys {
     pub const ENABLED: &str = "overlay_enabled";
@@ -1704,7 +1707,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            enabled: true,
+            enabled: DEFAULT_ENABLED,
             main_visible: true,
             action_panel: true,
             click_through: false,
@@ -1794,7 +1797,7 @@ impl Settings {
         // The overlay follows the clock of the main window the next time it reads its settings.
         crate::formats::apply_clock(paths);
         Settings {
-            enabled: paths.setting_bool(keys::ENABLED, true),
+            enabled: paths.setting_bool(keys::ENABLED, DEFAULT_ENABLED),
             main_visible: paths.setting_bool(keys::MAIN_VISIBLE, true),
             action_panel: paths.setting_bool(keys::ACTION_PANEL, true),
             click_through: paths.setting_bool(keys::CLICK_THROUGH, false),
