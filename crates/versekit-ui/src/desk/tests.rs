@@ -451,11 +451,11 @@ fn mfd_missile_mode_replaces_the_gun_rows_without_sending_commands() {
     desk.tabs.saved.displays.insert(3, "status".into());
     let mut drill = of(desk);
     let has_gun =
-        |d: &Drill| d.query_all_by(|n| n.label().is_some_and(|s| s.contains("KLWE_LaserRepeater"))).next().is_some();
+        |d: &Drill| d.query_all_by(|n| n.value().is_some_and(|s| s.contains("KLWE_LaserRepeater"))).next().is_some();
     for size in [vec2(1920., 1080.), vec2(500., 700.)] {
         drill.set_size(size);
         drill.run_steps(3);
-        assert!(has_gun(&drill));
+        assert!(has_gun(&drill), "{size:?}");
     }
     let (mut state, _) = Reader::sample().snapshot();
     let actor = Writer::new().message(2, Writer::new().int(1, 3).int(5, 5));
@@ -463,7 +463,8 @@ fn mfd_missile_mode_replaces_the_gun_rows_without_sending_commands() {
     drill.state_mut().telemetry = Some(state);
     pass(&mut drill, 0.2);
     assert!(!has_gun(&drill));
-    assert!(drill.query_by_label("Ракеты · Нет данных").is_some());
+    let missiles = format!("{} · {}", super::words::tr("Ракеты"), super::words::tr("Нет данных"));
+    assert!(drill.query_all_by(|n| n.value().as_deref() == Some(missiles.as_str())).next().is_some());
     assert!(sent(&drill).is_empty());
 }
 

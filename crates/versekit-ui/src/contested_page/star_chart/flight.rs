@@ -321,20 +321,6 @@ impl Camera {
 
 impl Atlas {
     pub(super) fn flight_controls(&mut self, ui: &mut Ui, i: usize, now: f64) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("s_atlas_stop")).clicked() {
-                self.stops.push(i);
-                self.route = true;
-            }
-            let mut marked = self.avoid.contains(&i);
-            if ui.checkbox(&mut marked, t("s_atlas_avoid")).changed() {
-                if marked {
-                    self.avoid.insert(i);
-                } else {
-                    self.avoid.remove(&i);
-                }
-            }
-        });
         if self.objects[i].kind == "OM" {
             ui.small(t("s_atlas_direct"));
         }
@@ -368,7 +354,7 @@ impl Atlas {
                 }
                 for (km, j) in nearby {
                     let o = &self.objects[j];
-                    if ui.link(format!("{} · {:.1} km", o.name, km / 1000.)).clicked() {
+                    if ui.button(format!("{} · {:.1} km", o.name, km / 1000.)).clicked() {
                         self.choose(j, true, now);
                     }
                 }
@@ -384,20 +370,20 @@ impl Atlas {
             let mut changed = false;
             ui.push_id(n, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("×").clicked() {
+                    if ui.button("×").clicked() {
                         self.stops.remove(n);
                         changed = true;
                         return;
                     }
-                    if n > 0 && ui.small_button(t("s_atlas_up")).clicked() {
+                    if n > 0 && ui.button(t("s_atlas_up")).clicked() {
                         self.stops.swap(n, n - 1);
                         changed = true;
                     }
-                    if n + 1 < self.stops.len() && ui.small_button(t("s_atlas_down")).clicked() {
+                    if n + 1 < self.stops.len() && ui.button(t("s_atlas_down")).clicked() {
                         self.stops.swap(n, n + 1);
                         changed = true;
                     }
-                    if ui.link(format!("{}. {}", n + 1, self.objects[i].name)).clicked() {
+                    if ui.button(format!("{}. {}", n + 1, self.objects[i].name)).clicked() {
                         self.choose(i, true, now);
                     }
                 })

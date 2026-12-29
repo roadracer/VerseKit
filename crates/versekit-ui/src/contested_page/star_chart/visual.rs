@@ -67,12 +67,25 @@ pub(super) fn disk(p: &egui::Painter, c: egui::Pos2, r: f32, tint: Color32) {
 impl Atlas {
     pub(super) fn overview(&mut self, ui: &mut Ui, size: Vec2, now: f64, player: Option<usize>) {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        if let Some(cursor) = ui.input(|i| i.pointer.hover_pos())
+            && ui.rect_contains_pointer(rect)
+        {
+            let scroll = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta.y));
+            if scroll != 0. {
+                let anchor = cursor - rect.center();
+                let old = self.overview_zoom;
+                self.overview_zoom = (old * (scroll * 0.004).exp()).clamp(1., 4.);
+                let limit = size * ((self.overview_zoom - 1.) * 0.5);
+                self.overview_pan =
+                    (anchor + (self.overview_pan - anchor) * (self.overview_zoom / old)).clamp(-limit, limit);
+            }
+        }
         let p = ui.painter_at(rect);
         sky(&p, rect);
         let systems: Vec<_> = self.systems.iter().cloned().collect();
         let wide = size.x > 420.;
         let step = (if wide { size.x } else { size.y - 32. }) / systems.len().max(1) as f32;
-        let radius = (step * 0.36).min(size.min_elem() * 0.22);
+        let radius = (step * 0.36).min(size.min_elem() * 0.22) * self.overview_zoom;
         let mut previous: Vec<(egui::Pos2, &str)> = vec![];
         for (index, system) in systems.iter().enumerate() {
             let offset = (index as f32 + 0.5) * step;
@@ -82,8 +95,9 @@ impl Atlas {
                 } else {
                     vec2(size.x * 0.5, offset + 24.)
                 };
+            let c = rect.center() + (c - rect.center()) * self.overview_zoom + self.overview_pan;
             let response = ui.interact(
-                egui::Rect::from_center_size(c, vec2(radius * 2., radius * 1.6)),
+                egui::Rect::from_center_size(c, vec2(radius * 2., radius * 1.6)).intersect(rect),
                 ui.scope_id().with(system),
                 Sense::click(),
             );

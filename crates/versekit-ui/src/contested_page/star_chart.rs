@@ -18,6 +18,7 @@
 //! Local, orthographic star chart. System containers have independent metre frames.
 //! Keep all world arithmetic in f64 until the subtraction of the camera origin.
 mod flight;
+mod panel;
 mod places;
 mod planner;
 mod surface;
@@ -81,6 +82,23 @@ struct CachedChart {
 const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
 
 impl CachedChart {
+    fn save(&self, cache: &str, valid: impl FnOnce() -> bool) {
+        use versekit_core::jsonio::{Newline, write_text_atomic};
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(json) = serde_json::to_string(self) else { return };
+        if json.len() as u64 > CACHE_LIMIT {
+            return;
+        }
+        let Ok(_guard) = WRITER.lock() else { return };
+        // A retry can finish profile discovery before the original reader.
+        if self.drives.is_empty() && Self::load(cache, &self.stamp).is_some() {
+            return;
+        }
+        if valid() {
+            let _ = write_text_atomic(cache, &json, Newline::Keep);
+        }
+    }
+
     fn load(path: &str, stamp: &str) -> Option<(CatalogData, Catalog)> {
         if std::fs::metadata(path).ok()?.len() > CACHE_LIMIT {
             return None;
@@ -401,7 +419,6 @@ impl Chart {
             let started = std::thread::Builder::new().name("star-chart".into()).spawn_with_language(move || {
                 let paths = versekit_core::paths::global();
                 let file = std::path::Path::new(&file);
-                use versekit_core::jsonio::{Newline, write_text_atomic};
                 use versekit_gamedata::quality_goods::archive_stamp;
                 let cache = paths.app_file("star-chart-v1.json");
                 let stamp = archive_stamp(file);
@@ -440,6 +457,13 @@ impl Chart {
                     return;
                 }
                 ctx.request_repaint();
+                let mut snapshot = before.clone().map(|stamp| CachedChart { stamp, catalog, drives: Drives::new() });
+                let unchanged = || lifetime.upgrade().is_some() && archive_stamp(file) == before;
+                if game.is_some()
+                    && let Some(chart) = &snapshot
+                {
+                    chart.save(&cache, unchanged);
+                }
                 // A game launch can block access between catalog and profile reads.
                 let ready = || {
                     lifetime.upgrade()?;
@@ -461,18 +485,11 @@ impl Chart {
                 ctx.request_repaint();
                 if delivered
                     && valid
-                    && let Some(stamp) = before.clone()
-                    && let Ok(json) = serde_json::to_string(&CachedChart { stamp, catalog, drives })
-                    && json.len() as u64 <= CACHE_LIMIT
+                    && !drives.is_empty()
+                    && let Some(chart) = &mut snapshot
                 {
-                    // Serialize commits so an obsolete reader cannot finish after a newer write.
-                    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-                    if let Ok(_guard) = WRITER.lock()
-                        && lifetime.upgrade().is_some()
-                        && archive_stamp(file) == before
-                    {
-                        let _ = write_text_atomic(&cache, &json, Newline::Keep);
-                    }
+                    chart.drives = drives;
+                    chart.save(&cache, unchanged);
                 }
             });
             if let Ok(reader) = started {
@@ -564,6 +581,9 @@ struct Atlas {
     route: bool,
     player: bool,
     from_log: bool,
+    return_system: Option<String>,
+    overview_zoom: f32,
+    overview_pan: Vec2,
     aliases: HashMap<String, Option<usize>>,
 }
 
@@ -608,11 +628,49 @@ impl Atlas {
             route: true,
             player: true,
             from_log: false,
+            return_system: None,
+            overview_zoom: 1.,
+            overview_pan: Vec2::ZERO,
             aliases,
         }
     }
 
+    fn system_radius(&self) -> f64 {
+        self.objects
+            .iter()
+            .filter(|o| Some(&o.system) == self.system.as_ref())
+            .map(|o| distance([0.; 3], o.pos))
+            .fold(1e6, f64::max)
+    }
+
+    fn zoom_scene(&mut self, cursor: Vec2, side: f32, scroll: f32) -> bool {
+        let anchor = self.selected.map_or(cursor, |i| self.camera.project(self.objects[i].pos, side));
+        self.camera.zoom(anchor, scroll);
+        if scroll < 0. && self.system.is_some() && self.camera.extent > self.system_radius() * 2.35 {
+            self.return_system = self.system.take();
+            self.selected = None;
+            self.focus = None;
+            self.nearby.clear();
+            self.transition = None;
+            return true;
+        }
+        false
+    }
+
+    fn return_to_system(&mut self, now: f64) {
+        if let Some(system) = self.return_system.take() {
+            let query = std::mem::take(&mut self.query);
+            let logged = self.from_log;
+            self.navigate(Some(system), None, now);
+            self.from_log = logged;
+            self.query = query;
+        }
+    }
+
     fn navigate(&mut self, system: Option<String>, focus: Option<usize>, now: f64) {
+        self.return_system = None;
+        self.overview_zoom = 1.;
+        self.overview_pan = Vec2::ZERO;
         let same = system == self.system;
         if !same || system.is_none() {
             self.from_log = false;
@@ -637,11 +695,7 @@ impl Atlas {
                 self.objects[i].children.iter().map(|&j| distance(origin, self.objects[j].pos)).fold(2500., f64::max)
             }
         } else {
-            self.objects
-                .iter()
-                .filter(|o| Some(&o.system) == self.system.as_ref())
-                .map(|o| distance(origin, o.pos))
-                .fold(1e6, f64::max)
+            self.system_radius()
         };
         let mut target = Camera { origin, extent: radius * 2.35, ..Default::default() };
         if focus.is_some_and(|i| flight::dimensions(&self.objects[i]).1 > 0.) {
@@ -721,6 +775,7 @@ impl Atlas {
 
     fn hide_logged_view(&mut self) {
         if self.from_log {
+            self.return_system = None;
             self.system = None;
             self.selected = None;
             self.focus = None;
@@ -735,30 +790,43 @@ impl Atlas {
         let now = ui.input(|i| i.time);
         let logged = key.and_then(|k| self.logged(k));
         ui.horizontal_wrapped(|ui| {
-            if ui.add(Button::new(&t("s_atlas_overview"), ButtonKind::Strong, current())).clicked() {
+            panel::controls(ui);
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new(t("s_atlas_overview")).strong().color(panel::CYAN))
+                        .selected(self.system.is_none()),
+                )
+                .clicked()
+            {
                 self.navigate(None, None, now)
             }
             if let Some(system) = self.system.clone() {
-                if ui.add(Button::new(&t("s_atlas_back"), ButtonKind::Normal, current())).clicked() {
+                if ui.add(egui::Button::new(t("s_atlas_back"))).clicked() {
                     if let Some(i) = self.focus {
                         self.navigate(Some(system.clone()), self.objects[i].parent, now)
                     } else {
                         self.navigate(None, None, now)
                     }
                 }
-                ui.strong(&system);
+                ui.colored_label(panel::CYAN, system.to_uppercase());
                 if let Some(i) = self.focus
                     && ui.link(format!("› {}", self.objects[i].name)).clicked()
                 {
                     self.choose(i, true, now);
                 }
-                if ui.add(Button::new(&t("s_atlas_reset"), ButtonKind::Normal, current())).clicked() {
+                if ui.add(egui::Button::new(t("s_atlas_reset"))).clicked() {
                     let selected = self.selected;
                     self.navigate(self.system.clone(), self.focus, now);
                     self.selected = selected;
                 }
             }
+            if let Some(system) = &self.return_system
+                && ui.button(format!("← {}", system.to_uppercase())).clicked()
+            {
+                self.return_to_system(now);
+            }
             ui.menu_button(t("s_atlas_layers"), |ui| {
+                ui.spacing_mut().interact_size.y = 32.;
                 ui.checkbox(&mut self.labels, t("s_atlas_labels"));
                 ui.checkbox(&mut self.markers, t("s_atlas_marker"));
                 ui.checkbox(&mut self.stations, t("s_atlas_stations"));
@@ -770,7 +838,7 @@ impl Atlas {
             });
             if self.focus.is_some() {
                 for (caption, angle) in [("← 15°", -15_f64), ("15° →", 15.)] {
-                    if ui.add_sized([78., 44.], Button::new(caption, ButtonKind::Normal, current())).clicked() {
+                    if ui.add_sized([78., 44.], egui::Button::new(caption)).clicked() {
                         self.turn(angle.to_radians());
                     }
                 }
@@ -789,9 +857,6 @@ impl Atlas {
             });
         }
         let path = if self.route { self.planned() } else { Default::default() };
-        if self.route && (self.start.is_some() || self.finish.is_some() || !self.stops.is_empty()) {
-            self.route_preview(ui, now, &path);
-        }
         let width = ui.available_width();
         // The parent page can scroll. Reserve space for wrapped instructions in its viewport.
         let mut notes = Vec::new();
@@ -818,7 +883,7 @@ impl Atlas {
         let wide = width >= 1120.;
         let compact = width < 680.;
         let rail = (width * 0.21).clamp(250., 420.);
-        let right = if compact { width } else { rail };
+        let right = if compact { width } else { (width * 0.3).clamp(312., 446.) };
         let left = if wide { rail + gap } else { 0. };
         let scene_width = if compact { width } else { width - left - right - gap };
         let scene_height = if compact { height.clamp(250., 400.) } else { height };
@@ -867,17 +932,21 @@ impl Atlas {
             .any(|i| self.is_centre(i) && !path.contains(&i))
     }
 
-    fn route_preview(&mut self, ui: &mut Ui, now: f64, path: &[usize]) {
+    fn sync_preview(&mut self, path: &[usize]) {
         if self.preview != path {
             self.preview.clear();
             self.preview.extend_from_slice(path);
             self.leg = 0;
         }
+    }
+
+    fn route_preview(&mut self, ui: &mut Ui, now: f64, path: &[usize]) {
+        self.sync_preview(path);
         if path.len() < 2 {
             if let [marker] = path
                 && self.uses_auto_om(path)
             {
-                if ui.link(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name)).clicked() {
+                if ui.button(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name)).clicked() {
                     self.choose(*marker, true, now);
                 }
                 return;
@@ -907,202 +976,36 @@ impl Atlas {
         }
         ui.horizontal_wrapped(|ui| {
             let count = path.len() - 1;
-            ui.heading(
-                egui::RichText::new(format!("{} {}/{}", t("s_atlas_leg"), self.leg + 1, count))
-                    .color(crate::color(current().gold)),
-            );
             let (a, b) = (path[self.leg], path[self.leg + 1]);
-            if ui.add_enabled(self.leg > 0, Button::new(&t("s_atlas_prev"), ButtonKind::Normal, current())).clicked() {
+            if ui.add_enabled(self.leg > 0, egui::Button::new(t("s_atlas_prev"))).clicked() {
                 self.leg -= 1;
                 self.choose(a, true, now);
             }
-            if ui.link(&self.objects[a].name).clicked() {
-                self.choose(a, true, now);
-            }
-            if self.objects[a].system != self.objects[b].system {
-                ui.strong(t("s_atlas_jump"));
-            } else {
-                ui.label("›");
-            }
-            if ui.link(&self.objects[b].name).clicked() {
-                self.choose(b, true, now);
-            }
             let inspecting = self.focus == Some(b) && self.selected == Some(b) && self.query.is_empty();
             if !inspecting {
-                if ui.add(Button::new(&t("s_atlas_show_leg"), ButtonKind::Strong, current())).clicked() {
+                if ui.add(egui::Button::new(t("s_atlas_show_leg")).selected(true)).clicked() {
                     self.choose(b, true, now);
                 }
-            } else if self.leg + 1 < count
-                && ui.add(Button::new(&t("s_atlas_next"), ButtonKind::Strong, current())).clicked()
-            {
+            } else if self.leg + 1 < count && ui.add(egui::Button::new(t("s_atlas_next")).selected(true)).clicked() {
                 self.leg += 1;
                 self.choose(path[self.leg + 1], true, now);
             }
         });
-        self.summary(ui, now);
-        if let Some((n, k)) = (self.leg..path.len() - 1)
-            .chain(0..self.leg)
-            .find_map(|n| self.plan.blocks.get(n).copied().flatten().map(|k| (n, k)))
-        {
-            let centre = self.is_centre(k) && path[n..=n + 1].contains(&k);
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                format!(
-                    "{} {} · {} · {}",
-                    t("s_atlas_leg"),
-                    n + 1,
-                    t(if centre { "s_atlas_centre" } else { "s_atlas_blocked" }),
-                    self.objects[k].name
-                ),
-            );
-        }
-
-        if path.iter().any(|&i| self.objects[i].system == "nyx") {
-            ui.colored_label(Color32::LIGHT_RED, t("s_atlas_unknown"));
-        }
     }
 
     fn card(&mut self, ui: &mut Ui, now: f64) {
         if let Some(i) = self.selected {
-            let o = &self.objects[i];
-            ui.heading(egui::RichText::new(&o.name).color(crate::color(current().accent)).strong());
-            ui.label(format!("{} · {}", o.system, o.kind));
-            if o.kind == "Clinic" {
-                ui.small(t("s_atlas_service_note"));
-            }
-            let radius = flight::dimensions(o).0;
-            if flight::display_radius(o) != radius {
-                ui.small(t("s_atlas_unscaled"));
-            } else if radius > 0. {
-                ui.label(tf("s_atlas_radius", &[("0", (radius / 1000.).into())]));
-            }
-            if o.children.is_empty() && matches!(o.kind.as_str(), "Planet" | "Moon") {
-                ui.small(t("s_atlas_no_sites"));
-            }
-            if let Some(j) = o.parent
-                && ui.link(&self.objects[j].name).clicked()
-            {
-                self.choose(j, true, now)
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(Button::new(&t("s_atlas_focus"), ButtonKind::Normal, current())).clicked() {
-                    self.choose(i, true, now)
-                }
-                let pinned = self.pins.contains(&i);
-                if ui
-                    .add(Button::new(
-                        &t(if pinned { "s_atlas_unpin" } else { "s_atlas_pin" }),
-                        ButtonKind::Normal,
-                        current(),
-                    ))
-                    .clicked()
-                    && !self.pins.remove(&i)
-                {
-                    self.pins.insert(i);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(Button::new(&t("s_atlas_start"), ButtonKind::Normal, current())).clicked() {
-                    self.route = true;
-                    self.start = Some(i)
-                }
-                if ui.add(Button::new(&t("s_atlas_finish"), ButtonKind::Strong, current())).clicked() {
-                    self.route = true;
-                    self.finish = Some(i)
-                }
-            });
-        }
-        if let Some(i) = self.selected {
+            self.target_panel(ui, i, now);
             self.flight_controls(ui, i, now);
         }
         if self.route && (self.start.is_some() || self.finish.is_some() || !self.stops.is_empty()) {
-            if self.start.is_some() && self.finish.is_some() && ui.button(t("s_atlas_reverse")).clicked() {
-                std::mem::swap(&mut self.start, &mut self.finish);
-                self.stops.reverse();
-            }
-            ui.heading(t("s_atlas_route"));
-            ui.small(t("s_atlas_direct"));
-            if self.uses_auto_om(&self.plan.path) {
-                ui.small(t("s_atlas_auto_om"));
-            }
-            self.mission_controls(ui, now);
-            ui.separator();
-            let path = self.planned();
-            if let Some(i) = self.start
-                && ui.link(format!("{} · {}", t("s_atlas_start"), self.objects[i].name)).clicked()
-            {
-                self.choose(i, true, now)
-            }
-            if let Some(&first) = path.first()
-                && Some(first) != self.start
-                && ui.link(&self.objects[first].name).clicked()
-            {
-                self.choose(first, true, now);
-            }
-            let mut total = 0.;
-            let mut blocked = false;
-            for (index, pair) in path.windows(2).enumerate() {
-                let (a, b) = (pair[0], pair[1]);
-                if self.objects[a].system == self.objects[b].system {
-                    let km = distance(self.objects[a].pos, self.objects[b].pos) / 1000.;
-                    total += km;
-                    if let Some(k) = self.plan.blocks[index] {
-                        blocked = true;
-                        ui.colored_label(
-                            Color32::LIGHT_RED,
-                            format!(
-                                "{} · {}",
-                                t(if self.is_centre(k) && (k == a || k == b) {
-                                    "s_atlas_centre"
-                                } else {
-                                    "s_atlas_blocked"
-                                }),
-                                self.objects[k].name
-                            ),
-                        );
-                    }
-                    ui.monospace(format!("{km:.2} km"));
-                } else {
-                    ui.strong(format!(
-                        "{} · {} → {}",
-                        t("s_atlas_jump"),
-                        self.objects[a].system,
-                        self.objects[b].system
-                    ));
-                }
-                if Some(b) != self.finish && ui.link(&self.objects[b].name).clicked() {
-                    self.choose(b, true, now)
-                }
-            }
-            if self.start.is_some() && self.finish.is_some() && path.is_empty() {
-                ui.label(t("s_atlas_no_route"));
-            }
-            if let Some(i) = self.finish
-                && ui.link(format!("{} · {}", t("s_atlas_finish"), self.objects[i].name)).clicked()
-            {
-                self.choose(i, true, now)
-            }
-            if total > 0. && !blocked {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t("s_atlas_speed"));
-                    ui.add(egui::DragValue::new(&mut self.speed).range(1.0..=300000.0).speed(500.).suffix(" km/s"));
-                });
-                let seconds = (total / self.speed).ceil() as u64;
-                let duration = format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
-                ui.strong(tf("s_atlas_total", &[("0", total.into()), ("1", duration.into())]));
-                ui.small(t("s_atlas_eta"));
-            }
-            if ui.add(Button::new(&t("s_atlas_clear"), ButtonKind::Normal, current())).clicked() {
-                self.stops.clear();
-                self.start = None;
-                self.finish = None
-            }
+            self.route_panel(ui, now);
         }
         if self.markers && !self.pins.is_empty() {
             ui.separator();
             ui.strong(t("s_atlas_marker"));
             for i in self.pins.clone() {
-                if ui.link(&self.objects[i].name).clicked() {
+                if ui.button(&self.objects[i].name).clicked() {
                     self.choose(i, true, now)
                 }
             }
@@ -1171,12 +1074,14 @@ impl Atlas {
             cam.pitch = from.pitch * (1. - k) + to.pitch * k;
             if u >= 1. { self.transition = None } else { ui.ctx().request_repaint() }
         }
-        let cam = &mut self.camera;
         if let Some(p) = pointer
             && scroll != 0.
+            && self.zoom_scene(p - center, side, scroll)
         {
-            cam.zoom(p - center, scroll)
+            ui.ctx().request_repaint();
+            return;
         }
+        let cam = &mut self.camera;
         if response.dragged_by(PointerButton::Secondary)
             || (response.dragged_by(PointerButton::Primary) && self.focus.is_some() && !ui.input(|i| i.modifiers.shift))
         {
@@ -1428,6 +1333,9 @@ impl Atlas {
                 self.query.clear();
                 self.selected = Some(i)
             }
+        } else if response.clicked() && pointer.is_some_and(|p| !scale_rect.contains(p)) {
+            self.selected = None;
+            self.nearby.clear();
         }
     }
 }
@@ -1451,6 +1359,24 @@ mod tests {
         let (data, _) = CachedChart::decode(&encoded, "123:456").unwrap();
         assert_eq!(data.drives["ship"], (1., 0.02));
         assert_eq!(data.objects[0].pos, [1., 2., 3.]);
+    }
+
+    #[test]
+    fn star_chart_catalog_survives_wait_and_late_retry_keeps_profiles() {
+        let path = std::env::temp_dir().join(format!("versekit-atlas-{}.json", versekit_core::testdir::run_tag()));
+        let cache = path.to_str().unwrap();
+        let catalog = serde_json::from_str(r#"{"starmapObjects":[{"guid":"a","className":"Port_A","type":"Manmade","system":"a","position":[1,2,3]}]}"#).unwrap();
+        let mut chart = CachedChart { stamp: "123".into(), catalog, drives: Drives::new() };
+        chart.save(cache, || true);
+        let (data, _) = CachedChart::load(cache, "123").unwrap();
+        assert_eq!(data.objects.len(), 1);
+        assert!(data.drives.is_empty());
+        chart.drives.insert("ship".into(), (1., 0.02));
+        chart.save(cache, || true);
+        chart.drives.clear();
+        chart.save(cache, || true);
+        assert_eq!(CachedChart::load(cache, "123").unwrap().0.drives["ship"], (1., 0.02));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1502,10 +1428,11 @@ mod tests {
         crate::install(&ctx);
         let mut a = atlas();
         a.query = "landing nyx".into();
-        let out = ctx.run_ui(Default::default(), |ui| {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
             ui.set_width(240.);
             a.places(ui, 300., 0.);
         });
+        out.textures_delta.clear();
         let position = |name: &str| {
             out.shapes
                 .iter()
@@ -1516,9 +1443,121 @@ mod tests {
                 .unwrap()
         };
         let name = position("Landing");
-        let detail = position(&format!("{} · Nyx I", a.objects[a.results[0]].kind));
+        let detail = position(&format!("{} · Nyx I", t("s_atlas_location")));
         assert_eq!(name.x, detail.x);
         assert!(name.y < detail.y);
+    }
+
+    #[test]
+    fn star_chart_zoom_out_crosses_system_boundary_and_returns() {
+        let mut a = atlas();
+        a.navigate(Some("nyx".to_owned()), None, 0.);
+        a.start = a.logged("Nyx1_site");
+        a.finish = a.logged("Port");
+        a.query = "Port".into();
+        assert!(!a.zoom_scene(Vec2::ZERO, 500., 0.));
+        assert!(!a.zoom_scene(Vec2::ZERO, 500., 100.));
+        assert!(!a.zoom_scene(Vec2::ZERO, 500., -90.));
+        assert!(a.zoom_scene(Vec2::ZERO, 500., -20.));
+        assert!(a.system.is_none());
+        assert_eq!(a.query, "Port");
+        a.return_to_system(1.);
+        assert_eq!(a.system.as_deref(), Some("nyx"));
+        assert_eq!(a.query, "Port");
+        assert_eq!(a.start, a.logged("Nyx1_site"));
+        assert_eq!(a.finish, a.logged("Port"));
+    }
+
+    #[test]
+    fn star_chart_word_matches_beat_transport_and_aliases() {
+        let mut a = atlas();
+        for (o, name) in a.objects.iter_mut().zip(["Lazarus Transport", "Port Tressler", "Portside"]) {
+            o.name = name.into();
+            o.search = name.to_lowercase();
+        }
+        a.query = "pOrT".into();
+        a.update_results();
+        assert_eq!(&a.results[..3], &[1, 2, 0]);
+    }
+
+    fn input_frame(a: &mut Atlas, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let size = vec2(800., 600.);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            if a.system.is_some() {
+                a.scene(ui, size, 0., None, &[]);
+            } else {
+                a.overview(ui, size, 0., None);
+            }
+        })
+        .textures_delta
+        .clear();
+    }
+
+    fn wheel(a: &mut Atlas, ctx: &egui::Context, pos: egui::Pos2) {
+        input_frame(a, ctx, vec![egui::Event::PointerMoved(pos)]);
+        input_frame(
+            a,
+            ctx,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., 40.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+    }
+
+    #[test]
+    fn star_chart_wheel_keeps_cursor_anchor_on_overview_and_system() {
+        let ctx = egui::Context::default();
+        let mut a = atlas();
+        let pos = egui::pos2(210., 185.);
+        let anchor = pos - egui::pos2(400., 300.);
+        wheel(&mut a, &ctx, pos);
+        assert!(a.overview_zoom > 1.);
+        assert!((a.overview_pan + anchor * a.overview_zoom - anchor).length() < 0.01);
+        a.navigate(Some("nyx".into()), None, 0.);
+        let extent = a.camera.extent;
+        wheel(&mut a, &egui::Context::default(), pos);
+        assert!(a.camera.extent < extent);
+        assert!((a.camera.pan + anchor * (extent / a.camera.extent) as f32 - anchor).length() < 0.01);
+    }
+
+    #[test]
+    fn star_chart_wheel_anchors_selected_and_empty_click_clears_after_drag() {
+        let mut a = atlas();
+        a.navigate(Some("nyx".into()), None, 0.);
+        let i = a.logged("Nyx1").unwrap();
+        a.selected = Some(i);
+        let point = a.objects[i].pos;
+        let before = a.camera.project(point, 600.);
+        let old = a.camera.extent;
+        wheel(&mut a, &egui::Context::default(), egui::pos2(117., 219.));
+        assert!(a.camera.extent < old);
+        assert!((a.camera.project(point, 600.) - before).length() < 0.01);
+        let ctx = egui::Context::default();
+        let start = egui::pos2(80., 70.);
+        let end = egui::pos2(160., 90.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(start)]);
+        input_frame(&mut a, &ctx, vec![button(start, true)]);
+        input_frame(&mut a, &ctx, vec![egui::Event::PointerMoved(end)]);
+        input_frame(&mut a, &ctx, vec![button(end, false)]);
+        assert_eq!(a.selected, Some(i));
+        input_frame(&mut a, &ctx, vec![button(end, true)]);
+        input_frame(&mut a, &ctx, vec![button(end, false)]);
+        assert_eq!(a.selected, None);
     }
 
     #[test]
@@ -1872,6 +1911,7 @@ mod tests {
                 let image = crate::test_picture::frame(&ctx, current(), vec2(3440., 1440.), 1., |ui| a.show(ui, None));
                 crate::test_picture::keep(&image, name).unwrap();
             };
+            render(&mut a, "overview-wide.png");
             a.navigate(Some("stanton".into()), None, 0.);
             render(&mut a, "stanton-wide.png");
             let nyx = a.logged("Nyx1").unwrap();
@@ -1908,7 +1948,8 @@ mod tests {
                 .unwrap();
         data.pending = Some(pending);
         send.send(ReadEvent::Done(Some(data))).unwrap();
-        let out = ctx.run_ui(Default::default(), |ui| chart.show(ui, None));
+        let mut out = ctx.run_ui(Default::default(), |ui| chart.show(ui, None));
+        out.textures_delta.clear();
         assert!(
             out.shapes.iter().any(|s| {
                 matches!(&s.shape, egui::Shape::Text(label) if label.galley.text() == t("s_atlas_overview"))

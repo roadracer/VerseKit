@@ -15,7 +15,45 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use super::panel::{AMBER, CYAN, INK, SOFT};
 use super::*;
+
+fn rank(name: &str, query: &str) -> u8 {
+    if name == query {
+        0
+    } else if name.split(|c: char| !c.is_alphanumeric()).any(|word| word == query) {
+        1
+    } else if name.starts_with(query) {
+        2
+    } else if name.split(|c: char| !c.is_alphanumeric()).any(|word| word.starts_with(query)) {
+        3
+    } else if name.contains(query) {
+        4
+    } else {
+        5
+    }
+}
+
+fn highlighted(name: &str, query: &str, font: egui::FontId) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let lower = name.to_lowercase();
+    let mut start = 0;
+    let mut append = |text: &str, color| {
+        job.append(text, 0., egui::TextFormat { font_id: font.clone(), color, ..Default::default() })
+    };
+    if !query.is_empty() && lower.len() == name.len() {
+        for (i, _) in lower.match_indices(query) {
+            let end = i + query.len();
+            if name.is_char_boundary(i) && name.is_char_boundary(end) {
+                append(&name[start..i], INK);
+                append(&name[i..end], AMBER);
+                start = end;
+            }
+        }
+    }
+    append(&name[start..], INK);
+    job
+}
 
 impl Atlas {
     pub(super) fn turn(&mut self, angle: f64) {
@@ -26,13 +64,26 @@ impl Atlas {
     }
 
     pub(super) fn details(&mut self, ui: &mut Ui, now: f64, height: f32) {
-        egui::ScrollArea::vertical().id_salt(("atlas-card", self.selected)).max_height(height).show(ui, |ui| {
-            if self.selected.is_none() && self.start.is_none() && self.finish.is_none() {
-                ui.heading(t("s_atlas_route"));
-                ui.label(t("s_atlas_pick_start"));
-            }
-            self.card(ui, now);
-        });
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(7, 19, 28))
+            .stroke((1., Color32::from_rgb(40, 80, 93)))
+            .inner_margin(egui::Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("atlas-card")
+                    .auto_shrink([false, false])
+                    .max_height((height - 22.).max(100.))
+                    .show(ui, |ui| {
+                        panel::controls(ui);
+                        ui.spacing_mut().item_spacing = vec2(8., 6.);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        if self.selected.is_none() && self.start.is_none() && self.finish.is_none() {
+                            ui.heading(t("s_atlas_route"));
+                            ui.label(t("s_atlas_pick_start"));
+                        }
+                        self.card(ui, now);
+                    });
+            });
     }
 
     pub(super) fn update_results(&mut self) {
@@ -64,17 +115,61 @@ impl Atlas {
             .collect();
         self.results.sort_by_cached_key(|&i| {
             let name = self.objects[i].name.to_lowercase();
-            (name != q, !name.starts_with(&q), name)
+            (rank(&name, &q), name)
         });
     }
 
     pub(super) fn places(&mut self, ui: &mut Ui, height: f32, now: f64) {
-        ui.heading(t("s_atlas_objects"));
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text(t("s_atlas_search"))
-                .desired_width(ui.available_width()),
-        );
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(7, 19, 28))
+            .stroke((1., Color32::from_rgb(40, 80, 93)))
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                panel::controls(ui);
+                ui.spacing_mut().item_spacing = vec2(6., 5.);
+                self.place_list(ui, height - 22., now);
+            });
+    }
+
+    fn place_list(&mut self, ui: &mut Ui, height: f32, now: f64) {
+        let bottom = ui.cursor().top() + height;
+        let header = ui
+            .horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(5., 16.), Sense::hover());
+                ui.painter().rect_filled(r, 0., CYAN);
+                ui.colored_label(
+                    CYAN,
+                    egui::RichText::new(t("s_atlas_objects").to_uppercase()).strong().extra_letter_spacing(1.),
+                );
+            })
+            .response
+            .rect;
+        let field = ui
+            .horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(24., 44.), Sense::hover());
+                panel::search_icon(ui.painter(), r.center());
+                let width = (ui.available_width() - 50.).max(40.);
+                let field = ui.add_sized(
+                    [width, 44.],
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text(t("s_atlas_search"))
+                        .desired_width(width)
+                        .align(Align2::LEFT_CENTER),
+                );
+                if !self.query.is_empty()
+                    && ui
+                        .add_sized([44., 44.], egui::Button::new("×"))
+                        .on_hover_text(t("s_atlas_clear_search"))
+                        .clicked()
+                {
+                    self.query.clear();
+                    self.nearby.clear();
+                    field.request_focus();
+                }
+                field
+            })
+            .inner;
         if field.changed() {
             self.nearby.clear();
         }
@@ -84,7 +179,7 @@ impl Atlas {
         }
         let query = !self.query.trim().is_empty();
         let cluster = !self.nearby.is_empty();
-        let max_height = (height - field.rect.height() - 52.).max(96.);
+
         if cluster {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(t("s_atlas_overlap"));
@@ -102,6 +197,15 @@ impl Atlas {
         }
         self.update_results();
         let rows = if cluster { &self.nearby } else { &self.results };
+        ui.painter().text(
+            egui::pos2(ui.max_rect().right() - 5., header.center().y),
+            Align2::RIGHT_CENTER,
+            rows.len(),
+            TextStyle::Monospace.resolve(ui.style()),
+            CYAN,
+        );
+        let max_height = (bottom - ui.cursor().top()).max(54.);
+        let needle = self.query.trim().to_lowercase();
         if rows.is_empty() {
             ui.label(t(if query || cluster { "s_atlas_empty" } else { "s_atlas_no_sites" }));
             return;
@@ -112,7 +216,7 @@ impl Atlas {
             None
         };
         let row_height =
-            (ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Small) + 10.).max(44.);
+            (ui.text_style_height(&TextStyle::Body) + ui.text_style_height(&TextStyle::Heading) + 18.).max(60.);
         egui::ScrollArea::vertical()
             .id_salt(("atlas-places", &self.search_key, cluster))
             .max_height(max_height)
@@ -121,7 +225,17 @@ impl Atlas {
                     let i = rows[n];
                     let o = &self.objects[i];
                     let parent = o.parent.map_or(o.system.as_str(), |j| self.objects[j].name.as_str());
-                    let detail = format!("{} · {}", o.kind, parent);
+                    let kind = t(match o.kind.as_str() {
+                        "Moon" => "s_atlas_moon",
+                        "Planet" => "s_atlas_planet",
+                        "JumpPoint" => "s_atlas_gate",
+                        "Clinic" => "s_atlas_clinics",
+                        "Manmade" => "s_atlas_station",
+                        "LandingZone" => "s_atlas_landing",
+                        "Outpost" | "ManmadeOutpost" => "s_atlas_outpost",
+                        _ => "s_atlas_location",
+                    });
+                    let detail = format!("{kind} · {parent}");
                     let selected = Some(i) == self.selected;
                     if ui
                         .push_id(i, |ui| {
@@ -135,22 +249,52 @@ impl Atlas {
                                     format!("{} · {}", o.name, detail),
                                 )
                             });
-                            let line = |text: &str, style| {
-                                egui::WidgetText::from(text).into_galley(
-                                    ui,
-                                    Some(egui::TextWrapMode::Truncate),
-                                    (response.rect.width() - 16.).max(1.),
-                                    style,
-                                )
-                            };
-                            let name = line(&o.name, TextStyle::Body);
-                            let context = line(&detail, TextStyle::Small);
-                            let pos =
-                                response.rect.left_center() + vec2(8., -(name.size().y + context.size().y + 2.) / 2.);
-                            let second = pos + vec2(0., name.size().y + 2.);
-                            let painter = ui.painter_at(response.rect);
-                            painter.galley(pos, name, ui.visuals().text_color());
-                            painter.galley(second, context, ui.visuals().weak_text_color());
+                            let r = response.rect;
+                            let painter = ui.painter_at(r);
+                            let hot = response.hovered() || response.has_focus();
+                            painter.rect_filled(
+                                r,
+                                0.,
+                                if hot {
+                                    Color32::from_rgb(21, 67, 85)
+                                } else if selected {
+                                    Color32::from_rgb(18, 53, 68)
+                                } else {
+                                    Color32::from_rgb(11, 28, 40)
+                                },
+                            );
+                            painter.line_segment(
+                                [r.left_top(), r.left_bottom()],
+                                (
+                                    if selected { 4. } else { 2. },
+                                    if hot || selected { CYAN } else { Color32::from_rgb(49, 81, 93) },
+                                ),
+                            );
+                            let w = (r.width() - 34.).max(1.);
+                            let font = TextStyle::Heading.resolve(ui.style());
+                            let name = egui::WidgetText::from(highlighted(&o.name, &needle, font)).into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                w,
+                                TextStyle::Heading,
+                            );
+                            let context = egui::WidgetText::from(detail).into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                w,
+                                TextStyle::Body,
+                            );
+                            let pos = r.left_center() + vec2(11., -(name.size().y + context.size().y + 3.) / 2.);
+                            let second = pos + vec2(0., name.size().y + 3.);
+                            painter.galley(pos, name, INK);
+                            painter.galley(second, context, SOFT);
+                            painter.text(
+                                r.right_center() - vec2(12., 0.),
+                                Align2::CENTER_CENTER,
+                                if selected { "◆" } else { "›" },
+                                TextStyle::Body.resolve(ui.style()),
+                                if selected || hot { CYAN } else { SOFT },
+                            );
                             response.on_hover_text(format!("{} · {} · {}", o.name, o.system, o.key))
                         })
                         .inner
