@@ -390,7 +390,6 @@ impl Operations {
                 ],
             ));
         });
-        let mut priorities = Vec::new();
         let width = ui.available_width().max(200.0);
         let font = egui::TextStyle::Small.resolve(ui.style());
         let percent_width = ui.painter().layout_no_wrap("100%".into(), font, ui.visuals().text_color()).size().x;
@@ -450,7 +449,7 @@ impl Operations {
                 if self.scene_frame.is_some() || !demo {
                     Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
                 }
-                self.fleet_ship = key.clone();
+                self.fleet_ship = key;
             }
             let online = flag(member, "online") || m.is_some();
             let dot = if !online {
@@ -531,60 +530,18 @@ impl Operations {
             let place = live_place(m).unwrap_or("—");
             let alarm = if injury { t("hk_party_injured") } else { alerts.detail() };
             let detail = if danger && !alarm.is_empty() { format!("{alarm} · {place}") } else { place.to_owned() };
-            if danger || m.is_none() {
-                let rank = if critical {
-                    0
-                } else if danger {
-                    1
-                } else {
-                    2
-                };
-                let reason = if danger { format!("{health}  {detail}") } else { status.clone() };
-                priorities.push((rank, id, key, format!("{who}  ·  {reason}")));
-            }
+            let summary = format!("{who} · {status} · {health} · {detail}");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &summary));
             if danger {
                 ui.painter().rect_filled(line, 2, ui.visuals().warn_fg_color.gamma_multiply(0.13));
             }
             row_text(ui, line, &detail, if danger { ui.visuals().warn_fg_color } else { dot }, false);
             response.on_hover_text(format!(
-                "{who} · {status} · {}",
+                "{summary} · {}",
                 if online { t("hk_party_online") } else { t("hk_party_no_contact") }
             ));
         }
         ui.spacing_mut().item_spacing.y = space;
-        if !priorities.is_empty() {
-            priorities.sort_by_key(|row| row.0);
-            ui.add_space(6.);
-            ui.strong(t("hk_party_priority"));
-            for (rank, id, key, label) in priorities {
-                let color = match rank {
-                    0 => ui.visuals().error_fg_color,
-                    1 => ui.visuals().warn_fg_color,
-                    _ => ui.visuals().text_color(),
-                };
-                let (r, _) = ui.allocate_exact_size(egui::vec2(width, 34.), egui::Sense::hover());
-                let response = ui.interact(r, ui.scope_id().with(("priority", id)), egui::Sense::click());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-                ui.painter().rect_filled(r, 2, color.gamma_multiply(if response.hovered() { 0.21 } else { 0.09 }));
-                ui.painter().vline(r.left() + 1., r.y_range(), egui::Stroke::new(3., color));
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    label.clone(),
-                    egui::TextStyle::Heading.resolve(ui.style()),
-                    color,
-                );
-                job.wrap.max_width = r.width() - 16.;
-                job.wrap.max_rows = 1;
-                let line = ui.painter().layout_job(job);
-                ui.painter_at(r).galley(r.left_center() + egui::vec2(9., -line.size().y / 2.), line, color);
-                if roster_click(ui, &response) {
-                    if self.scene_frame.is_some() || !demo {
-                        Self::toggle_patrol_focus(&mut self.patrol_focus, if demo { id } else { &key });
-                    }
-                    self.fleet_ship = key;
-                }
-                response.on_hover_text(label);
-            }
-        }
     }
 
     pub(super) fn fleet_map(&mut self, ui: &mut Ui, room: &Value, theme: &str, demo: bool) {
@@ -814,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn priority_focus_targets_the_injured_member_and_ignores_offline_metrics() {
+    fn roster_has_one_target_for_the_injured_member_and_ignores_offline_metrics() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut ops = Operations::default();
         ops.preview_frame(Some((10, 0.)));
@@ -827,11 +784,12 @@ mod tests {
             .with_context_setup(crate::install)
             .build_ui_state(move |ui, ops: &mut Operations| ops.roster(ui, &room, true), ops);
         harness.run_steps(2);
-        let row = harness
-            .query_all_by(|n| n.label().is_some_and(|s| s.contains("Nova") && s.contains("52%")))
-            .next()
-            .expect("injury summary");
-        row.click();
+        {
+            let mut rows = harness.query_all_by(|n| n.label().is_some_and(|s| s.contains("Nova") && s.contains("52%")));
+            let row = rows.next().expect("injured crew member");
+            assert!(rows.next().is_none(), "no duplicate alert row");
+            row.click();
+        }
         harness.run_steps(2);
         assert_eq!(harness.state().patrol_focus, "Nova");
         assert!(harness.query_all_by(|n| n.label().is_some_and(|s| s.contains("stale place"))).next().is_none());

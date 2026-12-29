@@ -2307,8 +2307,8 @@ impl OverlayApp {
         }
     }
 
-    /// The hotkey of the main window and its key on the Stream Deck: a main window in front is closed as by its own
-    /// button (the program goes on); one that is behind, hidden or not there is shown as by
+    /// The hotkey of the main window and its key on the Stream Deck: a main window in front goes away
+    /// while the program goes on; one that is behind, hidden or not there is shown as by
     /// [`OverlayApp::show_main_by_key`].
     fn toggle_main_by_key(&mut self) {
         // The same decision as the key of the Stream Deck shows (`streamdeck::MainWindow`).
@@ -2317,7 +2317,7 @@ impl OverlayApp {
         match window.press() {
             versekit_core::streamdeck::MainPress::Close => {
                 if let Some(hwnd) = found {
-                    window_signal::close_window(hwnd);
+                    window_signal::send(hwnd, if cfg!(windows) { Signal::Hide } else { Signal::Close });
                 }
             }
             versekit_core::streamdeck::MainPress::Open | versekit_core::streamdeck::MainPress::ToFront => {
@@ -4629,6 +4629,7 @@ pub fn run(args: Args, paths: Option<Paths>, points: i64) -> eframe::Result {
                     // The pages are for the main window; the overlay has none.
                     Signal::Close
                     | Signal::Show
+                    | Signal::Hide
                     | Signal::OpenGeneral
                     | Signal::OpenTranslation
                     | Signal::OpenAbout

@@ -168,6 +168,8 @@ pub enum Signal {
     /// Show the tab "Signatur" of the page "Mining" (the teaching of the digits, where the overlay cannot start the
     /// small window).
     OpenSignature = 15,
+    /// Hide only the main window (hotkey or Stream Deck).
+    Hide = 16,
 }
 
 impl Signal {
@@ -186,6 +188,7 @@ impl Signal {
             13 => Some(Signal::Show),
             14 => Some(Signal::OpenBank),
             15 => Some(Signal::OpenSignature),
+            16 => Some(Signal::Hide),
             _ => None,
         }
     }
@@ -859,11 +862,12 @@ mod tests {
             Signal::Show,
             Signal::OpenBank,
             Signal::OpenSignature,
+            Signal::Hide,
         ] {
             assert_eq!(Signal::from_code(signal as usize), Some(signal));
         }
         assert_eq!(Signal::from_code(0), None);
-        assert_eq!(Signal::from_code(16), None);
+        assert_eq!(Signal::from_code(17), None);
     }
 
     /// A page handed over by a key of the Stream Deck opens only when it is one of the menu.
@@ -1045,6 +1049,7 @@ mod tests {
             Signal::Show,
             Signal::OpenBank,
             Signal::OpenSignature,
+            Signal::Hide,
         ];
         let mut bytes = std::collections::HashSet::new();
         for asked in all.map(Asked::Signal).into_iter().chain([Asked::Close]) {

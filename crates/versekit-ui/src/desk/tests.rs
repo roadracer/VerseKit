@@ -149,26 +149,31 @@ fn patrol_panel_steps_and_playback_are_clickable_without_sending_game_actions() 
 }
 
 #[test]
-fn party_space_on_priority_opens_the_compact_scene_without_starting_playback() {
-    let mut scene = Desk::new(None, false);
-    scene.pose(4, false, "party", 10);
-    let mut drill = of(scene);
-    drill.set_size(vec2(500., 490.));
-    drill.run_steps(3);
-    click_on(&mut drill, &versekit_core::language::t("hk_party_ops"));
-    drill
-        .query_all_by(|n| n.label().is_some_and(|s| s.contains("Nova") && s.contains("52%")))
-        .next()
-        .expect("priority row")
-        .focus();
-    key(&mut drill, Key::Enter, true, false);
-    key(&mut drill, Key::Enter, false, false);
-    assert!(drill.query_all_by_label("party-body-partyScene").next().is_none());
-    drill.run_steps(30);
-    key(&mut drill, Key::Space, true, false);
-    key(&mut drill, Key::Space, false, false);
-    assert!(!drill.state().desk.sim.play);
-    assert!(drill.query_all_by_label("party-body-partyScene").next().is_some());
+fn party_space_on_roster_member_opens_the_compact_scene_without_starting_playback() {
+    // Nova is visible immediately. Arden must scroll into view before activation.
+    for (member, offscreen) in [("Nova", false), ("Arden", true)] {
+        let mut scene = Desk::new(None, false);
+        scene.pose(4, false, "party", 10);
+        let mut drill = of(scene);
+        drill.set_size(vec2(500., 490.));
+        drill.run_steps(3);
+        click_on(&mut drill, &versekit_core::language::t("hk_party_ops"));
+        drill
+            .query_all_by(|n| n.label().is_some_and(|s| s.contains(member) && (offscreen || s.contains("52%"))))
+            .next()
+            .expect("roster member")
+            .focus();
+        if offscreen {
+            key(&mut drill, Key::Enter, true, false);
+            key(&mut drill, Key::Enter, false, false);
+            assert!(drill.query_all_by_label("party-body-partyScene").next().is_none());
+            drill.run_steps(30);
+        }
+        key(&mut drill, Key::Space, true, false);
+        key(&mut drill, Key::Space, false, false);
+        assert!(!drill.state().desk.sim.play);
+        assert!(drill.query_all_by_label("party-body-partyScene").next().is_some());
+    }
 }
 
 #[test]

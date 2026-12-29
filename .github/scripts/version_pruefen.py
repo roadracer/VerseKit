@@ -29,9 +29,16 @@ def main():
     if tag.startswith('hobokit-'):
         identity = 'crates/versekit-core/hobokit_identity.rs'
         with open(identity, encoding='utf-8') as f:
-            revision = re.search(r'^pub const HOBOKIT_REVISION: u32 = ([1-9][0-9]*);$', f.read(), re.M)
+            source = f.read()
+        revision = re.search(r'^pub const HOBOKIT_REVISION: u32 = ([1-9][0-9]*);$', source, re.M)
+        product = re.search(r'^pub const HOBOKIT_PRODUCT_VERSION: &str = "([0-9]+\.[0-9]+\.[0-9]+)";$', source, re.M)
         code = version_im_code()
         if revision and code and tag == f'hobokit-{code}-r{revision.group(1)}':
+            with open(f'hobokit/releases/{tag[8:]}.md', encoding='utf-8') as notes:
+                if not product or notes.readline().rstrip('\n') != f'# HoboKit {product.group(1)}':
+                    print('::error::HoboKit release heading must match HOBOKIT_PRODUCT_VERSION.')
+                    return 1
+            print(product.group(1))
             return 0
         print('::error::HoboKit tag does not match the workspace version and HOBOKIT_REVISION.')
         return 1

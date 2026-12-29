@@ -6,6 +6,8 @@
 
 h_credits_title
 h_update_version
+hk_patrol_rates_compact
+hk_patrol_rates_minimal
 
 # The patch page: the kind of change "Text" and the source "Erkul" (a name) read the same in both languages.
 s_pv_art_text

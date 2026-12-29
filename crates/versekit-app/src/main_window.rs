@@ -66,8 +66,7 @@ struct MainWindow {
     restarting: Option<Arc<AtomicBool>>,
     /// The title bar of the system, dark or light with the scheme.
     title_bar: versekit_ui::window_look::TitleBar,
-    /// The window was told to end for good (an update, a restart, the end of the assistant): closing it is not
-    /// hiding it any more.
+    /// An internal close owns its own overlay lifetime (assistant, restart or update).
     ending: bool,
     /// The handle of the window for the system (0 where it has none), to ask whether it is on screen.
     hwnd: isize,
@@ -114,17 +113,13 @@ enum Closing {
     Keep,
 }
 
-/// The way a request to close the window is answered. `ending`: the window was told to end for good;
-/// `saving`: a backup is being written, which a cut would break; `restarting`: the program is starting anew;
-/// `way_back`: an overlay runs that can bring the window back (its gear, its icon, a second start).
-fn closing(ending: bool, saving: bool, restarting: bool, way_back: bool) -> Closing {
+/// Only an explicit toggle can hide the window. A native close takes precedence.
+fn closing(saving: bool, restarting: bool, toggle_only: bool) -> Closing {
     if restarting {
         Closing::Close
     } else if saving {
         Closing::Keep
-    } else if ending {
-        Closing::Close
-    } else if way_back {
+    } else if toggle_only {
         Closing::Hide
     } else {
         Closing::Close
@@ -244,11 +239,17 @@ fn watch_hidden_window(hwnd: isize, ctx: egui::Context) {
     }
 }
 
-/// Does the player's closing only take the window out of sight? Where the overlay runs (`overlay`) and it has its
-/// icon next to the clock to bring the window back (`windows`). Elsewhere there is no such icon: the window ends,
-/// as 4.12 does there, and the gear of the overlay or a second start opens a new one.
-fn hides_on_close(windows: bool, overlay_running: bool, overlay_enabled: bool) -> bool {
-    windows && overlay_running && overlay_enabled
+/// A restart may already have launched its replacement when the old window exits.
+fn close_on_exit(
+    internal: bool,
+    restarting: bool,
+    by_overlay: bool,
+    other_main: impl FnOnce() -> bool,
+    close: impl FnOnce(),
+) {
+    if !internal && !restarting && !by_overlay && !other_main() {
+        close();
+    }
 }
 
 impl MainWindow {
@@ -265,6 +266,23 @@ impl eframe::App for MainWindow {
     /// contract index, the language texts) are not freed piece by piece any more, the process takes its memory
     /// back at once.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        close_on_exit(
+            self.ending,
+            self.restarting.is_some(),
+            self.signals.ended(),
+            || {
+                // Unix has a single socket per role, whose key is not a native window handle.
+                cfg!(windows)
+                    && window_signal::find_all(Role::Main)
+                        .into_iter()
+                        .any(|other| other != self.hwnd && window_signal::is_shown(other))
+            },
+            || {
+                if let Some(hwnd) = window_signal::find(Role::Overlay) {
+                    window_signal::close_window(hwnd);
+                }
+            },
+        );
         versekit_core::deferred::begin_shutdown();
         // While the graphics are still there: at the end of the thread they may be gone already.
         versekit_ui::desk::forget();
@@ -336,44 +354,27 @@ impl eframe::App for MainWindow {
                 self.restarting = Some(restart(self.data.clone(), reopen));
             }
         }
-        // The player closes the window: with an overlay running it only goes out of sight on Windows (the program
-        // goes on, as 4.12 does with its overlay); no closing while the backup works, since a cut file would be
-        // the result.
         let mut just_hid = false;
-        if ui.input(|i| i.viewport().close_requested()) {
-            let ending = self.ending || self.signals.ended();
-            let overlay = window_signal::find(Role::Overlay);
-            let enabled = self.page.overlay_enabled();
-            let way_back = !ending && hides_on_close(cfg!(windows), overlay.is_some(), enabled);
-            let what = closing(ending, self.page.backup_working(), self.restarting.is_some(), way_back);
+        let close = ui.input(|i| i.viewport().close_requested());
+        let toggle = self.signals.take_hide() && !self.ending && !self.signals.ended() && self.restarting.is_none();
+        if close || toggle {
+            let what = closing(self.page.backup_working(), self.restarting.is_some(), !close);
             trail::step(&closing_line(what, self.signals.ended()));
             match what {
-                Closing::Close => {
-                    // Role lookup is scoped to this data folder. Let the overlay run its normal shutdown.
-                    if cfg!(windows)
-                        && !ending
-                        && self.restarting.is_none()
-                        && !enabled
-                        && let Some(hwnd) = overlay
-                        && !window_signal::find_all(Role::Main)
-                            .into_iter()
-                            .any(|other| other != self.hwnd && window_signal::is_shown(other))
-                    {
-                        window_signal::close_window(hwnd);
-                    }
-                }
+                Closing::Close => {}
                 Closing::Hide => {
+                    self.page.before_hide();
                     self.hidden = true;
                     just_hid = true;
                     watch_hidden_window(self.hwnd, ui.ctx().clone());
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 }
-                Closing::Keep => {
+                Closing::Keep if close => {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     // The page counted the closing already; the window stays, so its use counts on as a new opening.
                     self.page.count_window_again();
                 }
+                Closing::Keep => {}
             }
         }
         // Out of sight, the window watches the overlay that can bring it back: with the overlay gone (ended without
@@ -724,30 +725,26 @@ mod tests {
         list.iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// ⚠ Off Windows there is no icon next to the clock: a hidden window could only be found by a second start.
     #[test]
-    fn closing_hides_the_window_only_where_the_icon_next_to_the_clock_brings_it_back() {
-        assert!(!hides_on_close(true, true, false), "a disabled overlay can still have a running process");
-        assert!(hides_on_close(true, true, true), "Windows with an overlay: the icon brings it back");
-        assert!(!hides_on_close(false, true, true), "Linux with an overlay: the window ends, the gear opens a new one");
-        assert!(
-            !hides_on_close(true, false, true) && !hides_on_close(false, false, true),
-            "no overlay: the program ends"
-        );
-        assert_eq!(closing(false, false, false, hides_on_close(false, true, true)), Closing::Close);
+    fn closing_quits_unless_a_backup_is_running_or_only_a_toggle_was_requested() {
+        assert_eq!(closing(false, false, false), Closing::Close);
+        assert_eq!(closing(false, false, true), Closing::Hide);
+        assert_eq!(closing(true, false, false), Closing::Keep);
+        assert_eq!(closing(true, false, true), Closing::Keep);
+        assert_eq!(closing(true, true, false), Closing::Close);
     }
 
     #[test]
-    fn closing_the_window_hides_it_while_an_overlay_can_bring_it_back_and_ends_it_otherwise() {
-        // (ending, saving, restarting, way_back)
-        assert_eq!(closing(false, false, false, true), Closing::Hide, "the player's closing with an overlay");
-        assert_eq!(closing(false, false, false, false), Closing::Close, "no way back: the program ends");
-        assert_eq!(closing(true, false, false, true), Closing::Close, "told to end for good");
-        assert_eq!(closing(true, false, false, false), Closing::Close);
-        assert_eq!(closing(false, true, false, true), Closing::Keep, "a backup is being written");
-        assert_eq!(closing(false, true, false, false), Closing::Keep);
-        assert_eq!(closing(false, true, true, true), Closing::Close, "a restart goes on during the backup");
-        assert_eq!(closing(false, false, true, true), Closing::Close, "the restart ends the window");
+    fn closing_only_the_last_main_window_ends_the_overlay_and_spares_a_replacement() {
+        let closed = std::cell::Cell::new(0);
+        let close = || closed.set(closed.get() + 1);
+        close_on_exit(true, false, false, || false, close);
+        close_on_exit(false, true, false, || false, close);
+        close_on_exit(false, false, true, || false, close);
+        close_on_exit(false, false, false, || true, close);
+        assert_eq!(closed.get(), 0);
+        close_on_exit(false, false, false, || false, close);
+        assert_eq!(closed.get(), 1);
     }
 
     /// ⚠ A hidden window nobody can bring back would run on unseen, holding the program file and its ports.
@@ -1036,7 +1033,10 @@ mod tests {
         {
             let title = viewport.title.expect("a title");
             assert!(!title.is_empty(), "{name}");
-            assert!(!title.contains(versekit_core::edition::VERSION), "{name} names the version: {title}");
+            assert!(
+                !title.contains(versekit_core::edition::HOBOKIT_PRODUCT_VERSION),
+                "{name} names the version: {title}"
+            );
         }
     }
 

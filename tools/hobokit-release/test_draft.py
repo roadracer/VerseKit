@@ -160,6 +160,16 @@ class DraftTests(unittest.TestCase):
         return [call[2] for call in self.calls if call[:2] == ["gh", "release"]
                 and call[2] not in {"view", "download"}]
 
+    def test_product_title_uses_reviewed_heading_and_keeps_technical_tag(self):
+        self.files = {}
+        self.reviewed_notes = NOTES.replace("5.13.3 r4", "1.0.0")
+        self.metadata["body"] = self.reviewed_notes
+        self.metadata["name"] = "HoboKit 1.0.0"
+        self.run_mode("stage", self.candidate)
+        self.metadata["name"] = "HoboKit 5.13.3 r4"
+        with self.assertRaisesRegex(ValueError, "title or description differs"):
+            self.run_mode("stage", self.candidate)
+
     def test_create_and_resume_partial_draft(self):
         for existing in ({}, {BINARIES[0]: self.attested[BINARIES[0]]}):
             with self.subTest(existing=existing):

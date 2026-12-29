@@ -929,6 +929,7 @@ pub struct MainSignals {
     overview: Arc<AtomicBool>,
     /// Shown on the page it shows (the hotkey of the main window).
     show: Arc<AtomicBool>,
+    hide: Arc<AtomicBool>,
     settings: Arc<AtomicBool>,
     close: Arc<AtomicBool>,
     /// The window stays open whatever the overlay says (a restore is starting the program anew: the overlay
@@ -1012,6 +1013,11 @@ impl MainSignals {
         signals
     }
 
+    /// Consume a toggle separately from a request to quit.
+    pub fn take_hide(&self) -> bool {
+        self.hide.swap(false, Ordering::Relaxed)
+    }
+
     /// Keeps the page a key of the Stream Deck asked for, for the next frame.
     pub fn note_page(&self, key: &str) {
         *self.page_key.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key.to_string());
@@ -1022,6 +1028,7 @@ impl MainSignals {
         let flag = match signal {
             Signal::Overview => &self.overview,
             Signal::Show => &self.show,
+            Signal::Hide => &self.hide,
             Signal::Settings => &self.settings,
             Signal::Close => &self.close,
             Signal::OpenGeneral
@@ -3774,12 +3781,7 @@ impl SamplePage {
         // not settled yet counts too.
         let closing = ui.input(|i| i.viewport().close_requested());
         if closing {
-            self.count_window_end(None);
-            if let Some((place, _)) = self.window_seen.take() {
-                self.window = Some(place);
-            }
-            // What the pages hold back for a moment is written now (4.12 `before_close`), before any page draws.
-            self.write_held_back();
+            self.finish_window_session();
         }
         self.extension_frame(ui, true);
         // How a start of the game went: the reason it did not work stands in the foot like in 4.12.
@@ -4219,6 +4221,20 @@ impl SamplePage {
         if let Some(usage) = &self.usage {
             versekit_core::usage::register(usage);
         }
+    }
+
+    fn finish_window_session(&mut self) {
+        self.count_window_end(None);
+        if let Some((place, _)) = self.window_seen.take() {
+            self.window = Some(place);
+        }
+        self.write_held_back();
+    }
+
+    /// A hotkey hides the window without a close event. Flush edits before rendering pauses.
+    pub fn before_hide(&mut self) {
+        self.finish_window_session();
+        self.save_settings_and_wait();
     }
 
     /// The window comes back after its closing only took it out of sight, or stays open after all: the next frame
@@ -5427,11 +5443,11 @@ impl SamplePage {
         let word_key = head_word(self.real(), self.test_build, test_run);
         let word = word_key.map(t);
         let version = if !self.real() && self.test_build {
-            concat!(env!("CARGO_PKG_VERSION"), "-rc2")
+            format!("{}-dev", versekit_core::edition::HOBOKIT_PRODUCT_VERSION)
         } else {
-            versekit_core::edition::VERSION
+            versekit_core::edition::hobokit_version()
         };
-        let mark = widgets::version_mark(&mut left, scheme, version, word.as_deref());
+        let mark = widgets::version_mark(&mut left, scheme, &version, word.as_deref());
         let mark = if test_run { mark.on_hover_text(t("s_kopf_testfassung_h")) } else { mark };
         // Sample page only: a click on the version switches stable and test build.
         if !self.real() {
@@ -5649,7 +5665,7 @@ impl SamplePage {
             (self.updates.own_version().to_string(), self.updates.newer().map(str::to_string))
         } else {
             let newer = (!self.update_version.is_empty()).then(|| self.update_version.clone());
-            (versekit_core::edition::VERSION.to_string(), newer)
+            (versekit_core::edition::hobokit_version(), newer)
         }
     }
 
@@ -5929,13 +5945,17 @@ impl SamplePage {
                     if self.telemetry_only()
                         && let Some((sim, client, latency)) = self.telemetry.desk.panel_rates()
                     {
-                        let client = format!("FPS {}", number(client));
+                        let client = t("ov_fps_allein").replace("{0}", &number(client));
                         if sim {
                             let latency = number(latency);
                             let sim_ping = t("ov_ping").replace("{0}", &latency);
                             full = format!("{} · {client} · {sim_ping}     {full}", t("hk_patrol_simulator"));
-                            compact = format!("SIM · {client} · {sim_ping}");
-                            minimal = format!("SIM {client} {latency}ms");
+                            compact = tf(
+                                "hk_patrol_rates_compact",
+                                &[("0", Arg::from(client.as_str())), ("1", Arg::from(sim_ping))],
+                            );
+                            minimal =
+                                tf("hk_patrol_rates_minimal", &[("0", Arg::from(client)), ("1", Arg::from(latency))]);
                         } else {
                             full = format!("{client} · {full}");
                             compact = format!("{client} · {compact}");
@@ -10772,6 +10792,10 @@ mod tests {
         signals.note(Signal::Overview);
         assert!(!closes(&signals, &mut page), "settings and overview leave the window open");
         assert!(!signals.ended());
+        signals.note(Signal::Hide);
+        assert!(signals.take_hide());
+        assert!(!signals.take_hide());
+        assert!(!closes(&signals, &mut page) && !signals.ended());
         signals.note(Signal::Close);
         assert!(closes(&signals, &mut page), "the overlay closed: the main window closes");
         assert!(signals.ended(), "and its closing is no hiding");

@@ -274,7 +274,10 @@ impl Cx<'_> {
         let below = h - y0;
         let cx = w / 2.0;
         let rx = (w * 0.425).min(below * 0.72);
-        let (ry, base) = (rx * 0.36, y0 + below * 0.56);
+        let (ry, origin) = (rx * 0.36, y0 + below * 0.56);
+        // Lower the platform and all its markers together, keeping the ship's pivot and scale.
+        // Leave room for the outer rim even in a shallow display.
+        let base = (origin + rx * 0.23).min(h - ry * 1.07 - below * 0.05);
         let fx = self.alarms != Alarms::Lamps && !self.mini;
         let (jump, aim) = (s.said("qt") == "в пути", s.said("qt") == "наведение");
         let high = s.n("radarAlt");
@@ -282,7 +285,7 @@ impl Cx<'_> {
         let threat = if fx { self.threat() } else { "" };
         let lift = if near { (high / 260.0).min(1.0) } else { 0.55 };
         let cy =
-            base - rx * (0.02 + lift * 0.09) + if near || self.calm { 0.0 } else { (now * 1.1).sin() * rx * 0.008 };
+            origin - rx * (0.02 + lift * 0.09) + if near || self.calm { 0.0 } else { (now * 1.1).sin() * rx * 0.008 };
         let ell = |m: f64, more: &str| {
             let (a, b) = (n1(rx * m), n1(ry * m));
             format!("<ellipse cx=\"{}\" cy=\"{}\" rx=\"{a}\" ry=\"{b}\" {more}/>", n1(cx), n1(base))
@@ -295,7 +298,7 @@ impl Cx<'_> {
         // keeps its size. No ship fills the corners of its box.
         let far = half.iter().map(|v| v * v).sum::<f64>().sqrt() * 0.82;
         let far = half.iter().fold(far, |far, half| far.max(half * 1.02));
-        let steady = base - rx * (0.02 + 0.55 * 0.09);
+        let steady = origin - rx * (0.02 + 0.55 * 0.09);
         let k = (w * 0.48).min(steady - y0 - 4.0).min(h - 4.0 - steady).max(1.0) / far;
         let place = |p: [f64; 3]| {
             let [x, y, z] = apply(&turned, p);
@@ -324,9 +327,11 @@ impl Cx<'_> {
         g += &ell(0.62, &format!("fill=\"none\" stroke=\"{acc}\" opacity=\".3\""));
         g += &ell(1.07, &format!("fill=\"none\" stroke=\"{acc}\" opacity=\".35\""));
         if aim {
+            let outer = ((h - base - 1.0) / ry).clamp(1.0, 1.6);
             for i in 0..3 {
-                let q = 1.6 - ((now * 0.5 + f64::from(i) / 3.0) % 1.0) * 0.6;
-                let cover = n1((1.6 - q) * 1.5);
+                let phase = (now * 0.5 + f64::from(i) / 3.0) % 1.0;
+                let q = outer - phase * (outer - 1.0);
+                let cover = n1(phase * 0.9);
                 g += &ell(q, &format!("fill=\"none\" stroke=\"{acc}\" stroke-width=\"1.6\" opacity=\"{cover}\""));
             }
             let n = 48.0;

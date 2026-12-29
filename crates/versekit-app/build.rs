@@ -63,7 +63,7 @@ mod identity {
 #[cfg(windows)]
 fn windows_resources() {
     use identity::{HOBOKIT_NAME, HOBOKIT_REVISION};
-    let version = format!("{} r{HOBOKIT_REVISION}", env!("CARGO_PKG_VERSION"));
+    let version = identity::hobokit_version();
     let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let packed = number("CARGO_PKG_VERSION_MAJOR") << 48
         | number("CARGO_PKG_VERSION_MINOR") << 32

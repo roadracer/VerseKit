@@ -1,7 +1,6 @@
 {
  "quelle": "Original der v5-Texte; von Hand gepflegt, Deutsch und Englisch zusammen (Prüfung: crates/versekit-core/tests/language_files.rs)",
  "texte": {
-  "hk_party_priority": "Handlungsbedarf",
   "hk_party_scene": "Hologramm",
   "hk_party_ops": "Verwalten",
   "hk_party_no_feed": "Keine Daten",
@@ -47,6 +46,8 @@
   "hk_patrol_step_leave": "Gruppe verlassen",
   "hk_patrol_step_recover": "Erholung",
   "hk_patrol_steps": "Patrouillenschritte",
+  "hk_patrol_rates_compact": "SIM · {0} · {1}",
+  "hk_patrol_rates_minimal": "SIM {0} {1}ms",
   "hk_patrol_simulator": "Patrouillensimulator",
   "hk_patrol_restart": "Neu starten",
   "hk_patrol_prev": "Vorheriger Schritt",

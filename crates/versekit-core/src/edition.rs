@@ -28,13 +28,9 @@ use std::path::{Path, PathBuf};
 /// Whether this program was built as the test build.
 pub const IS_TEST_BUILD: bool = cfg!(feature = "test-build");
 
-/// The version this program calls itself, everywhere it names one (`build.rs`).
+/// Technical version of the VerseKit base (`build.rs`).
 pub const VERSION: &str = env!("VERSEKIT_VERSION");
 include!("../hobokit_identity.rs");
-
-pub fn hobokit_version() -> String {
-    format!("{VERSION} r{HOBOKIT_REVISION}")
-}
 
 /// This fork distributes manual releases. A manual release page disables the upstream updater for the build.
 pub const MANUAL_RELEASE_PAGE: Option<&str> = Some(crate::hobosec::RELEASES);

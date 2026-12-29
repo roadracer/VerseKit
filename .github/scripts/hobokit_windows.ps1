@@ -6,13 +6,16 @@ if ($Tag -cnotmatch '^hobokit-(\d+\.\d+\.\d+)-r([1-9]\d*)$') { throw 'Invalid Ho
 $version = $Matches[1]
 $revision = $Matches[2]
 $stem = "HoboKit-$version-r$revision"
-$displayVersion = "$version r$revision"
 $fileVersion = "$version.$revision"
-python .github/scripts/version_pruefen.py $Tag
+$displayVersion = python .github/scripts/version_pruefen.py $Tag
 
 $bin = (Resolve-Path -LiteralPath 'target/release').Path
 $exe = Get-Item -LiteralPath (Join-Path $bin 'versekit.exe')
-if ($exe.VersionInfo.ProductVersion -cne $displayVersion) { throw 'HoboKit PE version does not match the tag' }
+$info = $exe.VersionInfo
+if ($info.ProductVersion -cne $displayVersion -or
+    "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)" -cne $fileVersion) {
+    throw 'HoboKit PE version does not match the product version or tag'
+}
 $dist = (New-Item -ItemType Directory -Force -Path 'dist').FullName
 $logs = (New-Item -ItemType Directory -Path "$dist/hobokit-setup-logs").FullName
 $archive = Join-Path $dist "$stem-windows-x64.zip"

@@ -74,7 +74,11 @@ def successful_draft_invocation(tag, commit):
 
 
 def snapshot(tag, notes, expected, *, partial=False, create=False):
-    title = f"HoboKit {tag.removeprefix('hobokit-').replace('-r', ' r')}"
+    heading = notes.partition("\n")[0]
+    legacy = f"# HoboKit {tag.removeprefix('hobokit-').replace('-r', ' r')}"
+    if heading != legacy and not re.fullmatch(r"# HoboKit [0-9]+\.[0-9]+\.[0-9]+", heading):
+        raise ValueError("Invalid HoboKit release heading")
+    title = heading.removeprefix("# ")
     fields = "id,tagName,name,body,isDraft,isPrerelease,assets"
     try:
         result = release("view", tag, "--json", fields, capture_output=True)

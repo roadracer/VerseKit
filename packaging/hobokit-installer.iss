@@ -28,6 +28,7 @@ AppSupportURL=https://github.com/roadracer/VerseKit/issues
 AppUpdatesURL=https://github.com/roadracer/VerseKit/releases/latest
 VersionInfoVersion={#FileVersion}
 VersionInfoProductVersion={#FileVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoProductName=HoboKit
 VersionInfoCopyright=Copyright (C) 2026 Xharig and HoboKit contributors. GPL-3.0-only
 MinVersion=10.0

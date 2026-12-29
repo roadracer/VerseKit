@@ -1,7 +1,6 @@
 {
  "quelle": "Русская локализация интерфейса HoboKit v5",
  "texte": {
-  "hk_party_priority": "Требуют внимания",
   "hk_party_scene": "Голограмма",
   "hk_party_ops": "Управление",
   "hk_party_no_feed": "Нет данных",
@@ -47,6 +46,8 @@
   "hk_patrol_step_leave": "Выход из пати",
   "hk_patrol_step_recover": "Восстановление",
   "hk_patrol_steps": "Этапы патруля",
+  "hk_patrol_rates_compact": "SIM · {0} · {1}",
+  "hk_patrol_rates_minimal": "SIM {0} {1}мс",
   "hk_patrol_simulator": "Симулятор",
   "hk_patrol_restart": "Сначала",
   "hk_patrol_prev": "Предыдущий этап",

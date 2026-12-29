@@ -14,7 +14,7 @@ def pack(tag, commit, bin_dir, destination):
         raise ValueError("Invalid HoboKit tag or commit")
     slug = tag.removeprefix("hobokit-")
     notes = (repo / "hobokit" / "releases" / f"{slug}.md").read_text(encoding="utf-8")
-    version = " ".join(revision.groups())
+    title = notes.splitlines()[0].removeprefix("# ")
     source = f"https://github.com/roadracer/VerseKit/tree/{commit}"
     bin_dir = Path(bin_dir)
     files = {
@@ -48,7 +48,7 @@ def pack(tag, commit, bin_dir, destination):
         for name, path in files.items():
             assert path.is_file() and path.stat().st_size, name
             archive.write(path, f"HoboKit/{name}")
-        readme = f"HoboKit {version} · Hobo Security\n{source}\n\n{notes}"
+        readme = f"{title} · Hobo Security\n{source}\n\n{notes}"
         archive.writestr("HoboKit/README.txt", readme.encode("utf-8-sig"))
     with ZipFile(destination) as archive:
         assert archive.testzip() is None
