@@ -87,6 +87,15 @@ pub const FRESH: Duration = Duration::from_millis(1500);
 /// Where the details of the tracked contract stand: the game sends them only when they change.
 const CONTRACT_DETAILS: [u32; 4] = [6, 2, 7, 2];
 
+/// One mount in game order. Identical guns can have different power and readiness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Weapon {
+    pub name: String,
+    pub powered: bool,
+    pub ready: bool,
+    pub in_preset: bool,
+}
+
 /// The values read so far.
 #[derive(Clone, Debug, Default)]
 pub struct State {
@@ -295,6 +304,28 @@ impl State {
             fields = wire::fields(inner)?;
         }
         Some(fields)
+    }
+
+    /// Omitted proto3 flags in a present WeaponState mean false.
+    pub fn weapons(&self, now: Instant) -> Option<Vec<Weapon>> {
+        wire::all(&self.message(&[4], now)?, 4)
+            .into_iter()
+            .map(|raw| {
+                let Raw::Bytes(inner) = raw else { return None };
+                let fields = wire::fields(inner)?;
+                let name = match wire::last(&fields, 1) {
+                    Some(Raw::Bytes(bytes)) => std::str::from_utf8(bytes).ok()?.trim().to_owned(),
+                    None => String::new(),
+                    _ => return None,
+                };
+                let flag = |n| match wire::last(&fields, n) {
+                    Some(Raw::Varint(v)) => Some(v != 0),
+                    None => Some(false),
+                    _ => None,
+                };
+                Some(Weapon { name, powered: flag(2)?, ready: flag(3)?, in_preset: flag(4)? })
+            })
+            .collect()
     }
 
     /// The fields of the message holding the leaf of `path`, and the number of the leaf.

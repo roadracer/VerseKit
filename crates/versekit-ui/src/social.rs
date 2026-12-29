@@ -37,6 +37,7 @@ pub struct Operations {
     live: live::Live,
     opted_out: bool,
     location_opted_out: bool,
+    share_armor: bool,
     preference: Option<(versekit_core::paths::Paths, String)>,
     fleet_ship: String,
     patrol_focus: String,
@@ -133,17 +134,23 @@ impl Operations {
             let opted_out = preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(key, true));
             let location_opted_out =
                 preference.as_ref().is_some_and(|(paths, key)| !paths.setting_bool(&format!("{key}_place"), true));
-            *self = Self { account, preference, opted_out, location_opted_out, ..Self::default() };
+            let share_armor =
+                preference.as_ref().is_some_and(|(paths, key)| paths.setting_bool(&format!("{key}_armor"), false));
+            *self = Self { account, preference, opted_out, location_opted_out, share_armor, ..Self::default() };
         }
     }
 
-    fn permission(&self, live_allowed: bool) -> Option<bool> {
-        (live_allowed && !self.opted_out).then_some(!self.location_opted_out)
+    fn permission(&self, live_allowed: bool) -> Option<(bool, bool)> {
+        (live_allowed && !self.opted_out).then_some((!self.location_opted_out, self.share_armor))
     }
 
-    fn set_preferences(&mut self, sharing: bool, location: bool) {
-        let changes =
-            [("", sharing, self.opted_out == sharing), ("_place", location, self.location_opted_out == location)];
+    fn set_preferences(&mut self, sharing: bool, location: bool, armor: bool) {
+        let changes = [
+            ("", sharing, self.opted_out == sharing),
+            ("_place", location, self.location_opted_out == location),
+            ("_armor", armor, self.share_armor != armor),
+        ];
+        self.share_armor = armor;
         self.opted_out = !sharing;
         self.location_opted_out = !location;
         self.live.preferences_changed();
@@ -334,8 +341,10 @@ impl Operations {
         let mut location = !self.location_opted_out;
         let changed_sharing = ui.checkbox(&mut sharing, t("hk_party_share_metrics")).changed();
         let changed_location = ui.checkbox(&mut location, t("hk_party_share_place")).changed();
-        if changed_sharing || changed_location {
-            self.set_preferences(sharing, location);
+        let mut armor = self.share_armor;
+        let changed_armor = ui.checkbox(&mut armor, t("hk_party_share_armor")).changed();
+        if changed_sharing || changed_location || changed_armor {
+            self.set_preferences(sharing, location, armor);
         }
         privacy(ui);
         let mut cmd = None;
@@ -530,22 +539,29 @@ mod tests {
         let mut first = Operations::default();
         first.bind_account(Some(("first-member".into(), 1)), &paths);
         assert!(!first.opted_out);
-        assert_eq!(first.permission(true), Some(true));
+        assert_eq!(first.permission(true), Some((true, false)));
         assert_eq!(first.permission(false), None);
-        first.set_preferences(false, true);
+        first.set_preferences(false, true, false);
         assert_eq!(first.permission(true), None);
-        first.set_preferences(true, false);
-        assert_eq!(first.permission(true), Some(false));
-        first.set_preferences(false, false);
+        first.set_preferences(true, false, false);
+        first.bind_account(Some(("first-member".into(), 2)), &paths);
+        assert_eq!(first.permission(true), Some((false, false)));
+        first.set_preferences(true, false, true);
+        assert_eq!(first.permission(true), Some((false, true)));
+        first.set_preferences(false, false, true);
+        assert_eq!(first.permission(true), None);
         assert!(first.notice.is_empty());
         drop(first);
         let mut restarted = Operations::default();
         restarted.bind_account(Some(("first-member".into(), 2)), &paths);
-        assert!(restarted.opted_out && restarted.location_opted_out);
+        assert!(restarted.opted_out && restarted.location_opted_out && restarted.share_armor);
         restarted.bind_account(Some(("second-member".into(), 3)), &paths);
-        assert_eq!(restarted.permission(true), Some(true));
+        assert_eq!(restarted.permission(true), Some((true, false)));
         restarted.bind_account(Some(("first-member".into(), 4)), &paths);
-        assert!(restarted.opted_out && restarted.location_opted_out);
+        assert!(restarted.opted_out && restarted.location_opted_out && restarted.share_armor);
+        restarted.set_preferences(true, false, false);
+        restarted.bind_account(Some(("first-member".into(), 5)), &paths);
+        assert_eq!(restarted.permission(true), Some((false, false)));
         assert!(!std::fs::read_to_string(paths.settings_file()).unwrap().contains("first-member"));
         std::fs::remove_dir_all(dir).unwrap();
     }

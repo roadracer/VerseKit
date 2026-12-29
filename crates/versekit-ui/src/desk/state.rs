@@ -227,6 +227,7 @@ pub struct S {
     pub t: BTreeMap<String, String>,
     /// The tier of the injury of each part of [`BODY`], 0 for none.
     pub inj: [u8; 6],
+    pub weapons: Vec<versekit_core::telemetry::Weapon>,
     pub link: bool,
     /// The number of the ship in the simulator.
     pub ship: usize,

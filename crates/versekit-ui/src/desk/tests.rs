@@ -443,6 +443,31 @@ fn mfd_wide_layout_keeps_flight_actions_and_navigation_above_the_controls() {
 }
 
 #[test]
+fn mfd_missile_mode_replaces_the_gun_rows_without_sending_commands() {
+    let mut desk = Desk::new(None, false);
+    let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();
+    desk.tabs.choose(at);
+    desk.tabs.saved.displays.insert(0, "guns".into());
+    desk.tabs.saved.displays.insert(3, "status".into());
+    let mut drill = of(desk);
+    let has_gun =
+        |d: &Drill| d.query_all_by(|n| n.label().is_some_and(|s| s.contains("KLWE_LaserRepeater"))).next().is_some();
+    for size in [vec2(1920., 1080.), vec2(500., 700.)] {
+        drill.set_size(size);
+        drill.run_steps(3);
+        assert!(has_gun(&drill));
+    }
+    let (mut state, _) = Reader::sample().snapshot();
+    let actor = Writer::new().message(2, Writer::new().int(1, 3).int(5, 5));
+    assert!(state.take(&Writer::new().message(6, actor).finish(), Instant::now()));
+    drill.state_mut().telemetry = Some(state);
+    pass(&mut drill, 0.2);
+    assert!(!has_gun(&drill));
+    assert!(drill.query_by_label("Ракеты · Нет данных").is_some());
+    assert!(sent(&drill).is_empty());
+}
+
+#[test]
 fn mfd_weapon_switch_sends_its_own_action_after_zoom() {
     let mut desk = Desk::new(None, false);
     let at = desk.tabs.saved.tabs.iter().position(|tab| tab.kind == "panel").unwrap();

@@ -478,6 +478,13 @@ mod tests {
         let star = a.logged("StantonStar").unwrap();
         let om5 = a.objects[h].children[4];
         let om6 = a.objects[h].children[5];
+        for (start, finish) in [(h, om5), (om5, h), (om5, om5), (h, h)] {
+            a.start = Some(start);
+            a.finish = Some(finish);
+            let path = a.itinerary();
+            assert_eq!(path, vec![if start == finish { start } else { om5 }]);
+            assert_eq!(a.uses_auto_om(&path), start != finish);
+        }
         a.start = Some(om5);
         a.finish = Some(om6);
         a.stops = vec![h];

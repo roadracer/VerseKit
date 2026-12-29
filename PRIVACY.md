@@ -20,6 +20,8 @@ HoboKit prüft über die GitHub Releases des Forks, ob ein Update verfügbar ist
 
 Die optionale Verbindung zu Hobo Security nutzt den HTTPS-Server der Organisation. Der Server stellt den Zugang aus, nachdem du die Verbindung bestätigt hast. Wenn du eine Organisationsfunktion nutzt, kann HoboKit geteilte Lagerbestände, Baupläne und Aufträge abrufen. Beim Teilen deines Lagerbestands oder deiner Baupläne gehen die dafür angezeigten Daten an die Organisation. Die Zugangsdaten liegen in deinem Benutzerprofil und sind von Sicherungen und Fehlerberichten ausgeschlossen.
 
+In einer Gruppe sendet HoboKit die Klassen der getragenen Ausrüstung aus Game.log nur zu Fuß, bei aktiver Telemetrieübertragung und mit gesonderter Zustimmung an den Gruppenserver. Diese Option ist pro Konto standardmäßig ausgeschaltet. Protokollzeilen und Gegenstandsnummern werden dabei nicht übertragen.
+
 ## Öffentliche Fehlerberichte
 
 Das Formular zeigt alles, was gesendet wird: Titel, Beschreibung und erwartetes Ergebnis, HoboKit-Version, Plattform und App-Sprache sowie Diagnosedaten. Diese umfassen System- und Spielumgebung, Zustand der Installation, vom Standard abweichende Einstellungen, angeschlossene Geräte, letzte Programmschritte, Fehler und Abstürze. HoboKit schwärzt bekannte Namen, Pfade und Zugangsdaten und lässt deinen Meldernamen weg. Dateien und Bildschirmfotos werden nicht beigefügt. HoboKit sendet den Bericht erst an das Hobo-Security-Relay, wenn du „Senden“ wählst. Der veröffentlichte Bericht ist für alle sichtbar. Prüfe ihn deshalb vorher auf personenbezogene Angaben.

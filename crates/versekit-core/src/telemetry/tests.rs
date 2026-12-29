@@ -33,6 +33,27 @@ fn state_of(messages: &[Vec<u8>], now: Instant) -> State {
     state
 }
 
+#[test]
+fn weapon_mounts_keep_order_and_expire_with_the_group() {
+    let now = Instant::now();
+    let guns = Writer::new()
+        .message(4, Writer::new().text(1, "A").flag(2, true).flag(4, true))
+        .message(4, Writer::new().text(1, "A").flag(2, true).flag(3, true))
+        .message(4, Writer::new());
+    let mut state = state_of(&[Writer::new().message(4, guns).finish()], now);
+    assert_eq!(
+        state.weapons(now).unwrap(),
+        [
+            Weapon { name: "A".into(), powered: true, ready: false, in_preset: true },
+            Weapon { name: "A".into(), powered: true, ready: true, in_preset: false },
+            Weapon { name: String::new(), powered: false, ready: false, in_preset: false },
+        ]
+    );
+    assert_eq!(state.weapons(now + FRESH + Duration::from_secs(1)), None);
+    assert!(state.take(&Writer::new().message(4, Writer::new()).finish(), now));
+    assert_eq!(state.weapons(now), Some(vec![]));
+}
+
 fn number(state: &State, key: &str, now: Instant) -> f64 {
     state.read_key(key, now).and_then(|r| r.number()).unwrap_or_else(|| panic!("{key} has no number"))
 }

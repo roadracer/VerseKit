@@ -77,12 +77,13 @@ const NUMBERS: [(&str, &str, f64); 33] = [
 ];
 
 /// Switches: on, off, or not told.
-const SWITCHES: [(&str, &str); 30] = [
+const SWITCHES: [(&str, &str); 31] = [
     ("lights", "licht"),
     ("power", "strom_kraftwerke"),
     ("pwW", "strom_waffen"),
     ("pwS", "strom_schildgeneratoren"),
     ("pwT", "strom_triebwerke"),
+    ("pwEmit", "strom_schildemitter"),
     ("pwCool", "strom_kuehler"),
     ("pwSens", "strom_sensoren"),
     ("pwLife", "strom_lebenserhaltung"),
@@ -210,7 +211,7 @@ impl Live {
             Some(Reading::Text(text)) if !text.trim().is_empty() => Some(text),
             _ => None,
         };
-        let mut s = S { link: true, ..S::default() };
+        let mut s = S { link: true, weapons: state.weapons(now).unwrap_or_default(), ..S::default() };
         let seat = match Seat::of(state, now) {
             Some(Seat::Ship) => "ship",
             Some(Seat::Gunner) => "turret",
@@ -327,6 +328,24 @@ mod tests {
         let s = live.read(&state, &Body::default(), Instant::now(), 0.1);
         assert!(s.in_ship(), "{s:?}");
         assert!(!s.class.is_empty() && (0.0..=100.0).contains(&s.n("hull")), "{s:?}");
+    }
+
+    #[test]
+    fn missile_mode_and_emitter_power_are_independent_of_weapon_readiness() {
+        use versekit_core::telemetry::wire::Writer;
+        let now = Instant::now();
+        let (mut state, _) = Reader::sample().snapshot();
+        let actor = Writer::new().message(2, Writer::new().int(1, 3).int(5, 5));
+        assert!(state.take(&Writer::new().message(6, actor).finish(), now));
+        let mut live = Live::default();
+        let s = live.read(&state, &Body::default(), now, 0.1);
+        assert_eq!(s.said("oper"), "Ракеты");
+        assert_eq!(s.b("pwEmit"), Some(true));
+        assert_eq!(s.weapons.len(), 4);
+        let stale = live.read(&state, &Body::default(), now + std::time::Duration::from_secs(2), 0.1);
+        assert!(stale.weapons.is_empty());
+        assert_eq!(stale.b("pwEmit"), None);
+        assert!(stale.said("oper").is_empty());
     }
 
     #[test]

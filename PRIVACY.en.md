@@ -20,6 +20,8 @@ HoboKit checks for updates from the fork's GitHub Releases. After you confirm an
 
 The optional Hobo Security connection uses the organization's HTTPS server. The server issues access after you approve the connection. When you use an organization feature, HoboKit can fetch shared inventory, blueprints and orders. Sharing your inventory or blueprints sends the data shown for that action to the organization. The connection credentials stay in your user profile and are excluded from backups and bug reports.
 
+In a party, HoboKit sends worn equipment classes from Game.log to the party server only while on foot, with telemetry sharing enabled and separate consent. This setting is off by default for each account. Log lines and item IDs are excluded.
+
 ## Public bug reports
 
 The report form shows everything that is sent: your title, description and expected result, the HoboKit version, platform and app language, and diagnostics. The diagnostics cover the system and game environment, installation state, settings that differ from the defaults, connected devices, recent program steps, errors and crashes. HoboKit redacts known names, paths and credentials and leaves out your reporter name. It attaches no files or screenshots. HoboKit sends the report to the Hobo Security relay only when you select "Send". Anyone can read the published report, so check it for personal information first.

@@ -675,6 +675,14 @@ impl Atlas {
         }
     }
 
+    fn uses_auto_om(&self, path: &[usize]) -> bool {
+        self.start
+            .into_iter()
+            .chain(self.stops.iter().copied())
+            .chain(self.finish)
+            .any(|i| self.is_centre(i) && !path.contains(&i))
+    }
+
     fn route_preview(&mut self, ui: &mut Ui, now: f64, path: &[usize]) {
         if self.preview != path {
             self.preview.clear();
@@ -682,6 +690,12 @@ impl Atlas {
             self.leg = 0;
         }
         if path.len() < 2 {
+            if let [marker] = path
+                && self.uses_auto_om(path)
+            {
+                ui.label(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name));
+                return;
+            }
             if let (Some(mut from), Some(to)) = (self.start, self.finish)
                 && path.is_empty()
             {
@@ -762,13 +776,7 @@ impl Atlas {
                 ),
             );
         }
-        if self
-            .start
-            .into_iter()
-            .chain(self.stops.iter().copied())
-            .chain(self.finish)
-            .any(|i| self.is_centre(i) && !path.contains(&i))
-        {
+        if self.uses_auto_om(path) {
             ui.label(t("s_atlas_auto_om"));
         }
         if path.iter().any(|&i| self.objects[i].system == "nyx") {

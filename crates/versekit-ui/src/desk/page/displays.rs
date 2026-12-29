@@ -145,8 +145,8 @@ fn grouped(
             group(0.84, 1., "Управление", &[&["gear", "vtol"], &["doors", "lights"]], 46.);
         }
         "energy" => {
-            group(0., 0.26, "", &[&["pwr"]], 216.);
-            group(0.26, 0.86, "Энергия", &[&["eW"], &["eS"], &["eT"]], 195.);
+            group(0., 0.30, "", &[&["pwr"]], 240.);
+            group(0.30, 0.86, "Энергия", &[&["eW"], &["eS"], &["eT"]], 195.);
             group(0.86, 1., "Питание", &[&["power", "eReset", "ready"]], 60.);
         }
         "flight" => {
@@ -156,8 +156,9 @@ fn grouped(
             group(0.86, 1., "Режимы", &[&["modeFly", "modeQt"]], 56.);
         }
         "guns" => {
-            group(0., 0.18, "Активный набор", &[&["wpset", "weapons"]], 138.);
-            group(0.18, 0.27, "", &[&["modeGuns"]], 56.);
+            group(0., 0.05, "", &[&["wpset"]], 42.);
+            group(0.05, 0.20, "", &[&["weapons"]], 180.);
+            group(0.20, 0.27, "", &[&["modeGuns"]], 56.);
             group(0.27, 0.61, "Настройки орудий", &[&["gimbal"], &["stagger"], &["onepip"], &["lines"], &["lag"]], 42.);
             group(0.61, 0.85, "Энергия", &[&["eW"]], 184.);
             group(0.85, 1., "Противодействие", &[&["decoys", "noise"]], 106.);
@@ -202,13 +203,14 @@ fn content(page: &str) -> &'static [(f32, &'static [&'static str])] {
     match page {
         "status" => &[(1., &["hull", "shields"]), (6., &["holo"]), (1., &["hydrogen", "quantum"]), (1., &["systems"])],
         "energy" => {
-            &[(2.6, &["pwr"]), (2., &["eW"]), (2., &["eS"]), (2., &["eT"]), (1.4, &["power", "eReset", "ready"])]
+            &[(3.4, &["pwr"]), (2., &["eW"]), (2., &["eS"]), (2., &["eT"]), (1.4, &["power", "eReset", "ready"])]
         }
         "flight" => &[(8., &["setFly"]), (1., &["modeFly", "modeQt"])],
         "weapons" => &[(6., &["setGun"]), (1., &["modeGuns"])],
         "hud" => &[(2., &["pwr"]), (1., &["hull", "shields"]), (3., &["setView"])],
         "guns" => &[
-            (1.6, &["wpset", "weapons"]),
+            (0.65, &["wpset"]),
+            (2.35, &["weapons"]),
             (1., &["modeGuns", "gimbal"]),
             (1., &["stagger", "onepip"]),
             (1., &["lines", "lag"]),
@@ -543,7 +545,7 @@ impl Desk {
         let c = &env.tints;
         let d = it.def();
         if matches!(it.t.as_str(), "pwr" | "weapons" | "wpset") {
-            self.with_cx(ui.ctx(), env, false, |cx| readout(ui, c, area.shrink(4.), cx, it));
+            self.with_cx(&ui.ctx().clone(), env, false, |cx| readout(ui, c, area.shrink(4.), cx, it));
             return;
         }
         if d.kind == "num" {
@@ -841,7 +843,7 @@ fn channel(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, key: &str) {
     let label = match name {
         "shields" => "Заряд щитов",
         "boost" => "Запас форсажа",
-        _ => &def(name).name,
+        _ => "Орудия готовы",
     };
     let linked = cx.on && s.link && s.in_ship();
     let mut color = c.acc;
@@ -859,114 +861,162 @@ fn channel(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, key: &str) {
     caption(ui, right, if linked { &value } else { "—" }, color, 22.);
 }
 
-fn readout(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
+fn readout(ui: &mut Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item) {
     let s = cx.s;
     let linked = cx.on && s.link && s.in_ship();
-    let p = ui.painter_at(r);
-    let mut header = r;
-    header.max.y = header.top() + r.height().min(21.);
-    let wide = r.width() > 185. && r.height() > 64. && it.t != "pwr";
-    if wide {
-        p.rect_filled(r, 4., c.hov);
-        header = r.shrink2(vec2(18., 8.));
-        header.max.y = header.top() + 26.;
-        p.text(header.left_center(), Align2::LEFT_CENTER, tr(&it.def().name), medium(16.), c.mute);
-    } else {
-        caption(ui, header, &tr(&it.def().name), c.mute, 16.);
-    }
-    let mut body = r;
-    body.min.y = header.bottom();
     if it.t == "pwr" {
-        for (i, (key, name)) in [
-            ("power", "Реактор"),
-            ("pwCool", "Охлаждение"),
-            ("pwW", "Оружие"),
-            ("pwSens", "Сенсоры"),
-            ("pwS", "Щиты"),
-            ("pwLife", "Кислород"),
-            ("pwT", "Двигатели"),
-            ("pwGrav", "Гравитация"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let size =
-                vec2(body.width() / 2., (body.height() / 4.).min((42. / ui.ctx().pixels_per_point()).clamp(29., 42.)));
-            let row =
-                Rect::from_min_size(body.min + vec2(size.x * (i % 2) as f32, size.y * (i / 2) as f32), size).shrink(1.);
-            let state = if linked { s.b(key).or_else(|| if cx.sim { s.b("power") } else { None }) } else { None };
-            let (word, color) = match state {
-                Some(true) => ("Вкл.", c.good),
-                Some(false) => ("Выкл.", c.warn),
-                None => ("—", c.mute),
-            };
-            p.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1., c.line));
-            if row.width() > 166. {
-                let x = row.left() + 8.;
-                p.text(pos2(x, row.center().y), Align2::LEFT_CENTER, tr(name), semi(16.), c.text);
-                p.text(row.right_center() - vec2(8., 0.), Align2::RIGHT_CENTER, tr(word), semi(14.), color);
-                p.rect_filled(Rect::from_center_size(row.right_center() - vec2(56., 0.), vec2(6., 6.)), 0., color);
-                continue;
-            }
-            let mut label = row;
-            label.max.x -= row.width() * 0.34;
-            let mut value = row;
-            value.min.x = label.right();
-            let spoken = format!("{} · {}", tr(name), tr(word));
-            ui.interact(row, ui.scope_id().with((&it.id, key)), Sense::hover())
-                .widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
-            let name = if paint::wide(&p, &tr(name), semi(14.)) > label.width() - 4. {
-                match key {
-                    "pwCool" => "Охлажд.",
-                    "pwGrav" => "Гравит.",
-                    _ => name,
-                }
-            } else {
-                name
-            };
-            caption(ui, label, &tr(name), c.text, 16.);
-            caption(ui, value, &tr(word), color, 14.);
-        }
+        power_rows(ui, c, r, cx, it, linked);
         return;
     }
-    let guns = it.t == "weapons";
-    let value = if !linked {
-        "—".into()
-    } else if guns {
-        ready(s)
-    } else {
-        let set = s.said("wpset");
-        if !set.is_empty() {
-            tr(set).into_owned()
-        } else if cx.sim {
-            tr("Все орудия").into_owned()
+    let missiles = linked && s.said("oper") == "Ракеты";
+    if it.t == "wpset" {
+        let set = match s.said("wpset") {
+            _ if !linked => "—",
+            "" if cx.sim => "Все орудия",
+            "" => "—",
+            name => name,
+        };
+        let label = if missiles {
+            tr("Ракеты").into_owned()
         } else {
-            "—".into()
-        }
-    };
-    if !wide {
-        p.rect_filled(body, 0., c.field);
+            format!("+ {} · {}", tr("Активный набор"), tr(set))
+        };
+        caption(ui, r, &label, c.text, 16.);
+        return;
     }
-    if guns && linked && s.b("pwW") != Some(false) {
-        let (n, total) = (s.n("guns"), s.n("gunsAll"));
-        // A missing capacity permits a tally, never an inferred maximum.
-        if n >= 0. && n <= total && total <= 32. && total > 0. && total.fract() == 0. && n.fract() == 0. {
-            let step = (body.width() / total as f32).min(32.);
-            let offset = (body.width() - step * total as f32) / 2.;
-            let h = (body.height() * 0.33).min(40.);
-            for i in 0..total as usize {
-                let cell = Rect::from_min_size(body.left_bottom() + vec2(offset + i as f32 * step, -h), vec2(step, h))
-                    .shrink(2.);
-                let color = if i < n as usize { c.acc } else { c.line2 };
-                p.rect_filled(cell, 1., color);
+    if missiles {
+        let label = format!("{} · {}", tr("Ракеты"), tr("Нет данных"));
+        ui.interact(r, ui.scope_id().with((&it.id, "missiles")), Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+        caption(ui, r, &label, c.mute, 16.);
+        return;
+    }
+    let count = if linked { ready(s) } else { "—".into() };
+    let summary = format!("{} · {count}", tr("Орудия готовы"));
+    if !linked || s.weapons.is_empty() || r.height() < 40. {
+        caption(ui, r, &summary, c.acc, 18.);
+        return;
+    }
+    let mut list = r;
+    list.min.y += 21.;
+    caption(ui, Rect::from_min_max(r.min, list.right_top()), &summary, c.acc, 16.);
+    let mut inner = ui.new_child(UiBuilder::new().id_salt((&it.id, "mounts")).max_rect(list));
+    inner.set_clip_rect(ui.clip_rect().intersect(list));
+    inner.spacing_mut().item_spacing.y = 0.;
+    let scroll = egui::ScrollArea::vertical().min_scrolled_height(0.).auto_shrink([false, false]);
+    scroll.show_rows(&mut inner, 21., s.weapons.len(), |ui, rows| {
+        for i in rows {
+            let gun = &s.weapons[i];
+            let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
+            let name = mount_name(&gun.name);
+            let preset = if gun.in_preset { "В наборе" } else { "Вне набора" };
+            let (status, color) = if !gun.powered {
+                ("Нет питания", c.warn)
+            } else if gun.ready {
+                ("Готово к огню", c.good)
+            } else {
+                ("Не готово", c.warn)
+            };
+            let info = format!(
+                "{} · {} · {} · {} · {}",
+                i + 1,
+                if gun.name.is_empty() { "—" } else { &gun.name },
+                tr(preset),
+                tr(if gun.powered { "Вкл." } else { "Выкл." }),
+                tr(if gun.ready { "Готово к огню" } else { "Не готово" })
+            );
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &info));
+            response.on_hover_text(info);
+            let mut value = row;
+            value.min.x = row.right() - (row.width() * 0.4).min(106.);
+            let mut label = row;
+            label.max.x = value.left();
+            let marker = if gun.in_preset { "+" } else { "−" };
+            let text = format!("{} {marker} {name}", i + 1);
+            let line = paint::line(ui.painter(), &text, semi(14.), c.text, (label.width() - 3.).max(1.));
+            ui.painter_at(label).galley(label.left_center() - vec2(0., line.size().y / 2.), line, c.text);
+            caption(ui, value, &tr(status), color, 14.);
+        }
+    });
+}
+
+fn mount_name(raw: &str) -> String {
+    // Drop only the long instance suffix. Keep size and model numbers.
+    let name = raw
+        .rsplit_once('_')
+        .filter(|(_, id)| id.len() >= 10 && id.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(raw, |(name, _)| name);
+    if name.is_empty() { "—".into() } else { name.replace('_', " ") }
+}
+
+fn power_rows(ui: &Ui, c: &Tints, r: Rect, cx: &Cx, it: &Item, linked: bool) {
+    let s = cx.s;
+    let mut header = r;
+    header.max.y = r.top() + r.height().min(20.);
+    caption(ui, header, &tr(&it.def().name), c.mute, 16.);
+    let size = vec2(r.width() / 2., ((r.height() - header.height()) / 5.).min(42.));
+    for (i, (key, name, lamp)) in [
+        ("power", "Реактор", "wPwr"),
+        ("pwCool", "Охлаждение", "wCool"),
+        ("pwW", "Оружие", "wWpn"),
+        ("pwSens", "Сенсоры", ""),
+        ("pwS", "Щиты", "wShld"),
+        ("pwLife", "Кислород", ""),
+        ("pwT", "Двигатели", "wThr"),
+        ("pwGrav", "Гравитация", ""),
+        ("pwEmit", "Излучатели щита", ""),
+        ("", "Сигнал Quantum", "wQdrv"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row =
+            Rect::from_min_size(header.left_bottom() + vec2(size.x * (i % 2) as f32, size.y * (i / 2) as f32), size);
+        let warning = linked && s.on(lamp);
+        let state = if linked { s.b(if key.is_empty() { lamp } else { key }) } else { None };
+        let (word, color) = match state {
+            Some(true) if key.is_empty() => ("!", c.warn),
+            Some(false) if key.is_empty() => ("Нет", c.mute),
+            Some(true) => ("Вкл.", c.good),
+            Some(false) => ("Выкл.", c.mute),
+            None => ("—", c.mute),
+        };
+        let short = if row.width() < 180. {
+            match key {
+                "pwCool" => "Охлажд.",
+                "pwGrav" => "Гравит.",
+                "pwEmit" => "Излучатели",
+                "" => "Quantum",
+                _ => name,
             }
-            body.max.y -= h;
-        }
+        } else {
+            name
+        };
+        let spoken = if warning {
+            format!("{} · {} · {}", tr(name), tr(word), tr("Предупреждение"))
+        } else {
+            format!("{} · {}", tr(name), tr(word))
+        };
+        ui.interact(row, ui.scope_id().with((&it.id, name)), Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+        let mut label = row;
+        label.max.x -= (row.width() * 0.36).min(56.);
+        let value = Rect::from_min_max(label.right_top(), row.max);
+        let text = if warning { format!("! {}", tr(short)) } else { tr(short).into_owned() };
+        caption(ui, label, &text, if warning { c.warn } else { c.text }, 16.);
+        caption(ui, value, &tr(word), color, 14.);
+        ui.painter_at(r).line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1., c.line));
     }
-    if wide {
-        let line = paint::line(&p, &value, semi(24.), if guns { c.acc } else { c.text }, body.width() - 34.);
-        p.galley(body.left_center() + vec2(18., -line.size().y / 2.), line, if guns { c.acc } else { c.text });
-    } else {
-        caption(ui, body, &value, c.text, 22.);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_names_keep_model_and_size_without_instance_numbers() {
+        assert_eq!(mount_name("KLWE_LaserRepeater_S3_100000000002"), "KLWE LaserRepeater S3");
+        assert_eq!(mount_name("Model_123"), "Model 123");
+        assert_eq!(mount_name(""), "—");
     }
 }

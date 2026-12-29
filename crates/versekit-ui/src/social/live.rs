@@ -136,7 +136,7 @@ impl Live {
         hub: &Hub,
         account: &(String, u64),
         seat: (&str, &str),
-        permission: Option<bool>,
+        permission: Option<(bool, bool)>,
         board: &mut crate::telemetry_board::TelemetryBoard,
     ) {
         let instant = Instant::now();
@@ -180,21 +180,22 @@ impl Live {
             return;
         }
         let mut body = match (permission, self.grant.as_ref()) {
-            (Some(location), Some(grant)) if self.granted_location == location => {
+            (Some((location, armor)), Some(grant)) if self.granted_location == location => {
                 let sampled = self.sampled(instant);
                 let since = self.alerts_since.get_or_insert(instant);
-                let metrics = board.party_metrics(ctx, location, self.armor_v1, since);
+                let metrics = board.party_metrics(ctx, location, armor && self.armor_v1, since);
                 record(Event::Sender((!metrics.is_null()).then(|| fields(&metrics))));
                 json!({"op":"publish","grant":grant,"sampled":sampled,"metrics":metrics})
             }
-            (Some(location), _) => json!({"op":"enable","location":location}),
+            (Some((location, _)), _) => json!({"op":"enable","location":location}),
             (None, Some(_)) => json!({"op":"stop","grant":self.grant.take()}),
             (None, None) => json!({"op":"view"}),
         };
         body["room"] = json!(seat.0);
         body["membership"] = json!(seat.1);
         self.pending = Some((instant, hub.live_request(body, account.clone())));
-        self.next = Some(instant + Duration::from_secs(3));
+        // Leave room for other calls under the shared 120 requests/minute default.
+        self.next = Some(instant + Duration::from_millis(750));
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 }
@@ -265,6 +266,6 @@ mod tests {
         for mut board in [TelemetryBoard::sample(), TelemetryBoard::sample_waiting()] {
             assert!(board.party_metrics(&ctx, true, true, &mut Instant::now()).is_null());
         }
-        assert_eq!(crate::social::Operations::default().permission(true), Some(true));
+        assert_eq!(crate::social::Operations::default().permission(true), Some((true, false)));
     }
 }
