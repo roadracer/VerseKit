@@ -52,11 +52,13 @@ HoboKit развивает сообщество Hobo Security. Для работ
 
 ## Скачать и запустить
 
-В [файлах HoboKit 1.0.0](https://github.com/roadracer/VerseKit/releases/tag/hobokit-5.13.3-r14) и в окне обновления предыдущей версии указан технический номер `5.13.3 r14`. Он сохранён для совместимости с автообновлением.
+**[Установщик Windows](https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.3-r14/HoboKit-1.0.0-Setup.exe) · [Windows ZIP](https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.3-r14/HoboKit-1.0.0-windows-x64.zip) · [Linux AppImage](https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.3-r14/HoboKit-1.0.0-linux-x86_64.AppImage) · [SHA-256](https://github.com/roadracer/VerseKit/releases/download/hobokit-5.13.3-r14/SHA256SUMS-1.0.0.txt)**
+
+Для ручной установки выбирайте файлы с номером `1.0.0`. Копии с номером `5.13.3-r14` нужны для автообновления старых версий. Содержимое соответствующих файлов совпадает.
 
 ### Windows x64
 
-1. Откройте [последний выпуск HoboKit](https://github.com/roadracer/VerseKit/releases/latest). В разделе **Assets** скачайте ZIP с пометкой `windows-x64` или русский установщик `Setup.exe`. В архивах **Source code** лежат исходники.
+1. Скачайте `HoboKit-1.0.0-Setup.exe` для установки или `HoboKit-1.0.0-windows-x64.zip` для запуска из папки.
 2. Закройте уже запущенный HoboKit или VerseKit через меню приложения. Распакуйте ZIP в отдельную папку с правом записи или запустите установщик.
 3. Запустите **HoboKit.exe**. Устанавливать Rust для готовой сборки не требуется.
 
@@ -67,8 +69,8 @@ HoboKit развивает сообщество Hobo Security. Для работ
 Скачайте AppImage из [выпуска 1.0.0](https://github.com/roadracer/VerseKit/releases/tag/hobokit-5.13.3-r14). В папке с загруженным файлом выполните
 
 ```bash
-chmod +x HoboKit-5.13.3-r14-linux-x86_64.AppImage
-./HoboKit-5.13.3-r14-linux-x86_64.AppImage
+chmod +x HoboKit-1.0.0-linux-x86_64.AppImage
+./HoboKit-1.0.0-linux-x86_64.AppImage
 ```
 
 С предыдущей версии Linux перейдите на 1.0.0 вручную. Дальнейшие обновления доступны в приложении, если у него есть права на запись в файл AppImage и его папку.
