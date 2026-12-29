@@ -1271,6 +1271,22 @@ fn after_a_refusal_the_passphrase_is_read_anew_and_sent() {
     assert!(holds(&seen[1], b"Bearer pass-two"), "the new one went out");
 }
 
+#[test]
+fn star_chart_remembers_quantum_travel_between_reads() {
+    let reader = Reader::quiet(Link::Reading);
+    let now = Instant::now();
+    for status in [4, 5] {
+        let quantum = Writer::new().int(1, status);
+        let frame = Writer::new().message(3, Writer::new().message(2, Writer::new().message(13, quantum))).finish();
+        reader.shared.lock().unwrap().state.take(&frame, now);
+    }
+    let location = reader.chart_location();
+    assert!(!location.travelling);
+    assert_eq!(location.last_travel, Some(now));
+    set_link(&reader.shared, Link::Waiting);
+    assert_eq!(reader.chart_location().last_travel, Some(now));
+}
+
 /// The new fields of 5.0 come out of a message with the field numbers of `telemetry.proto`.
 #[test]
 fn the_new_fields_of_5_0_come_out_of_the_message() {

@@ -3327,6 +3327,9 @@ impl SamplePage {
             let said = tf("s_takt_sagen", &[("0", Arg::from(self.check_interval))]);
             self.pin_notice = Some((page.input(|i| i.time), said));
         }
+        if streamer {
+            self.contested.set_chart_streamer(self.streamer);
+        }
         if streamer && let Some(store) = &self.store {
             self.apply_streamer(&store.paths);
         } else if streamer {
@@ -4498,6 +4501,7 @@ impl SamplePage {
         }
         self.mangohud = paths.setting_bool("mangohud", false);
         self.streamer = versekit_core::streamer::load(paths);
+        self.contested.set_chart_streamer(self.streamer);
         self.apply_streamer(paths);
         self.usage_on = versekit_core::usage::enabled(paths);
         self.usage_asked = paths.setting_bool(versekit_core::usage::ASKED_SETTING, false);

@@ -309,11 +309,18 @@ impl Chart {
         if archive != self.archive {
             *self = Self { archive, readers: std::mem::take(&mut self.readers), ..Default::default() };
         }
-        self.streamer = streamer;
-        if streamer && let Some(atlas) = &mut self.atlas {
-            atlas.clear_position();
-            atlas.hide_logged_view();
+        self.set_streamer(streamer);
+    }
+
+    pub(super) fn set_streamer(&mut self, streamer: bool) {
+        if streamer && !self.streamer {
+            self.location = Default::default();
+            self.ship = None;
+            if let Some(atlas) = &mut self.atlas {
+                atlas.enter_streamer();
+            }
         }
+        self.streamer = streamer;
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
@@ -1791,6 +1798,7 @@ mod tests {
                     root: id.map(str::to_owned),
                     site: id.map(str::to_owned),
                     travelling,
+                    last_travel: None,
                 };
                 a.position_input(ui, &location, streamer);
                 assert!(!ui.input(|input| input.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
@@ -1817,6 +1825,11 @@ mod tests {
         frame(&mut a, None, false, false, false);
         assert_eq!(a.start, Some(snapshot));
         assert_eq!(&*a.planned(), &[snapshot, site]);
+        let location =
+            versekit_core::telemetry::ChartLocation { last_travel: Some(Instant::now()), ..Default::default() };
+        ctx.run_ui(Default::default(), |ui| a.position_input(ui, &location, false)).textures_delta.clear();
+        assert!(a.start.is_none() && a.snapshot.is_none());
+        frame(&mut a, None, true, false, false);
         a.snapshot.as_mut().unwrap().1 -= Duration::from_secs(61);
         frame(&mut a, None, false, false, false);
         assert!(a.start.is_none() && a.snapshot.is_none());
@@ -2032,6 +2045,31 @@ mod tests {
         a.stops.clear();
         a.objects[6].key = "JumpPoint_Stanton_Pyro_Wrecksite".into();
         assert!(a.itinerary().is_empty());
+    }
+
+    #[test]
+    fn star_chart_streamer_clears_derived_navigation_once_even_when_hidden() {
+        let mut a = atlas();
+        let site = a.logged("Nyx1_site").unwrap();
+        let port = a.logged("Port").unwrap();
+        a.position = Some(site);
+        a.start = Some(site);
+        a.endpoint(port, false);
+        a.choose(site, true, 1.);
+        a.manual = true;
+        std::mem::swap(&mut a.start, &mut a.finish);
+        a.menu_target = Some(site);
+        a.preview = vec![port, site];
+        let mut chart = Chart { atlas: Some(a), ..Default::default() };
+        chart.set_streamer(true);
+        let a = chart.atlas.as_mut().unwrap();
+        assert!(a.position.is_none() && a.start.is_none() && a.finish.is_none());
+        assert!(a.menu_target.is_none() && a.preview.is_empty() && !a.manual);
+        assert!(a.transition.is_none() && a.system.is_none() && a.focus.is_none() && a.selected.is_none());
+        assert_eq!(a.camera.origin, [0.; 3]);
+        a.endpoint(port, true);
+        chart.prepare(None, true);
+        assert_eq!(chart.atlas.unwrap().start, Some(port));
     }
 
     #[test]

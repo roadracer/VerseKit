@@ -168,6 +168,13 @@ impl ContestedState {
         self.chart.set_ship(read);
     }
 
+    pub(crate) fn set_chart_streamer(&mut self, streamer: bool) {
+        if streamer {
+            self.chart_place = None;
+        }
+        self.chart.set_streamer(streamer);
+    }
+
     pub(crate) fn prepare_chart(&mut self, archive: Option<String>, streamer: bool) {
         self.chart.prepare(archive, streamer);
     }

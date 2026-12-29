@@ -86,6 +86,36 @@ impl Atlas {
         self.preview.clear();
     }
 
+    // A route reversal or a click on a leg can turn the live origin into an
+    // ordinary destination or selection. Drop navigation once on entry.
+    pub(super) fn enter_streamer(&mut self) {
+        self.clear_position();
+        self.ship = None;
+        self.system = None;
+        self.return_system = None;
+        self.from_log = false;
+        self.selected = None;
+        self.focus = None;
+        self.camera = Camera::default();
+        self.transition = None;
+        self.overview_zoom = 1.;
+        self.overview_pan = Vec2::ZERO;
+        self.menu_target = None;
+        self.query.clear();
+        self.search_key = None;
+        self.results.clear();
+        self.nearby.clear();
+        self.pins.clear();
+        self.avoid.clear();
+        self.manual = false;
+        self.start = None;
+        self.finish = None;
+        self.stops.clear();
+        self.plan = Plan::default();
+        self.preview.clear();
+        self.leg = 0;
+    }
+
     pub(super) fn clear_position(&mut self) {
         self.remove_snapshot();
         if !self.manual {
@@ -123,6 +153,7 @@ impl Atlas {
         // Browsing another system to pick a destination must keep the original frame.
         if self.snapshot.is_some_and(|(i, at)| {
             at.elapsed() >= SNAPSHOT_AGE
+                || location.last_travel.is_some_and(|travel| travel >= at)
                 || player_system.as_ref().is_some_and(|system| self.objects[i].system != *system)
         }) {
             self.remove_snapshot();

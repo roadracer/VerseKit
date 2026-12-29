@@ -102,6 +102,7 @@ pub struct State {
     /// The bytes of each group of `TelemetryStreamResponse` by its field number, with the time they came.
     groups: [Option<(Vec<u8>, Instant)>; 10],
     vehicle_alerts: VehicleAlerts,
+    last_travel: Option<Instant>,
     events: [u32; 7],
     last_event: Option<u8>,
     messages: u64,
@@ -126,7 +127,7 @@ struct VehicleAlerts {
 const PARTY_ALERT_TTL: Duration = Duration::from_secs(8);
 
 impl VehicleAlerts {
-    fn observe(&mut self, frame: &[u8], now: Instant, continuous: bool) {
+    fn observe(&mut self, frame: &[u8], now: Instant, continuous: bool, last_travel: &mut Option<Instant>) {
         fn bytes<'a>(fields: &[(u32, Raw<'a>)], field: u32) -> Option<&'a [u8]> {
             match wire::last(fields, field) {
                 Some(Raw::Bytes(value)) => Some(value),
@@ -137,6 +138,12 @@ impl VehicleAlerts {
             *self = Self::default();
             return;
         };
+        // VehicleState.quantum_travel.status can change twice between chart frames.
+        if let Some(quantum) = bytes(&state, 13).and_then(wire::fields)
+            && matches!(wire::last(&quantum, 1), Some(Raw::Varint(4)))
+        {
+            *last_travel = Some(now);
+        }
         let name = bytes(&state, 1).unwrap_or_default();
         let class = bytes(&state, 2).unwrap_or_default();
         if !continuous || name != self.name || class != self.class {
@@ -175,7 +182,7 @@ impl State {
                 }
                 3 => {
                     let continuous = self.has_group(3, now);
-                    self.vehicle_alerts.observe(bytes, now, continuous);
+                    self.vehicle_alerts.observe(bytes, now, continuous, &mut self.last_travel);
                     self.groups[3] = Some((bytes.to_vec(), now));
                 }
                 1 | 4 | 7 | 8 | 9 => self.groups[number as usize] = Some((bytes.to_vec(), now)),
@@ -697,6 +704,8 @@ pub struct ChartLocation {
     pub site: Option<String>,
     /// Invalidate coordinate snapshots on quantum entry.
     pub travelling: bool,
+    /// Latest quantum travel frame, even when travel ended while the chart was hidden.
+    pub last_travel: Option<Instant>,
 }
 
 impl Reader {
@@ -789,7 +798,7 @@ impl Reader {
     pub fn chart_location(&self) -> ChartLocation {
         let Ok(shared) = self.shared.lock() else { return ChartLocation::default() };
         if shared.link != Link::Reading {
-            return ChartLocation::default();
+            return ChartLocation { last_travel: shared.state.last_travel, ..Default::default() };
         }
         let state = &shared.state;
         let now = Instant::now();
@@ -812,6 +821,7 @@ impl Reader {
             root: hierarchy.first().and_then(record),
             site: if safe { hierarchy.last().and_then(record) } else { None },
             travelling,
+            last_travel: state.last_travel,
         }
     }
 
@@ -855,7 +865,7 @@ fn set_link(shared: &Mutex<Shared>, link: Link) {
         s.link = link;
         if link != Link::Reading {
             // What the probe collected stays when the connection ends.
-            s.state = State { unknown: s.state.unknown.take(), ..State::default() };
+            s.state = State { unknown: s.state.unknown.take(), last_travel: s.state.last_travel, ..State::default() };
         }
     }
 }
