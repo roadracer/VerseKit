@@ -3302,6 +3302,15 @@ pub(in crate::sample) mod tests {
         bench.height = 1400.0;
         bench.page.go_to("hf_overlay");
         let _ = bench.settle();
+        let initial = versekit_core::overlay::Settings::read(&files());
+        assert!(!bench.page.overlay_enabled && !initial.enabled);
+        assert!(!initial.sticky_shown && initial.main_visible);
+        assert!(initial.panes.exists(versekit_core::overlay_tabs::Pane::Logs));
+        #[cfg(windows)]
+        assert!(initial.action_panel);
+        bench.click(&t("h_ov_all"));
+        let _ = bench.settle();
+        assert!(versekit_core::overlay::Settings::read(&files()).enabled);
         bench.click(&t("h_ov_log"));
         // Ignore the pinned Notes tab in the header and the sidebar link in narrow layouts.
         let notes = bench
@@ -3322,6 +3331,9 @@ pub(in crate::sample) mod tests {
         let mut again = Bench::new(SamplePage::hobosec_window(Some(files())));
         again.page.go_to("hf_overlay");
         let _ = again.settle();
+        assert!(!again.page.overlay_enabled && again.page.overlay_sticky && again.page.overlay_main_visible);
+        #[cfg(windows)]
+        assert!(!again.page.overlay_action_panel);
         again.click(&t("h_ov_all"));
         let _ = again.settle();
         let on = versekit_core::overlay::Settings::read(&files());
