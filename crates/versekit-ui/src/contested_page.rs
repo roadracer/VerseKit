@@ -160,6 +160,10 @@ impl ContestedState {
         self.chart.show(ui, self.chart_place.as_deref());
     }
 
+    pub(crate) fn set_chart_ship(&mut self, read: impl FnOnce() -> Option<String>) {
+        self.chart.set_ship(read);
+    }
+
     pub(crate) fn prepare_chart(&mut self, archive: Option<String>, streamer: bool) {
         self.chart.prepare(archive, streamer);
     }

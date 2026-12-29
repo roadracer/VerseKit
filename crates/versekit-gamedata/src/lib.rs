@@ -482,6 +482,23 @@ impl GameData {
         self.catalog_with(Some(filter))
     }
 
+    /// Factory QT profiles by class (tank in SCU and consumption in SCU/Gm).
+    ///
+    /// # Errors
+    /// Returns an error if the ship catalog or DataForge cannot be read.
+    pub fn chart_drives(&self) -> Result<std::collections::HashMap<String, (f64, f64)>, Error> {
+        let bytes = self.catalog_of("entities/spaceships")?;
+        let catalog = serde_json::from_slice(&bytes).map_err(|source| Error::Slots { source: Box::new(source) })?;
+        let mut slots = ship_slots::Catalogs::default();
+        slots.add(&catalog);
+        let ships = slots.fitted();
+        drop((slots, catalog, bytes));
+        let data = self.dataforge_bytes()?;
+        let forge = DataForge::open(&data)
+            .map_err(|source| Error::DataForge { entry: DATAFORGE_ENTRIES[0].to_owned(), source: Box::new(source) })?;
+        Ok(tech_values::chart_drives(&forge, &ships))
+    }
+
     /// The whole Basetool catalog of p4kx, without a filter, as JSON (about 210 MB, half a minute): the places
     /// where the raw materials lie need the starmap, the provider presets and the mining records together.
     ///

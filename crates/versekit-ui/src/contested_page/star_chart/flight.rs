@@ -357,11 +357,16 @@ impl Atlas {
                     })
                     .map(|(j, o)| (distance(o.pos, origin.pos), j))
                     .collect();
-                nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let order = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+                if nearby.len() > 3 {
+                    nearby.select_nth_unstable_by(3, order);
+                    nearby.truncate(3);
+                }
+                nearby.sort_by(order);
                 if nearby.is_empty() {
                     ui.small(t("s_atlas_empty"));
                 }
-                for (km, j) in nearby.into_iter().take(3) {
+                for (km, j) in nearby {
                     let o = &self.objects[j];
                     if ui.link(format!("{} · {:.1} km", o.name, km / 1000.)).clicked() {
                         self.choose(j, true, now);

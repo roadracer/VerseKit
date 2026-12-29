@@ -593,7 +593,7 @@ fn a_known_name_goes_only_in_the_subfolder_the_program_puts_it_in() {
 #[test]
 fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
     // Names that are no data of the program in its own subfolders, each with where it lies.
-    const NO_DATA: [&str; 22] = [
+    const NO_DATA: [&str; 24] = [
         // The sum beside the models of the ships, in their folder, which is cleared on its own.
         "models.txt",
         // A preset for another player: the player says where it lies, and it stays his.
@@ -621,6 +621,9 @@ fn every_file_name_of_the_program_is_known_or_named_as_no_data() {
         "hobokit-update.json",
         // Remote Linux metadata and the Windows asset suffix never name profile data.
         "hobokit-update-linux.json",
+        // Signed product manifests distributed with the release, outside the user's profile.
+        "hobokit-product.json",
+        "hobokit-product-linux.json",
         "windows-x64.zip",
         "release.zip",
         // The archive reference lives next to the executable in a rollback folder.

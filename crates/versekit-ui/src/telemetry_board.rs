@@ -371,6 +371,16 @@ impl TelemetryBoard {
         if metrics.as_object().is_some_and(|v| v.values().any(|n| !n.is_null())) { metrics } else { Json::Null }
     }
 
+    pub(crate) fn chart_ship(&mut self, ctx: &egui::Context) -> Option<String> {
+        if !self.saves {
+            return None;
+        }
+        if self.reader.is_none() {
+            self.start_reader(ctx);
+        }
+        self.reader.as_ref()?.chart_ship()
+    }
+
     fn snapshot(&self) -> (State, Link) {
         self.reader.as_ref().map(Reader::snapshot).unwrap_or((State::default(), Link::Waiting))
     }

@@ -18,6 +18,8 @@
 //! Local, orthographic star chart. System containers have independent metre frames.
 //! Keep all world arithmetic in f64 until the subtraction of the camera origin.
 mod flight;
+mod places;
+mod planner;
 mod surface;
 mod visual;
 use crate::widgets::{Button, ButtonKind};
@@ -30,7 +32,7 @@ use versekit_core::archive_lock::{self, WaitReason};
 use versekit_core::language::{SpawnWithLanguage as _, t, tf};
 use versekit_core::theme::current;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
     guid: String,
@@ -46,7 +48,7 @@ struct Record {
     position: Option<[f64; 3]>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Name {
     en: Option<String>,
 }
@@ -67,18 +69,57 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
+type Drives = HashMap<String, (f64, f64)>;
+
+#[derive(serde::Serialize, Deserialize)]
+struct CachedChart {
+    stamp: String,
+    catalog: Catalog,
+    drives: Drives,
+}
+
+const CACHE_LIMIT: u64 = 16 * 1024 * 1024;
+
+impl CachedChart {
+    fn load(path: &str, stamp: &str) -> Option<CatalogData> {
+        if std::fs::metadata(path).ok()?.len() > CACHE_LIMIT {
+            return None;
+        }
+        Self::decode(&std::fs::read(path).ok()?, stamp)
+    }
+
+    fn decode(bytes: &[u8], stamp: &str) -> Option<CatalogData> {
+        let saved: Self = serde_json::from_slice(bytes).ok()?;
+        if saved.stamp != stamp {
+            return None;
+        }
+        let mut data = index_catalog(&saved.catalog)?;
+        data.stamp = Some(saved.stamp);
+        data.drives = saved.drives;
+        Some(data)
+    }
+}
+
 struct CatalogData {
+    drives: Drives,
+    stamp: Option<String>,
+    pending: Option<Receiver<Option<Drives>>>,
     objects: Vec<Object>,
     aliases: HashMap<String, Option<usize>>,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+struct Catalog {
+    #[serde(rename = "starmapObjects")]
+    objects: Vec<Record>,
+}
+
+#[cfg(test)]
 fn parse(bytes: &[u8]) -> Option<CatalogData> {
-    #[derive(Deserialize)]
-    struct Catalog {
-        #[serde(rename = "starmapObjects")]
-        objects: Vec<Record>,
-    }
-    let raw: Catalog = serde_json::from_slice(bytes).ok()?;
+    index_catalog(&serde_json::from_slice(bytes).ok()?)
+}
+
+fn index_catalog(raw: &Catalog) -> Option<CatalogData> {
     let records: HashMap<_, _> = raw.objects.iter().map(|r| (r.guid.as_str(), r)).collect();
     // Jump points are hidden in LIVE. Only expose reciprocal records, never a wreck
     // or a gate whose translated name disagrees with the available system IDs.
@@ -148,7 +189,8 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
             }
             next = up;
         }
-        let search = format!("{system} {name} {}", r.class_name).to_lowercase();
+        let search =
+            format!("{system} {name} {} {}", r.class_name, r.entity_name.as_deref().unwrap_or_default()).to_lowercase();
         objects.push(Object {
             system,
             name,
@@ -190,7 +232,7 @@ fn parse(bytes: &[u8]) -> Option<CatalogData> {
         }
     }
     flight::add_orbits(&mut objects);
-    (!objects.is_empty()).then_some(CatalogData { objects, aliases })
+    (!objects.is_empty()).then_some(CatalogData { objects, aliases, drives: Drives::new(), stamp: None, pending: None })
 }
 
 enum ReadEvent {
@@ -215,14 +257,26 @@ const SLOW_READ: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Chart {
+    ship: Option<String>,
     archive: Option<String>,
     jobs: Vec<ChartRead>,
     readers: Vec<std::thread::JoinHandle<()>>,
     failed: bool,
     atlas: Option<Atlas>,
+    last_frame: Option<u64>,
+    check: Option<Receiver<bool>>,
+    lifetime: std::sync::Arc<()>,
 }
 
 impl Chart {
+    pub(super) fn set_ship(&mut self, read: impl FnOnce() -> Option<String>) {
+        self.ship = if self.atlas.as_ref().is_some_and(|a| a.route && a.start.is_some() && a.finish.is_some()) {
+            read()
+        } else {
+            None
+        };
+    }
+
     fn track_read(&mut self, events: Receiver<ReadEvent>) {
         self.jobs.push(ChartRead { events, started: Instant::now(), stage: "s_atlas_opening" });
         self.failed = false;
@@ -240,6 +294,35 @@ impl Chart {
     pub(super) fn show(&mut self, ui: &mut Ui, key: Option<&str>) {
         // A blocked P4K read cannot be interrupted. Allow one replacement, even across archive changes.
         self.readers.retain(|reader| !reader.is_finished());
+        // Revalidate on re-entry, never stat the archive from a paint pass.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let reopened = self.last_frame.replace(frame).is_some_and(|last| frame > last + 1);
+        if reopened
+            && self.check.is_none()
+            && let Some(atlas) = &self.atlas
+            && let Some(file) = self.archive.clone()
+        {
+            let stamp = atlas.stamp.clone();
+            let ctx = ui.ctx().clone();
+            let (tx, rx) = mpsc::channel();
+            self.check = Some(rx);
+            std::thread::spawn(move || {
+                let current = versekit_gamedata::quality_goods::archive_stamp(std::path::Path::new(&file));
+                let _ = tx.send(current == stamp);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(rx) = &self.check {
+            match rx.try_recv() {
+                Ok(false) => {
+                    self.atlas = None;
+                    self.lifetime = Default::default();
+                    self.check = None;
+                }
+                Ok(true) | Err(TryRecvError::Disconnected) => self.check = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         self.jobs.retain_mut(|job| {
             loop {
                 match job.events.try_recv() {
@@ -280,6 +363,22 @@ impl Chart {
             }
         }
         if let Some(atlas) = &mut self.atlas {
+            atlas.ship.clone_from(&self.ship);
+            if let Some(rx) = &atlas.pending {
+                match rx.try_recv() {
+                    Ok(None) => {
+                        self.atlas = None;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    Ok(Some(drives)) => {
+                        atlas.drives = drives;
+                        atlas.pending = None;
+                    }
+                    Err(TryRecvError::Disconnected) => atlas.pending = None,
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
             atlas.show(ui, key);
             return;
         }
@@ -298,23 +397,103 @@ impl Chart {
             let file = file.clone();
             let (send, recv) = mpsc::channel();
             let ctx = ui.ctx().clone();
+            let lifetime = std::sync::Arc::downgrade(&self.lifetime);
             let started = std::thread::Builder::new().name("star-chart".into()).spawn_with_language(move || {
                 let paths = versekit_core::paths::global();
                 let file = std::path::Path::new(&file);
+                use versekit_core::jsonio::{Newline, write_text_atomic};
+                use versekit_gamedata::quality_goods::archive_stamp;
+                let cache = paths.app_file("star-chart-v1.json");
+                let stamp = archive_stamp(file);
+                if let Some(mut data) = stamp.as_deref().and_then(|id| CachedChart::load(&cache, id)) {
+                    if !data.drives.is_empty() {
+                        let _ = send.send(ReadEvent::Done(Some(data)));
+                        ctx.request_repaint();
+                        return;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    data.pending = Some(rx);
+                    if send.send(ReadEvent::Done(Some(data))).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                    let ready = || {
+                        lifetime.upgrade()?;
+                        Some(archive_lock::archive_wait_reason(paths, file).is_none())
+                    };
+                    let game = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
+                        .ok()
+                        .flatten();
+                    if stamp != archive_stamp(file) {
+                        let _ = tx.send(None);
+                    } else if let Some(game) = game {
+                        let drives = game.chart_drives().unwrap_or_default();
+                        drop(game);
+                        let valid = stamp == archive_stamp(file);
+                        let _ = tx.send(valid.then(|| drives.clone()));
+                        if valid
+                            && !drives.is_empty()
+                            && let Ok(bytes) = std::fs::read(&cache)
+                            && bytes.len() as u64 <= CACHE_LIMIT
+                            && let Ok(mut saved) = serde_json::from_slice::<CachedChart>(&bytes)
+                            && Some(&saved.stamp) == stamp.as_ref()
+                        {
+                            saved.drives = drives;
+                            if let Ok(json) = serde_json::to_string(&saved)
+                                && json.len() as u64 <= CACHE_LIMIT
+                            {
+                                let _ = write_text_atomic(&cache, &json, Newline::Keep);
+                            }
+                        }
+                    }
+                    drop(tx);
+                    ctx.request_repaint();
+                    return;
+                }
                 let ready = || report_access(&send, archive_lock::archive_wait_reason(paths, file));
-                let data = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
+                let loaded = versekit_gamedata::GameData::open_file_until_cancelled(file, &ready, archive_lock::POLL)
                     .ok()
                     .flatten()
                     .and_then(|game| {
                         send.send(ReadEvent::Catalog).ok()?;
-                        game.catalog_of("records/starmap/pu/").ok()
-                    })
-                    .and_then(|bytes| {
+                        let before = archive_stamp(file);
+                        let bytes = game.catalog_of("records/starmap/pu/").ok()?;
                         send.send(ReadEvent::Parsing).ok()?;
-                        parse(&bytes)
+                        let catalog = serde_json::from_slice(&bytes).ok()?;
+                        let data = index_catalog(&catalog)?;
+                        Some((game, catalog, data, before))
                     });
-                let _ = send.send(ReadEvent::Done(data));
+                let Some((game, catalog, mut data, before)) = loaded else {
+                    let _ = send.send(ReadEvent::Done(None));
+                    ctx.request_repaint();
+                    return;
+                };
+                let (tx, rx) = mpsc::channel();
+                data.stamp = before.clone();
+                data.pending = Some(rx);
+                if send.send(ReadEvent::Done(Some(data))).is_err() {
+                    return;
+                }
                 ctx.request_repaint();
+                let drives = if archive_lock::archive_wait_reason(paths, file).is_none() {
+                    game.chart_drives().unwrap_or_default()
+                } else {
+                    Drives::new()
+                };
+                drop(game);
+                if before != archive_stamp(file) {
+                    let _ = tx.send(None);
+                    ctx.request_repaint();
+                } else {
+                    let _ = tx.send(Some(drives.clone()));
+                    ctx.request_repaint();
+                    if let Some(stamp) = before
+                        && let Ok(json) = serde_json::to_string(&CachedChart { stamp, catalog, drives })
+                        && json.len() as u64 <= CACHE_LIMIT
+                    {
+                        let _ = write_text_atomic(&cache, &json, Newline::Keep);
+                    }
+                }
             });
             if let Ok(reader) = started {
                 self.readers.push(reader);
@@ -351,7 +530,30 @@ impl Camera {
     }
 }
 
+#[derive(Default)]
+struct Plan {
+    start: Option<usize>,
+    finish: Option<usize>,
+    stops: Vec<usize>,
+    avoid: BTreeSet<usize>,
+    path: std::sync::Arc<[usize]>,
+    blocks: Vec<Option<usize>>,
+    qt_gm: Option<f64>,
+    excluded: String,
+    chain: String,
+    missing: Option<(usize, usize)>,
+}
+
 struct Atlas {
+    range_gm: String,
+    ship: Option<String>,
+    drives: Drives,
+    stamp: Option<String>,
+    pending: Option<Receiver<Option<Drives>>>,
+    plan: Plan,
+    nearby: Vec<usize>,
+    search_key: Option<(String, Option<String>, Option<usize>, bool, bool)>,
+    results: Vec<usize>,
     surfaces: surface::Cache,
     objects: Vec<Object>,
     systems: BTreeSet<String>,
@@ -384,10 +586,19 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn new(CatalogData { objects, aliases }: CatalogData) -> Self {
+    fn new(CatalogData { objects, aliases, drives, stamp, pending }: CatalogData) -> Self {
         let systems = objects.iter().map(|o| o.system.clone()).collect();
         Self {
+            range_gm: String::new(),
             surfaces: surface::Cache::default(),
+            drives,
+            stamp,
+            pending,
+            ship: None,
+            plan: Plan::default(),
+            nearby: vec![],
+            search_key: None,
+            results: vec![],
             bodies: (0..objects.len()).filter(|&i| flight::display_radius(&objects[i]) > 0.).collect(),
             stops: vec![],
             preview: vec![],
@@ -428,6 +639,7 @@ impl Atlas {
         self.focus = focus;
         self.selected = focus;
         self.query.clear();
+        self.nearby.clear();
         let origin = focus.map_or([0.; 3], |i| self.objects[i].pos);
         let radius = if let Some(i) = focus {
             let radius = flight::display_radius(&self.objects[i]);
@@ -496,7 +708,10 @@ impl Atlas {
                 if seen.contains(to) {
                     continue;
                 }
-                if let (Some(exit), Some(entry)) = (self.gate(from, to), self.gate(to, from)) {
+                if let (Some(exit), Some(entry)) = (self.gate(from, to), self.gate(to, from))
+                    && !self.avoid.contains(&exit)
+                    && !self.avoid.contains(&entry)
+                {
                     let mut next = path.clone();
                     next.extend([exit, entry]);
                     pending.push_back((to, next));
@@ -527,6 +742,7 @@ impl Atlas {
             self.system = None;
             self.selected = None;
             self.focus = None;
+            self.nearby.clear();
             self.camera = Camera::default();
             self.transition = None;
             self.from_log = false;
@@ -560,14 +776,23 @@ impl Atlas {
                     self.selected = selected;
                 }
             }
-            ui.checkbox(&mut self.labels, t("s_atlas_labels"));
-            ui.checkbox(&mut self.markers, t("s_atlas_marker"));
-            ui.checkbox(&mut self.stations, t("s_atlas_stations"));
-            ui.checkbox(&mut self.outposts, t("s_atlas_outposts"));
-            ui.checkbox(&mut self.planet_orbits, t("s_atlas_orbits")).on_hover_text(t("s_atlas_orbits_hint"));
-            ui.checkbox(&mut self.om_markers, "OM");
-            ui.checkbox(&mut self.clinics, t("s_atlas_clinics"));
-            ui.checkbox(&mut self.route, t("s_atlas_route"));
+            ui.menu_button(t("s_atlas_layers"), |ui| {
+                ui.checkbox(&mut self.labels, t("s_atlas_labels"));
+                ui.checkbox(&mut self.markers, t("s_atlas_marker"));
+                ui.checkbox(&mut self.stations, t("s_atlas_stations"));
+                ui.checkbox(&mut self.outposts, t("s_atlas_outposts"));
+                ui.checkbox(&mut self.planet_orbits, t("s_atlas_orbits")).on_hover_text(t("s_atlas_orbits_hint"));
+                ui.checkbox(&mut self.om_markers, "OM");
+                ui.checkbox(&mut self.clinics, t("s_atlas_clinics"));
+                ui.checkbox(&mut self.route, t("s_atlas_route"));
+            });
+            if self.focus.is_some() {
+                for (caption, angle) in [("↶ 15°", -15_f64), ("↷ 15°", 15.)] {
+                    if ui.add_sized([78., 44.], egui::Button::new(caption)).clicked() {
+                        self.turn(angle.to_radians());
+                    }
+                }
+            }
         });
         if let Some(k) = key {
             ui.horizontal_wrapped(|ui| {
@@ -581,7 +806,7 @@ impl Atlas {
                 }
             });
         }
-        let path = if self.route { self.itinerary() } else { vec![] };
+        let path = if self.route { self.planned() } else { Default::default() };
         if self.route && (self.start.is_some() || self.finish.is_some() || !self.stops.is_empty()) {
             self.route_preview(ui, now, &path);
         }
@@ -606,69 +831,46 @@ impl Atlas {
             .sum();
         let bottom = ui.clip_rect().bottom().min(ui.max_rect().bottom());
         let height = (bottom - ui.cursor().top() - footer - 8.).max(300.);
-        let sidebar = (width * 0.32).clamp(190., 340.);
         let player = logged.filter(|_| self.player);
+        let gap = ui.spacing().item_spacing.x;
+        let wide = width >= 1120.;
+        let compact = width < 680.;
+        let rail = (width * 0.21).clamp(250., 420.);
+        let right = if compact { width } else { rail };
+        let left = if wide { rail + gap } else { 0. };
+        let scene_width = if compact { width } else { width - left - right - gap };
+        let scene_height = if compact { height.clamp(250., 400.) } else { height };
         ui.horizontal_top(|ui| {
-            let size = vec2((width - sidebar - ui.spacing().item_spacing.x).max(80.), height);
-            if self.system.is_none() {
-                self.overview(ui, size, now, player);
-            } else {
-                self.scene(ui, size, now, player, &path);
-            }
-            ui.allocate_ui_with_layout(vec2(sidebar, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(sidebar);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.query).hint_text(t("s_atlas_search")).desired_width(sidebar),
-                );
-                egui::ScrollArea::vertical().id_salt("atlas-card").max_height(height - 36.).show(ui, |ui| {
-                    if self.query.trim().is_empty() {
-                        self.card(ui, now);
-                    }
-                    ui.separator();
-                    if self.system.is_none() && self.query.trim().is_empty() {
-                        ui.heading(t("s_atlas_title"));
-                        for system in self.systems.clone() {
-                            let count = self.objects.iter().filter(|o| o.system == system).count();
-                            if ui.selectable_label(false, format!("{}   ·   {count}", system.to_uppercase())).clicked()
-                            {
-                                self.navigate(Some(system), None, now);
-                            }
-                        }
-                        return;
-                    }
-                    ui.strong(t("s_atlas_objects"));
-                    let q = self.query.trim().to_lowercase();
-                    let mut matches: Vec<_> = self
-                        .objects
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, o)| {
-                            if !q.is_empty() {
-                                o.search.contains(&q)
-                            } else {
-                                self.system.as_ref().is_some_and(|s| s == &o.system)
-                                    && o.parent == self.focus
-                                    && (o.kind != "Clinic" || self.clinics)
-                                    && (o.kind != "OM" || self.om_markers)
-                            }
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
-                    matches.sort_by_key(|&i| &self.objects[i].name);
-                    if matches.is_empty() && !q.is_empty() {
-                        ui.label(t("s_atlas_empty"));
-                    }
-                    for i in matches {
-                        let o = &self.objects[i];
-                        let title = if q.is_empty() { o.name.clone() } else { format!("{} · {}", o.name, o.system) };
-                        let click = ui.push_id(i, |ui| ui.selectable_label(Some(i) == self.selected, title)).inner;
-                        if click.clicked() {
-                            self.choose(i, !q.is_empty() || click.double_clicked(), now);
-                            break;
-                        }
-                    }
+            if wide {
+                ui.allocate_ui_with_layout(vec2(rail, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(rail);
+                    self.places(ui, height, now);
                 });
+            }
+            ui.vertical(|ui| {
+                ui.set_width(scene_width);
+                if compact {
+                    self.places(ui, 210., now);
+                }
+                let size = vec2(scene_width, scene_height);
+                if self.system.is_none() {
+                    self.overview(ui, size, now, player);
+                } else {
+                    self.scene(ui, size, now, player, &path);
+                }
+                if compact {
+                    self.details(ui, now, 460.);
+                }
             });
+            if !compact {
+                ui.allocate_ui_with_layout(vec2(right, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(right);
+                    if !wide {
+                        self.places(ui, height * 0.45, now);
+                    }
+                    self.details(ui, now, if wide { height } else { height * 0.55 });
+                });
+            }
         });
         for note in notes {
             ui.label(note);
@@ -696,24 +898,17 @@ impl Atlas {
                 ui.label(format!("{} · {}", t("s_atlas_same_om"), self.objects[*marker].name));
                 return;
             }
-            if let (Some(mut from), Some(to)) = (self.start, self.finish)
-                && path.is_empty()
-            {
-                for dest in self.stops.iter().copied().chain([to]) {
-                    if self.gates(from, dest).is_empty() {
-                        ui.colored_label(
-                            Color32::LIGHT_RED,
-                            format!(
-                                "{} · {} → {}",
-                                t("s_atlas_no_route"),
-                                self.objects[from].system,
-                                self.objects[dest].system
-                            ),
-                        );
-                        return;
-                    }
-                    from = dest;
-                }
+            if let Some((from, dest)) = self.plan.missing {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    format!(
+                        "{} · {} → {}",
+                        t("s_atlas_no_route"),
+                        self.objects[from].system,
+                        self.objects[dest].system
+                    ),
+                );
+                return;
             }
             ui.label(t(if self.start.is_none() {
                 "s_atlas_pick_start"
@@ -760,9 +955,10 @@ impl Atlas {
                 self.choose(path[self.leg + 1], true, now);
             }
         });
+        self.summary(ui);
         if let Some((n, k)) = (self.leg..path.len() - 1)
             .chain(0..self.leg)
-            .find_map(|n| self.obstruction(path[n], path[n + 1]).map(|k| (n, k)))
+            .find_map(|n| self.plan.blocks.get(n).copied().flatten().map(|k| (n, k)))
         {
             let centre = self.is_centre(k) && path[n..=n + 1].contains(&k);
             ui.colored_label(
@@ -776,13 +972,10 @@ impl Atlas {
                 ),
             );
         }
-        if self.uses_auto_om(path) {
-            ui.label(t("s_atlas_auto_om"));
-        }
+
         if path.iter().any(|&i| self.objects[i].system == "nyx") {
             ui.colored_label(Color32::LIGHT_RED, t("s_atlas_unknown"));
         }
-        ui.label(t("s_atlas_direct"));
     }
 
     fn card(&mut self, ui: &mut Ui, now: f64) {
@@ -839,9 +1032,18 @@ impl Atlas {
             self.flight_controls(ui, i, now);
         }
         if self.route && (self.start.is_some() || self.finish.is_some() || !self.stops.is_empty()) {
+            if self.start.is_some() && self.finish.is_some() && ui.button(t("s_atlas_reverse")).clicked() {
+                std::mem::swap(&mut self.start, &mut self.finish);
+                self.stops.reverse();
+            }
+            ui.heading(t("s_atlas_route"));
+            ui.small(t("s_atlas_direct"));
+            if self.uses_auto_om(&self.plan.path) {
+                ui.small(t("s_atlas_auto_om"));
+            }
             self.mission_controls(ui, now);
             ui.separator();
-            let path = self.itinerary();
+            let path = self.planned();
             if let Some(i) = self.start
                 && ui.link(format!("{} · {}", t("s_atlas_start"), self.objects[i].name)).clicked()
             {
@@ -855,12 +1057,12 @@ impl Atlas {
             }
             let mut total = 0.;
             let mut blocked = false;
-            for pair in path.windows(2) {
+            for (index, pair) in path.windows(2).enumerate() {
                 let (a, b) = (pair[0], pair[1]);
                 if self.objects[a].system == self.objects[b].system {
                     let km = distance(self.objects[a].pos, self.objects[b].pos) / 1000.;
                     total += km;
-                    if let Some(k) = self.obstruction(a, b) {
+                    if let Some(k) = self.plan.blocks[index] {
                         blocked = true;
                         ui.colored_label(
                             Color32::LIGHT_RED,
@@ -991,7 +1193,9 @@ impl Atlas {
         {
             cam.zoom(p - center, scroll)
         }
-        if response.dragged_by(PointerButton::Secondary) {
+        if response.dragged_by(PointerButton::Secondary)
+            || (response.dragged_by(PointerButton::Primary) && self.focus.is_some() && !ui.input(|i| i.modifiers.shift))
+        {
             cam.yaw += f64::from(delta.x) * 0.008;
             cam.pitch = (cam.pitch + f64::from(delta.y) * 0.008).clamp(-1.57, 1.57);
         } else {
@@ -1001,7 +1205,7 @@ impl Atlas {
         let amber = Color32::from_rgb(255, 195, 94);
         visual::sky(&painter, rect);
         for ring in self.orbit_guides(center, side) {
-            painter.add(egui::Shape::closed_line(ring, (1., Color32::from_rgba_unmultiplied(105, 198, 234, 175))));
+            painter.add(egui::Shape::closed_line(ring, (1.6, Color32::from_rgba_unmultiplied(105, 198, 234, 205))));
         }
         let scale = 10f64.powf((self.camera.extent * 0.25).log10().floor());
         let left = rect.left_bottom() + vec2(14., -16.);
@@ -1036,13 +1240,14 @@ impl Atlas {
         }
         let project = |i: usize| center + cam.project(self.objects[i].pos, side);
         let here = |i: usize| Some(&self.objects[i].system) == self.system.as_ref();
-        for leg in path.windows(2) {
+        for (index, leg) in path.windows(2).enumerate() {
             if here(leg[0]) && here(leg[1]) {
-                let color = if self.obstruction(leg[0], leg[1]).is_some() { Color32::LIGHT_RED } else { amber };
+                let color =
+                    if self.plan.blocks.get(index).is_some_and(Option::is_some) { Color32::LIGHT_RED } else { amber };
                 painter.line_segment([project(leg[0]), project(leg[1])], (1.5, color));
             }
         }
-        let mut points = vec![];
+        let mut buckets: [Vec<_>; 28] = std::array::from_fn(|_| Vec::new());
         for (i, o) in self.objects.iter().enumerate() {
             if !here(i) {
                 continue;
@@ -1090,19 +1295,15 @@ impl Atlas {
             {
                 continue;
             }
-            points.push((priority, i, point));
+            let rank = match o.kind.as_str() {
+                "Planet" | "Star" => 3,
+                "OM" | "JumpPoint" => 2,
+                "Moon" | "LandingZone" => 1,
+                _ => 0,
+            };
+            buckets[priority * 4 + rank].push((priority, i, point));
         }
-        points.sort_by_key(|&(priority, i, _)| {
-            std::cmp::Reverse((
-                priority,
-                match self.objects[i].kind.as_str() {
-                    "Planet" | "Star" => 4,
-                    "OM" | "JumpPoint" => 3,
-                    "Moon" | "LandingZone" => 2,
-                    _ => 1,
-                },
-            ))
-        });
+        let points = buckets.into_iter().rev().flatten().collect::<Vec<_>>();
         let scale_rect = egui::Rect::from_min_size(
             left - vec2(6., 23.),
             vec2(((scale / cam.extent) as f32 * side + 12.).max(96.), 30.),
@@ -1115,11 +1316,16 @@ impl Atlas {
         let mut labels = vec![];
         let mut hit = pointer.and(globe_hit);
         let mut nearest = 12.;
+        let mut nearby = Vec::new();
+        let mut on_label = false;
         for (priority, i, p) in points {
             if scale_rect.contains(p) {
                 continue;
             }
             let d = pointer.map_or(f32::MAX, |m| m.distance(p));
+            if d < 12. && response.clicked() {
+                nearby.push(i);
+            }
             if d < nearest {
                 nearest = d;
                 hit = Some(i)
@@ -1150,11 +1356,22 @@ impl Atlas {
                 painter.circle_stroke(p, 9., (1.5, tint));
             }
             if self.objects[i].kind == "Star" && cam.extent > 1e10 {
-                visual::sun(&painter, p, 8., amber);
+                visual::sun(&painter, p, 12., amber);
+            } else if self.objects[i].kind == "Planet" && cam.extent > 1e10 {
+                let icon = match self.objects[i].name.as_str() {
+                    "Hurston" | "ArcCorp" => Color32::from_rgb(240, 166, 107),
+                    "microTech" | "Bloom" => Color32::from_rgb(120, 225, 222),
+                    _ => Color32::from_rgb(148, 185, 246),
+                };
+                visual::disk(&painter, p, 10., icon);
+                painter.circle_stroke(p, 10., (1., tint));
             } else {
                 dots.push((p, radius, tint));
             }
-            if self.labels && (priority >= 1 || self.objects[i].kind == "Planet" || cam.extent < 1e8) {
+            if self.labels
+                && labels.len() < 48
+                && (priority >= 1 || self.objects[i].kind == "Planet" || cam.extent < 1e8)
+            {
                 let o = &self.objects[i];
                 let color = tint;
                 let label = if o.kind == "OM" && self.focus == o.parent {
@@ -1164,7 +1381,7 @@ impl Atlas {
                 };
                 let style = if priority >= 3 || o.kind == "Planet" { TextStyle::Heading } else { TextStyle::Body };
                 let mut font = style.resolve(ui.style());
-                font.size = font.size.max(14.);
+                font.size = font.size.max(if side > 800. { 18. } else { 14. });
                 let galley = painter.layout_no_wrap(label, font, color);
                 let extent = galley.size();
                 for offset in [
@@ -1185,6 +1402,7 @@ impl Atlas {
                     if pointer.is_some_and(|m| area.contains(m)) {
                         hit = Some(i);
                         nearest = 0.;
+                        on_label = true;
                     }
                     occupied.push(area.expand(if priority >= 3 { 8. } else { 2. }));
                     break;
@@ -1212,9 +1430,17 @@ impl Atlas {
             let double = response.double_clicked();
             let clicked = response.clicked();
             response.on_hover_text(&self.objects[i].name);
-            if double {
+            if clicked && !on_label && nearby.len() > 1 {
+                self.selected = None;
+                if double && let Some(p) = pointer {
+                    self.transition = None;
+                    self.camera.zoom(p - center, 350.);
+                }
+                self.nearby = nearby;
+            } else if double {
                 self.choose(i, true, now)
             } else if clicked {
+                self.nearby.clear();
                 self.query.clear();
                 self.selected = Some(i)
             }
@@ -1225,6 +1451,97 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_chart_cache_reindexes_only_the_matching_archive() {
+        let catalog: Catalog = serde_json::from_str(
+            r#"{"starmapObjects":[
+            {"guid":"a","className":"Port_A","type":"Manmade","system":"a","position":[1,2,3]}
+        ]}"#,
+        )
+        .unwrap();
+        let drives = Drives::from([("ship".into(), (1., 0.02))]);
+        let encoded = serde_json::to_vec(&CachedChart { stamp: "123:456".into(), catalog, drives }).unwrap();
+        assert!(CachedChart::decode(&encoded, "123:457").is_none());
+        assert!(CachedChart::decode(&encoded[..8], "123:456").is_none());
+        let data = CachedChart::decode(&encoded, "123:456").unwrap();
+        assert_eq!(data.drives["ship"], (1., 0.02));
+        assert_eq!(data.objects[0].pos, [1., 2., 3.]);
+    }
+
+    #[test]
+    fn star_chart_fuel_ignores_gate_frames_and_invalidates_on_change() {
+        let mut a = Atlas::new(
+            parse(
+                br#"{"starmapObjects":[
+        {"guid":"a","className":"Port_A","type":"Manmade","system":"a","position":[0,0,0]},
+        {"guid":"b","className":"JumpPoint_a_b","type":"JumpPoint","system":"a","position":[1000000000,0,0]},
+        {"guid":"c","className":"JumpPoint_b_a","type":"JumpPoint","system":"b","position":[9000000000,0,0]},
+        {"guid":"d","className":"Port_B","type":"Manmade","system":"b","position":[12000000000,0,0]}
+        ]}"#,
+            )
+            .unwrap(),
+        );
+        a.start = a.logged("Port_A");
+        a.finish = a.logged("Port_B");
+        let path = a.planned();
+        assert_eq!(path.len(), 4);
+        assert_eq!(a.plan.qt_gm, Some(4.));
+        a.range_gm = "16,0".into();
+        assert_eq!(a.manual_percent(), Some(25.));
+        a.range_gm = "0".into();
+        assert!(a.manual_percent().is_none());
+        a.range_gm.clear();
+        assert!(a.fuel().is_none());
+        a.drives.insert("test".into(), (2., 0.125));
+        a.ship = Some("test".into());
+        assert_eq!(a.fuel(), Some((0.5, 25.)));
+        a.ship = Some("unknown".into());
+        assert!(a.fuel().is_none());
+        assert!(std::sync::Arc::ptr_eq(&path, &a.planned()));
+        let start = a.start.unwrap();
+        for kind in ["LandingZone", "Outpost", "Clinic"] {
+            a.objects[start].kind = kind.into();
+            a.plan = Plan::default();
+            a.planned();
+            assert_eq!(a.plan.qt_gm, Some(3.));
+            assert_eq!(a.plan.excluded, "1");
+        }
+        a.avoid.insert(path[1]);
+        assert!(a.planned().is_empty());
+        assert!(a.plan.qt_gm.is_none());
+    }
+
+    #[test]
+    fn star_chart_search_and_turn_preserve_endpoints() {
+        let mut a = atlas();
+        a.start = a.logged("Port");
+        a.query = "landing nyx".into();
+        a.update_results();
+        assert_eq!(a.results, vec![a.logged("Nyx1_site").unwrap()]);
+        let body = a.logged("Nyx1").unwrap();
+        a.choose(body, true, 0.);
+        let pos = a.objects[body].pos;
+        a.turn(0.5);
+        assert_eq!(a.camera.project(pos, 400.), Vec2::ZERO);
+        assert_eq!(a.objects[body].pos, pos);
+        assert_eq!(a.start, a.logged("Port"));
+        assert!(a.finish.is_none());
+    }
+
+    #[test]
+    #[ignore = "local LIVE stock drive verification"]
+    fn star_chart_live_drives() {
+        let game = versekit_gamedata::GameData::open_file(std::env::var("HOBOKIT_ATLAS_P4K").unwrap()).unwrap();
+        let drives = game.chart_drives().unwrap();
+        assert!(!drives.is_empty());
+        println!("{} stock profiles", drives.len());
+        for (ship, (tank, rate)) in
+            drives.iter().filter(|(ship, _)| ship.contains("aurora") || ship.contains("cutlass")).take(10)
+        {
+            println!("{ship}: {tank} SCU, {rate} SCU/Gm");
+        }
+    }
 
     fn atlas() -> Atlas {
         Atlas::new(parse(br#"{"starmapObjects":[
@@ -1301,6 +1618,26 @@ mod tests {
                 origin
             };
             let top = frame(&mut a, vec![]);
+            let pos = top + size * 0.5;
+            frame(&mut a, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false, true, false] {
+                frame(
+                    &mut a,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+                assert!(a.selected.is_none());
+            }
+            assert!(a.nearby.contains(&target) && a.nearby.contains(&a.logged("Nyx1_site").unwrap()));
+            assert!(a.camera.extent < 4e9);
+            a.camera.extent = 4e9;
+            a.nearby.clear();
+            a.objects.truncate(1);
+            a.objects[target].children.clear();
             for (x, expected) in [(size.y * 0.25 + 12., None), (size.y * 0.25 + 40., Some(target))] {
                 let offset = vec2(x, size.y - 16.);
                 a.camera.pan = offset - size * 0.5;
@@ -1322,8 +1659,6 @@ mod tests {
 
             // LIVE Nyx1 has no child sites. Click the label outside the tiny disk,
             // then zoom and rotate with labels off and click well away from its marker.
-            a.objects.truncate(1);
-            a.objects[target].children.clear();
             a.camera.pan = Vec2::ZERO;
             a.camera.extent = 1e9;
             for (labels, offset) in [(true, vec2(20., 0.)), (false, vec2(0., 0.)), (false, vec2(-50., 45.))] {
@@ -1516,6 +1851,64 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local LIVE map preview at 3440x1440"]
+    fn star_chart_live_wide_preview() {
+        versekit_core::language::with_language(versekit_core::language::Lang::Ru, || {
+            let game = versekit_gamedata::GameData::open_file(std::env::var("HOBOKIT_ATLAS_P4K").unwrap()).unwrap();
+            let data = game.catalog_of("records/starmap/pu/").unwrap();
+            let mut a = Atlas::new(parse(&data).unwrap());
+            let render = |a: &mut Atlas, name: &str| {
+                let ctx = egui::Context::default();
+                crate::install(&ctx);
+                let image = crate::test_picture::frame(&ctx, current(), vec2(3440., 1440.), 1., |ui| a.show(ui, None));
+                crate::test_picture::keep(&image, name).unwrap();
+            };
+            a.navigate(Some("stanton".into()), None, 0.);
+            render(&mut a, "stanton-wide.png");
+            let nyx = a.logged("Nyx1").unwrap();
+            a.choose(nyx, true, 0.);
+            render(&mut a, "nyx-wide.png");
+            a.start = Some(nyx);
+            a.finish = a.objects.iter().position(|o| o.system == "stanton" && o.kind == "Planet");
+            a.route = true;
+            a.navigate(Some("stanton".into()), None, 0.);
+            render(&mut a, "route-wide.png");
+            if let Some(body) = a.logged("Stanton1") {
+                a.choose(body, true, 0.);
+                a.turn(0.);
+                a.query = "Port".into();
+                render(&mut a, "route-focused-wide.png");
+            }
+        });
+    }
+
+    #[test]
+    fn star_chart_shows_overview_before_drives_and_drops_changed_archive() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx);
+        let mut chart = Chart::default();
+        chart.prepare(Some("LIVE".into()), false);
+        let (send, events) = mpsc::channel();
+        chart.track_read(events);
+        let (profiles, pending) = mpsc::channel();
+        let mut data =
+            parse(br#"{"starmapObjects":[{"guid":"a","className":"Nyx1","position":[1,0,0],"system":"nyx"}]}"#)
+                .unwrap();
+        data.pending = Some(pending);
+        send.send(ReadEvent::Done(Some(data))).unwrap();
+        let out = ctx.run_ui(Default::default(), |ui| chart.show(ui, None));
+        assert!(
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(label) if label.galley.text() == t("s_atlas_overview"))
+            })
+        );
+        assert!(chart.jobs.is_empty());
+        profiles.send(None).unwrap();
+        ctx.run_ui(Default::default(), |ui| chart.show(ui, None)).textures_delta.clear();
+        assert!(chart.atlas.is_none());
+    }
+
+    #[test]
     fn star_chart_failed_read_waits_for_manual_retry() {
         let ctx = egui::Context::default();
         crate::install(&ctx);
@@ -1651,6 +2044,31 @@ mod tests {
             })
         );
         assert!(state.chart.jobs.is_empty(), "a loaded chart must not start another read");
+    }
+
+    #[test]
+    fn star_chart_layout_keeps_search_and_route_inside_the_window() {
+        let mut a = atlas();
+        a.start = a.logged("Nyx1_site");
+        a.finish = a.logged("Port");
+        a.choose(a.logged("Nyx1").unwrap(), true, 0.);
+        a.query = "landing".into();
+        for width in [500., 679., 680., 681., 1024., 1119., 1120., 1121., 1920., 3440.] {
+            let ctx = egui::Context::default();
+            crate::install(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 768.))),
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| {
+                ui.set_width(width);
+                a.show(ui, None);
+                assert!(ui.min_rect().width() <= width + 1., "overflow at {width}: {:?}", ui.min_rect());
+            });
+            frame.textures_delta.clear();
+            assert_eq!(a.results.len(), 2);
+            assert_eq!(a.finish, a.logged("Port"));
+        }
     }
 
     #[test]

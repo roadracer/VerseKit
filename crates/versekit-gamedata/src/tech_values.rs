@@ -411,6 +411,38 @@ fn part_of(tree: &RecordTree<'_>) -> Part {
     part
 }
 
+/// Read only the factory QT parts, without building a technical report.
+pub(crate) fn chart_drives(forge: &DataForge<'_>, ships: &[Ship]) -> HashMap<String, (f64, f64)> {
+    let mut trees = Trees::new(forge);
+    let mut parts = HashMap::<Guid, (f64, Option<f64>)>::new();
+    let mut result = HashMap::new();
+    for ship in ships {
+        let Some(tree) = ship.guid.parse().ok().and_then(|id| trees.once(id)) else { continue };
+        let class = class_name(&tree).to_ascii_lowercase();
+        let mut tank = 0.;
+        let mut drives = Vec::new();
+        for guid in ship.parts.iter().filter_map(|id| id.parse::<Guid>().ok()) {
+            let (capacity, drive) = *parts.entry(guid).or_insert_with(|| {
+                let Some(tree) = trees.once(guid) else { return (0., None) };
+                let tank = if text(definition(&tree), "Type") == Some("QuantumFuelTank") {
+                    scu(structure(component(&tree, "ResourceContainer"), "capacity")).unwrap_or(f64::NAN)
+                } else {
+                    0.
+                };
+                (tank, number(component(&tree, "SCItemQuantumDriveParams"), "quantumFuelRequirement"))
+            });
+            tank += capacity;
+            drives.extend(drive);
+        }
+        let profile = match drives.as_slice() {
+            [rate] if rate.is_finite() && *rate > 0. && tank.is_finite() && tank > 0. => Some((tank, *rate)),
+            _ => None,
+        };
+        result.entry(class).and_modify(|old| *old = None).or_insert(profile);
+    }
+    result.into_iter().filter_map(|(name, profile)| Some((name, profile?))).collect()
+}
+
 /// The values the parts of a loadout give a ship.
 fn from_parts<'a>(parts: impl Iterator<Item = &'a Part>, into: &mut Entry) {
     let mut thrust: BTreeMap<&str, (f64, f64, f64)> = BTreeMap::new();

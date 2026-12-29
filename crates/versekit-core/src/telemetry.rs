@@ -151,7 +151,8 @@ impl VehicleAlerts {
         for (last, field) in self.lit.iter_mut().zip([9, 10, 7]) {
             if matches!(wire::last(&lamps, field), Some(Raw::Varint(3..=6))) {
                 *last = Some(now);
-            } else if last.is_some_and(|at| now.saturating_duration_since(at) >= PARTY_ALERT_TTL) {
+            } else if field == 7 || last.is_some_and(|at| now.saturating_duration_since(at) >= PARTY_ALERT_TTL) {
+                // RADR describes the latest frame. Only HIT and MISL retain brief flashes.
                 *last = None;
             }
         }
@@ -188,7 +189,7 @@ impl State {
         true
     }
 
-    /// Incoming HIT, MISL and RADR lamps in this live vehicle since the last publication or this membership’s grant.
+    /// HIT and MISL flashes since publication or grant, and RADR from the latest new vehicle frame.
     pub fn party_vehicle_alerts(&self, since: Instant, now: Instant) -> [bool; 3] {
         self.vehicle_alerts.lit.map(|last| {
             self.has_group(3, now)
@@ -770,6 +771,20 @@ impl Reader {
         match self.shared.lock() {
             Ok(shared) => (shared.state.clone(), shared.link),
             Err(_) => (State::default(), Link::Waiting),
+        }
+    }
+
+    /// Current ship for the chart, without copying unrelated SDK fields.
+    pub fn chart_ship(&self) -> Option<String> {
+        use crate::streamdeck::Seat;
+        let shared = self.shared.lock().ok()?;
+        let now = Instant::now();
+        if shared.link != Link::Reading || !matches!(Seat::of(&shared.state, now), Some(Seat::Ship | Seat::Gunner)) {
+            return None;
+        }
+        match shared.state.read_key("schiff_klasse", now) {
+            Some(catalog::Reading::Text(class)) if !class.trim().is_empty() => Some(class.trim().to_ascii_lowercase()),
+            _ => None,
         }
     }
 

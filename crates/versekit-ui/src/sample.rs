@@ -7637,6 +7637,9 @@ impl SamplePage {
                             } else {
                                 None
                             };
+                            self.contested.set_chart_ship(|| {
+                                if self.streamer { None } else { self.telemetry.chart_ship(page.ctx()) }
+                            });
                             self.contested.show_chart(page);
                         }
                         "hf_contested" => contested_page::show_page(page, scheme, &mut self.contested),

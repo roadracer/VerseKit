@@ -186,6 +186,17 @@ fn what_the_game_does_not_send_is_none_and_not_zero() {
 }
 
 #[test]
+fn star_chart_forgets_ship_immediately_on_foot() {
+    let reader = Reader::sample();
+    assert_eq!(reader.chart_ship().as_deref(), Some("anvl_lightning_f8c"));
+    let now = Instant::now();
+    for message in sample::on_foot() {
+        reader.shared.lock().unwrap().state.take(&message, now);
+    }
+    assert!(reader.chart_ship().is_none());
+}
+
+#[test]
 fn the_ship_values_go_when_the_ship_group_stops_coming() {
     let start = Instant::now();
     let mut state = state_of(&sample::flying(), start);
@@ -929,6 +940,24 @@ fn the_forms_of_a_place_name_get_shorter_and_keep_the_last_word() {
         assert!(forms.iter().all(|f| f.ends_with(last)), "{forms:?}");
         assert!(forms.windows(2).all(|w| w[1].chars().count() < w[0].chars().count()), "{forms:?}");
     }
+}
+
+#[test]
+fn party_radar_clears_before_publication_without_losing_hit_or_missile() {
+    let packet = |level| {
+        let lamps = Writer::new().int(9, level).int(10, level).int(7, level);
+        let vehicle = Writer::new().text(2, "A").message(7, lamps);
+        Writer::new().message(3, Writer::new().message(2, vehicle)).finish()
+    };
+    let mut state = State::default();
+    let mut since = Instant::now();
+    let lit = since + Duration::from_millis(10);
+    let dark = lit + Duration::from_millis(50);
+    state.take(&packet(3), lit);
+    assert_eq!(state.party_vehicle_alerts(since, lit), [true; 3]);
+    state.take(&packet(1), dark);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, dark), [true, true, false]);
+    assert_eq!(state.take_party_vehicle_alerts(&mut since, dark), [false; 3]);
 }
 
 #[test]

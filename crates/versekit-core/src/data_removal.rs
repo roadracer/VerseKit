@@ -227,6 +227,7 @@ pub const KNOWN_FILES: &[&str] = &[
     "spiel-teile.json",
     "spielstand.json",
     "spielzeit.json",
+    "star-chart-v1.json",
     "start-spur-anlernen.txt",
     "start-spur-overlay.txt",
     "start-spur.txt",
