@@ -115,6 +115,7 @@ impl State {
 
 pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
     state.poll();
+    ui.set_max_width(ui.available_width().min(880.));
     ui.label(tf("h_update_version", &[("version", Arg::from(edition::hobokit_version()))]));
     ui.label(t("h_update_about"));
     if widgets::external_link(ui, scheme, &t("h_update_releases")).clicked() {
@@ -151,31 +152,102 @@ pub(crate) fn show(ui: &mut Ui, scheme: &Scheme, state: &mut State) {
     if let Some(notice) = &state.notice {
         ui.label(t(notice));
     }
-    ui.separator();
+    ui.add_space(12.);
+    history(ui, scheme);
+}
+
+fn history(ui: &mut Ui, scheme: &Scheme) {
+    let accent = crate::color(scheme.accent);
     ui.heading(t("h_update_history"));
-    ui.strong(edition::HOBOKIT_PRODUCT_VERSION);
-    ui.label(t("h_update_changes"));
-    ui.strong("1.0.0");
-    ui.label(t("h_update_1_0_0"));
-    for (revision, key) in [
-        (13, "h_update_r13"),
-        (12, "h_update_r12"),
-        (11, "h_update_r11"),
-        (10, "h_update_r10"),
-        (8, "h_update_r8"),
-        (7, "h_update_r7"),
-        (6, "h_update_r6"),
-        (4, "h_update_r4"),
-        (1, "h_update_r1"),
+    ui.add_space(6.);
+    egui::Frame::new()
+        .inner_margin(12)
+        .fill(crate::color(scheme.surface))
+        .stroke(egui::Stroke::new(1., accent.gamma_multiply(0.55)))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.heading(egui::RichText::new(edition::HOBOKIT_PRODUCT_VERSION).color(accent));
+                ui.label(t("h_update_installed"));
+            });
+            for line in t("h_update_changes").lines() {
+                ui.add_space(4.);
+                ui.horizontal_top(|ui| {
+                    ui.colored_label(accent, "•");
+                    ui.add(egui::Label::new(line).wrap());
+                });
+            }
+        });
+    ui.add_space(6.);
+    for (number, title, notes) in [
+        ("1.0.0", "h_update_title_1_0_0", "h_update_1_0_0"),
+        ("5.13.3 r13", "h_update_title_r13", "h_update_r13"),
+        ("5.13.3 r12", "h_update_title_r12", "h_update_r12"),
+        ("5.13.3 r11", "h_update_title_r11", "h_update_r11"),
+        ("5.13.3 r10", "h_update_title_r10", "h_update_r10"),
+        ("5.13.3 r8", "h_update_title_r8", "h_update_r8"),
+        ("5.13.3 r7", "h_update_title_r7", "h_update_r7"),
+        ("5.13.3 r6", "h_update_title_r6", "h_update_r6"),
+        ("5.13.3 r4", "h_update_title_r4", "h_update_r4"),
+        ("5.13.3 r1", "h_update_title_r1", "h_update_r1"),
     ] {
-        ui.strong(format!("5.13.3 r{revision}"));
-        ui.label(t(key));
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(44.);
+            ui.visuals_mut().collapsing_header_frame = true;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = crate::color(scheme.bar);
+            egui::CollapsingHeader::new(egui::RichText::new(format!("{number}    ·    {}", t(title))).strong())
+                .id_salt(number)
+                .show(ui, |ui| {
+                    ui.add_space(4.);
+                    ui.add(egui::Label::new(t(notes)).wrap());
+                    ui.add_space(8.);
+                });
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_fits_the_window_and_keeps_the_installed_version_visible() {
+        use versekit_core::language::{Lang, with_language};
+        for language in [Lang::Ru, Lang::En, Lang::De] {
+            with_language(language, || {
+                for width in [340., 880.] {
+                    let ctx = Context::default();
+                    crate::install(&ctx);
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1800.))),
+                        ..Default::default()
+                    };
+                    let mut frame = ctx.run_ui(input, |ui| {
+                        history(ui, versekit_core::theme::current());
+                        assert!(ui.min_rect().width() <= width + 1.);
+                    });
+                    frame.textures_delta.clear();
+                    assert!(frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(label)
+                        if label.galley.text() == edition::HOBOKIT_PRODUCT_VERSION)));
+                }
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "local release history preview"]
+    fn history_preview() {
+        versekit_core::language::with_language(versekit_core::language::Lang::Ru, || {
+            let ctx = Context::default();
+            crate::install(&ctx);
+            let scheme = versekit_core::theme::current();
+            let mut state = State { enabled: true, ..Default::default() };
+            let image = crate::test_picture::frame(&ctx, scheme, egui::vec2(920., 1050.), 1., |ui| {
+                egui::Frame::new().inner_margin(16).show(ui, |ui| show(ui, scheme, &mut state));
+            });
+            crate::test_picture::keep(&image, "history.png").unwrap();
+        });
+    }
 
     #[test]
     fn startup_keeps_recovery_notice_and_checks_only_once() {

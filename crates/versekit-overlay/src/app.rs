@@ -4559,7 +4559,7 @@ fn folded_by_hand(paths: &Paths) -> Option<bool> {
 
 /// The window of the overlay before size and place are set: title, the class every window of the program carries
 /// (the desktop entry on Linux is matched against it, so the overlay groups with the main window), no frame,
-/// transparent, always on top, in the taskbar with the icon of the program.
+/// transparent, always on top. Only the main window belongs on the Windows taskbar.
 fn base_viewport() -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(language::window_title(&language::t("ov_fenstertitel")))
@@ -4570,7 +4570,7 @@ fn base_viewport() -> egui::ViewportBuilder {
         .with_resizable(false)
         .with_always_on_top()
         .with_active(false)
-        .with_taskbar(true)
+        .with_taskbar(false)
 }
 
 /// Streamer mode follows the setting of the main window, which switches it: when it turns on, what
@@ -5417,7 +5417,7 @@ mod tests {
         let viewport = base_viewport();
         assert_eq!(viewport.app_id.as_deref(), Some("Versekit"));
         assert_eq!(viewport.app_id.as_deref(), Some(versekit_core::paths::WM_CLASS));
-        // In the taskbar with the icon of the program, not the one of eframe.
+        assert_eq!(viewport.taskbar, Some(false));
         let icon = viewport.icon.expect("an icon");
         assert!(Arc::ptr_eq(&icon, &versekit_ui::window_look::program_icon()));
     }
